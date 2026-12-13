@@ -57,6 +57,24 @@ test "CellBytes spans a cell's body after one HV4 check, refuses word 0 and anyt
     Assert(bt.CellSpanAddr(&c, idx, size, 46, 3).IsNone())
     Assert(bt.CellWriteBytes(&c, idx, size, 48, patch[0..0]) && bt.CellLoadShapeId(&c, idx, size) == 135)
 
+    // Evacuation reuses the layout reader. Invalid destinations, a different
+    // source or overlapping cells must fail before changing either header.
+    header := bt.ReadCell(&c, idx, cage.CellHeaderBytes).Must()
+    dest := idx +% 6
+    Assert(!bt.CopyEvacuated(&c, idx, dest, &header, size, cage.GcAged))
+    Assert(bt.SetStartBit(dest))
+    Assert(!bt.CopyEvacuated(&c, dest, idx, &header, size, cage.GcAged))
+    Assert(!bt.CopyEvacuated(&c, idx, idx, &header, size, cage.GcAged))
+    Assert(!bt.CopyEvacuated(&c, idx, dest, &header, size +% 1, cage.GcAged))
+    Assert(bt.CopyEvacuated(&c, idx, dest, &header, size, cage.GcAged))
+    copied := bt.ReadCell(&c, dest, size).Must()
+    Assert(copied.U32(cage.OffShapeId) == 135 && copied.U8(cage.OffAux8) == 0x21)
+    Assert(copied.U8(cage.OffGc) == cage.GcAged && bt.CellLoadAux16(&c, dest, size) == 7)
+    Assert(copied.Value(16) == 0x1716_1514_CCBB_AA10 && copied.Value(40) == 0xBBAA_2D2C_2B2A_2928)
+    Assert(!NoCellReader.PublishForward(idx) && !copied.PublishForward(0))
+    Assert(copied.PublishForward(idx) && copied.U32(cage.OffShapeId) == idx)
+    Assert(copied.U8(cage.OffGc) == (cage.GcAged | cage.GcForwarded))
+
     // Validate both endpoints before moving any bytes. A move may overlap in either direction.
     Assert(!bt.MoveBufferBytes(&c, idx, size, 40, idx, size, 32, 9))
     Assert(!bt.MoveBufferBytes(&c, idx, size, 32, idx, size, 40, 9))
@@ -69,13 +87,45 @@ test "CellBytes spans a cell's body after one HV4 check, refuses word 0 and anyt
     Assert(bt.MoveBufferBytes(&c, idx, size, 32, idx, size, 33, 8))
     Assert(bt.CellLoadValue(&c, idx, size, 32) == 0x2726_2524_2322_2120)
 
+    Assert(!bt.WriteBufferBytes(&c, idx, size, 47, patch[0..2]))
+    Assert(!bt.WriteBufferBytes(&c, idx, size, 0, patch[0..2]))
+    // The earlier rightward move left the original byte 39 at offset 40.
+    Assert(bt.CellLoadValue(&c, idx, size, 40) == 0xBBAA_2D2C_2B2A_2927)
+    Assert(bt.WriteBufferBytes(&c, idx, size, 32, patch[0..2]))
+    Assert(bt.CellLoadValue(&c, idx, size, 32) == 0x2726_2524_2322_BBAA)
+
     // A raw-slot fill must reject a misaligned or partial range without changing its prefix.
     Assert(!bt.FillRawSlots(&c, idx, size, 31, 1, 7))
     Assert(!bt.FillRawSlots(&c, idx, size, 32, 3, 7))
-    Assert(bt.CellLoadValue(&c, idx, size, 32) == 0x2726_2524_2322_2120)
+    Assert(bt.CellLoadValue(&c, idx, size, 32) == 0x2726_2524_2322_BBAA)
     Assert(bt.FillRawSlots(&c, idx, size, 32, 2, 7))
     Assert(bt.CellLoadValue(&c, idx, size, 32) == 7 && bt.CellLoadValue(&c, idx, size, 40) == 7)
     Assert(bt.CellLoadValue(&c, idx, size, 24) == 0x1F1E_1D1C_1B1A_1918)
+
+    // A bad final field must not change the first one.
+    edits := [u64(5), u64(9)]
+    Assert(!bt.StoreRawFields(&c, idx, size, &[u64(32)], &edits))
+    Assert(!bt.StoreRawFields(&c, idx, size, &[u64(32), 48], &edits))
+    Assert(!bt.StoreRawFields(&c, idx, size, &[u64(32), 39], &edits))
+    Assert(!bt.StoreRawFields(&c, idx, size, &[u64(32), 0], &edits))
+    Assert(bt.CellLoadValue(&c, idx, size, 32) == 7)
+    Assert(bt.StoreRawFields(&c, idx, size, &[u64(40), 32], &edits))
+    Assert(bt.CellLoadValue(&c, idx, size, 32) == 9 && bt.CellLoadValue(&c, idx, size, 40) == 5)
+    Assert(bt.FillRawSlots(&c, idx, size, 32, 2, 7))
+
+    Assert(!bt.FillRaw32Slots(&c, idx, size, 37, 1, 42))
+    Assert(!bt.FillRaw32Slots(&c, idx, size, 36, 4, 42))
+    Assert(!bt.FillRaw32Slots(&c, idx, size, 4, 1, 42))
+    Assert(bt.CellLoadValue(&c, idx, size, 32) == 7 && bt.CellLoadValue(&c, idx, size, 40) == 7)
+    Assert(bt.FillRaw32Slots(&c, idx, size, 36, 2, 42))
+    Assert(bt.CellLoadValue(&c, idx, size, 32) == 0x0000_002A_0000_0007)
+    Assert(bt.CellLoadValue(&c, idx, size, 40) == 42)
+
+    Assert(!bt.CellInitWords(&c, idx, size, 36, &[u64(42)]))
+    Assert(!bt.CellInitWords(&c, idx, size, 40, &[u64(9), u64(11)]))
+    Assert(bt.CellLoadValue(&c, idx, size, 40) == 42)
+    Assert(bt.CellInitWords(&c, idx, size, 32, &[u64(9), u64(11)]))
+    Assert(bt.CellLoadValue(&c, idx, size, 32) == 9 && bt.CellLoadValue(&c, idx, size, 40) == 11)
 
     // Word 0's aux8 and aux16 at their own widths in an old block (strings Q3): a fetch-or keeps the old bits.
     Assert(bt.CellLoadAux8(&c, idx, size) == 0x21 && bt.CellLoadAux16(&c, idx, size) == 7)

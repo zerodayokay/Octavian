@@ -2,6 +2,7 @@ import oct_base.hash
 import oct_exec.agents
 import oct_exec.builtins.collections
 import oct_exec.builtins.install
+import oct_exec.builtins.table
 import oct_exec.builtins.json
 import oct_exec.builtins.proxy
 import oct_exec.ray
@@ -104,6 +105,7 @@ Cluster.EnterWith[C](mut self, e: &Engine, a: &Arena, seed: ?u64, ext_req: ?&ato
 }
 
 /// Enters an agent bound to `slot` at `slot_gen` so watchdog deadlines and interrupts can poke its gate (L3-51).
+/// Pass an empty image to start fresh. An OCTI image restores into the same watched agent block.
 export Cluster.EnterWithSlot[C](
     mut self,
     e: &Engine,
@@ -111,10 +113,10 @@ export Cluster.EnterWithSlot[C](
     seed: ?u64,
     slot: &agents.AgentSlot,
     slot_gen: u64,
-    ext_req: ?&atomic.Atomic[u32],
+    image_bytes: []u8,
     ctx: mut C,
     body: InsideBody[C],
-): EnterError!trusted.LeakCensus {
+): SnapshotError!trusted.LeakCensus {
     claim := slot.AcquireForSpawn(0, slot_gen, true, false) else {
         fail vm.Unsupported
     }
@@ -126,7 +128,13 @@ export Cluster.EnterWithSlot[C](
         _ = slot.MarkReaped()
         _ = slot.ReclaimFree()
     }
-    return try self.EnterWithBlock(e, a, SecretOf(seed), ext_req, mut blk, ctx, body)
+    if image_bytes.Len() != 0 {
+        var scratch := try a.Sub()
+        defer scratch.Free()
+        snap := try self.PrepareSnapshot(&scratch, image_bytes)
+        return try self.EnterSnapshotWithBlock(e, a, &snap, seed, NoEnterHooks, mut blk, ctx, body)
+    }
+    return try self.EnterWithBlock(e, a, SecretOf(seed), none, mut blk, ctx, body)
 }
 
 struct EnterClusterCfg {
@@ -151,6 +159,32 @@ struct EnterClusterCfg {
     regex_limit: u64
     freeze_intrinsics: bool
     replay_hooks: ?ClusterReplayHooks
+}
+
+Cluster.EntryConfig(&self): EnterClusterCfg {
+    return EnterClusterCfg(
+        c_id: self.c_id,
+        backstop: self.backstop,
+        shared_memory: self.shared_memory,
+        experimental_structs: self.experimental_structs,
+        proposals: self.proposals,
+        mutex_policy: self.mutex_policy,
+        atomics_hooks: self.atomics_hooks,
+        hooks_block: self.hooks_block,
+        agents_module: self.agents_module,
+        frame_loop: self.frame_loop,
+        use_env_ray: self.use_env_ray,
+        lockdown: self.lockdown,
+        tier_mode: self.tier_mode,
+        features: self.features,
+        spectre_index_mask: self.spectre_index_mask,
+        jsx: self.jsx,
+        velox_schema_lowering: self.velox_schema_lowering,
+        nursery_blocks: self.nursery_blocks,
+        regex_limit: self.regex_limit,
+        freeze_intrinsics: self.freeze_intrinsics,
+        replay_hooks: self.replay_hooks,
+    )
 }
 
 Cluster.EnterWithBlock[C](
@@ -192,29 +226,7 @@ Cluster.EnterWithBlockAndReplay[C](
     ctx: mut C,
     body: InsideBody[C],
 ): EnterError!trusted.LeakCensus {
-    cfg := EnterClusterCfg(
-        c_id: self.c_id,
-        backstop: self.backstop,
-        shared_memory: self.shared_memory,
-        experimental_structs: self.experimental_structs,
-        proposals: self.proposals,
-        mutex_policy: self.mutex_policy,
-        atomics_hooks: self.atomics_hooks,
-        hooks_block: self.hooks_block,
-        agents_module: self.agents_module,
-        frame_loop: self.frame_loop,
-        use_env_ray: self.use_env_ray,
-        lockdown: self.lockdown,
-        tier_mode: self.tier_mode,
-        features: self.features,
-        spectre_index_mask: self.spectre_index_mask,
-        jsx: self.jsx,
-        velox_schema_lowering: self.velox_schema_lowering,
-        nursery_blocks: self.nursery_blocks,
-        regex_limit: self.regex_limit,
-        freeze_intrinsics: self.freeze_intrinsics,
-        replay_hooks: self.replay_hooks,
-    )
+    cfg := self.EntryConfig()
     if c := &self.cage_val.inner {
         if ts := mut self.trusted_space {
             return try EnterWithSpace(c, ts, &*e.reservations, mut self.code_table, &self.verify_cap, &self.gc_requests, &self.host_fns, cfg, e, a, secret, ext_req, hooks, replay, blk, ctx, body)
@@ -372,21 +384,7 @@ EnterWithSpace[C](
     var names := try runtime.InternNames(mut s, &atoms)
     var hash_gen := cell.AgentHashGen.New(&state, InsideAgent, secret)
     wk := try symbol.NewWellKnownSymbols(mut s, &atoms, &hash_gen)
-    names.to_primitive = wk.Get(symbol.WellKnownId.ToPrimitive)
-    names.has_instance = wk.Get(symbol.WellKnownId.HasInstance)
-    names.iterator = wk.Get(symbol.WellKnownId.Iterator)
-    names.async_iterator = wk.Get(symbol.WellKnownId.AsyncIterator)
-    names.to_string_tag = wk.Get(symbol.WellKnownId.ToStringTag)
-    names.species = wk.Get(symbol.WellKnownId.Species)
-    names.dispose = wk.Get(symbol.WellKnownId.Dispose)
-    names.async_dispose = wk.Get(symbol.WellKnownId.AsyncDispose)
-    names.is_concat_spreadable = wk.Get(symbol.WellKnownId.IsConcatSpreadable)
-    names.match_ = wk.Get(symbol.WellKnownId.Match)
-    names.match_all = wk.Get(symbol.WellKnownId.MatchAll)
-    names.replace = wk.Get(symbol.WellKnownId.Replace)
-    names.search = wk.Get(symbol.WellKnownId.Search)
-    names.split = wk.Get(symbol.WellKnownId.Split)
-    names.unscopables = wk.Get(symbol.WellKnownId.Unscopables)
+    WireWellKnownNames(mut names, &wk)
     // The cluster's native functions, one consecutive table: the builtins' (install.Natives), then the
     // host's (host.mk), whose indexes HostNative offsets.
     // OCT: registered at the agent's entry, which is once per cluster at L1 (integrate-shell Q3).
@@ -405,7 +403,7 @@ EnterWithSpace[C](
         }
         hi = hi +% 1
     }
-    natives := try runtime.RegisterNatives(mut *code_table, fns.Items())
+    natives := try table.RegisterNatives(mut *code_table, fns.Items())
     // Realm 1's intrinsics and global properties from the builtin table (13 1.1, BI1; L1-111).
     var ih := InstallHeap(s: mut s, ss: &ss, atoms: &atoms, names: &names, well_known: &wk, natives: natives, types: &types, subspace: r1.Subspace())
     try install.Install(mut ih, &ss, &types, mut r1)
@@ -470,6 +468,7 @@ EnterWithSpace[C](
         ),
         code: code,
         a: a,
+        snapshot: some(SnapshotSource(wk: &wk, native_count: Trunc[u32](Cast[u64](fns.Len())), fingerprint: AppSnapshotFingerprintFlags(cfg.shared_memory, cfg.experimental_structs, cfg.proposals, host_fns))),
         hv: VerifyView(c: c, types: &types, sums: &sums),
         classes: NativeClassRegistry.New(a),
         ext_buffers: ExternalBufferTable.NewWithHostAndAlloc(a, hooks.buffer_host, &ext_alloc, &ext_alloc_backing),

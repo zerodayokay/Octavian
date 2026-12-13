@@ -14,8 +14,7 @@
 (***************************************************************************)
 EXTENDS Naturals
 
-CONSTANTS KeyRooted,    \* BOOLEAN: whether k_pub has an external strong root
-          MapLive       \* BOOLEAN: whether the private WeakMap is strongly live
+VARIABLES KeyRooted, MapLive
 
 VARIABLES phase,        \* "idle", "mark", "weak_wait", "weak_clear", "sweep"
           k_live,       \* public mark bit on k_pub
@@ -24,9 +23,11 @@ VARIABLES phase,        \* "idle", "mark", "weak_wait", "weak_clear", "sweep"
           progress,     \* TRUE when current WK7 round marked a new v_live or k2_live
           cleared       \* TRUE when FinalWeakClear cleared dead (k_pub -> v_priv) entry
 
-vars == <<phase, k_live, k2_live, v_live, progress, cleared>>
+vars == <<KeyRooted, MapLive, phase, k_live, k2_live, v_live, progress, cleared>>
 
-Init == /\ phase = "idle"
+Init == /\ KeyRooted \in BOOLEAN
+        /\ MapLive \in BOOLEAN
+        /\ phase = "idle"
         /\ k_live = FALSE
         /\ k2_live = FALSE
         /\ v_live = FALSE
@@ -35,6 +36,7 @@ Init == /\ phase = "idle"
 
 \* PC1 + PC3 + local initial mark: strong roots mark k_pub if KeyRooted.
 StartAndMark ==
+    /\ UNCHANGED <<KeyRooted, MapLive>>
     /\ phase = "idle"
     /\ phase' = "weak_wait"
     /\ k_live' = KeyRooted
@@ -45,6 +47,7 @@ StartAndMark ==
 
 \* WK7 wait round: agent wakes pending ephemeron if MapLive and k_live; marking v_priv also marks k2_live.
 WakeRound ==
+    /\ UNCHANGED <<KeyRooted, MapLive>>
     /\ phase = "weak_wait"
     /\ IF MapLive /\ k_live /\ ~v_live
           THEN /\ v_live' = TRUE
@@ -56,6 +59,7 @@ WakeRound ==
 
 \* Coordinator checks WK7 convergence: repeat if progress occurred, else enter final weak clear.
 AdvanceToClear ==
+    /\ UNCHANGED <<KeyRooted, MapLive>>
     /\ phase = "weak_wait"
     /\ ~(MapLive /\ k_live /\ ~v_live)
     /\ ~progress
@@ -64,12 +68,14 @@ AdvanceToClear ==
 
 \* WK7 final clearing: clear WeakMap entry iff key k_pub remained unmarked.
 FinalClear ==
+    /\ UNCHANGED <<KeyRooted, MapLive>>
     /\ phase = "weak_clear"
     /\ cleared' = (MapLive /\ ~k_live)
     /\ phase' = "sweep"
     /\ UNCHANGED <<k_live, k2_live, v_live, progress>>
 
 FinishSweep ==
+    /\ UNCHANGED <<KeyRooted, MapLive>>
     /\ phase = "sweep"
     /\ phase' = "idle"
     /\ UNCHANGED <<k_live, k2_live, v_live, progress, cleared>>
@@ -96,6 +102,9 @@ LivePublicKeyPreservesValue ==
 
 DeadPublicKeyCycleCleared ==
     (phase = "sweep" /\ MapLive /\ ~KeyRooted) => (~k_live /\ ~v_live /\ ~k2_live /\ cleared)
+
+DeadMapCannotRetainValue ==
+    (phase = "sweep" /\ ~MapLive) => (~v_live /\ ~k2_live /\ ~cleared)
 
 Wk7Completes == (phase = "weak_wait") ~> (phase = "idle")
 =============================================================================

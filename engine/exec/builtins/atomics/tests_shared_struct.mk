@@ -322,12 +322,13 @@ BodySharedStructA13AndAtomics(env: mut runtime.Env, a: &Arena, sys: &System, ck:
     ck.That(word.IsSymbol(pub_csym))
     ck.That((env.s.bt.CellLoadGc(env.s.c, word.RefIndex(pub_csym), cage.CellHeaderBytes) & cage.GcPublic) != 0)
 
-    // GcLarge (> 8 KiB) non-ASCII Flat string with FlatCrumbs + GcLarge (> 8 KiB) BigInt published into SharedArray.
-    u8_large := a.Slice[u8](8400) else {
+    // Large flat strings with breadcrumbs and large BigInts published into SharedArray.
+    payload_bytes := Cast[int](halo.MediumMaxBytes + halo.LargePageBytes)
+    u8_large := a.Slice[u8](payload_bytes) else {
         ck.That(false)
         return
     }
-    for i in 0..4200 {
+    for i in 0..(payload_bytes / 2) {
         u8_large[i * 2] = 0xC3
         u8_large[i * 2 + 1] = 0xA9
     }
@@ -344,13 +345,14 @@ BodySharedStructA13AndAtomics(env: mut runtime.Env, a: &Arena, sys: &System, ck:
     ck.That(word.IsString(pub_lg_str))
     ck.That((env.s.bt.CellLoadGc(env.s.c, word.RefIndex(pub_lg_str), cage.CellHeaderBytes) & (cage.GcPublic | cage.GcLarge)) == (cage.GcPublic | cage.GcLarge))
 
-    hex_large := a.Slice[u8](16_602) else {
+    hex_bytes := payload_bytes * 2 + 2
+    hex_large := a.Slice[u8](hex_bytes) else {
         ck.That(false)
         return
     }
     hex_large[0] = 48
     hex_large[1] = 120
-    for i in 2..16_602 {
+    for i in 2..hex_bytes {
         hex_large[i] = 102
     }
     hex_str := str.From(hex_large[..]) else { "0" }
@@ -858,8 +860,8 @@ BodyPc2PublishAllHv1(env: mut runtime.Env, pub_gc: &halo.PublicGC, a: &Arena, sy
     hooks := cx.VerifyHooks(ctx: env.ss.VerifyCtx(), shape_checksum: some(shape.ShapeChecksumHook), check_object: none, check_shape: some(shape.VerifyShapeS13Hook))
     CheckHv1Initial(&*env, a, &hooks, &sums, ck)
 
-    // Allocate a GcLarge SharedArray (> 8 KiB: 1200 elements) rooted in t[18] across PublicGC + heap-walk cycles.
-    large_sa := exotic.SharedArrayCreate(mut *env.s.public, env.s.c, env.s.tbl, env.s.pool, mut *env.s.bt, mut *env.s.chunks, &*env.s.agent_cx, sa_sid, &sa_rec, 1200) else {
+    // Allocate a GcLarge SharedArray rooted in t[18] across PublicGC + heap-walk cycles.
+    large_sa := exotic.SharedArrayCreate(mut *env.s.public, env.s.c, env.s.tbl, env.s.pool, mut *env.s.bt, mut *env.s.chunks, &*env.s.agent_cx, sa_sid, &sa_rec, 2048) else {
         ck.That(false)
         return
     }
@@ -887,7 +889,7 @@ BodyPc2PublishAllHv1(env: mut runtime.Env, pub_gc: &halo.PublicGC, a: &Arena, sy
         t.Store(mut *env.vs, base_slot +% 1, word.EncodeObjectUnchecked(s2))
         t.Store(mut *env.vs, base_slot +% 2, word.EncodeObjectUnchecked(sa3))
 
-        // Publish a nursery rope into s1.val and a nursery BigInt into sa3[round % 8], plus link s1.next = s2 and large_sa[1199] = s1.
+        // Publish a nursery rope into s1.val and a nursery BigInt into sa3[round % 8], plus link s1.next = s2 and large_sa[2047] = s1.
         p1 := env.s.NewFlat("pc2_".AsBytes()) else {
             ck.That(false)
             return
@@ -903,7 +905,7 @@ BodyPc2PublishAllHv1(env: mut runtime.Env, pub_gc: &halo.PublicGC, a: &Arena, sy
         stored_r := CallAtomics(env, "store", &[t.Load(&*env.vs, base_slot), word.EncodeStringUnchecked(f_val), word.EncodeStringUnchecked(rope)])
         ck.That(word.IsString(stored_r))
         _ = CallAtomics(env, "store", &[t.Load(&*env.vs, base_slot), word.EncodeStringUnchecked(f_next), t.Load(&*env.vs, base_slot +% 1)])
-        _ = CallAtomics(env, "store", &[t.Load(&*env.vs, 18), word.BoxInt32(1199), t.Load(&*env.vs, base_slot)])
+        _ = CallAtomics(env, "store", &[t.Load(&*env.vs, 18), word.BoxInt32(2047), t.Load(&*env.vs, base_slot)])
         bi := Bi(env, "1000003777")
         stored_b := CallAtomics(env, "store", &[t.Load(&*env.vs, base_slot +% 2), word.BoxInt32(Trunc[i32](round % 8)), bi])
         ck.That(word.IsBigInt(stored_b))

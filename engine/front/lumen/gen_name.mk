@@ -17,6 +17,8 @@ export const MsgConstAssign: u32 = 0
 export const MsgDeleteSuper: u32 = 1
 /// The message id of ThrowTypeError for `yield*` receiving `.throw()` when inner iterator has no `.throw` method.
 export const MsgYieldStarNoThrow: u32 = 2
+/// Web-compatibility ReferenceError after evaluating a call used as an assignment target.
+export const MsgCallTarget: u32 = 3
 /// Total number of generator-emitted Throw* message ids (for `verify.Limits.messages`).
 export const MessageCount: u32 = 4
 
@@ -113,9 +115,6 @@ FnGen.ResolvedPlace(mut self, r: prism.NameResolution, pos: u32): GenError!Place
     in_eval := self.unit.bodies.Len() > 0 && self.unit.bodies[0].kind == prism.FunctionKind.Eval
     if in_eval && self.lay.dynenv_reg != NoReg {
         if r.kind == prism.ResolutionKind.Global {
-            return Place(kind: PlaceKind.Dynamic, index: 0, atom: r.name_atom, decl: -1, tdz: false, is_const: false, silent: false)
-        }
-        if !self.unit.bodies[0].strict && r.decl_body_id == 0 && (r.decl_kind == prism.DeclKind.Var || r.decl_kind == prism.DeclKind.Function) {
             return Place(kind: PlaceKind.Dynamic, index: 0, atom: r.name_atom, decl: -1, tdz: false, is_const: false, silent: false)
         }
     }
@@ -418,7 +417,11 @@ FnGen.StoreRaw(mut self, p: &Place, v: u32, init: bool): GenError!void {
             try self.S2(ops.Op.SetGlobal, try self.AtomK(p.atom), OpReg(v))
         }
         .Dynamic {
-            try self.S3(ops.Op.StName, OpReg(self.lay.dynenv_reg), try self.AtomK(p.atom), OpReg(v))
+            if init && self.br.kind == prism.FunctionKind.Eval {
+                try self.InitEvalFunction(p.atom, v)
+            } else {
+                try self.S3(ops.Op.StName, OpReg(self.lay.dynenv_reg), try self.AtomK(p.atom), OpReg(v))
+            }
         }
         .ModuleVar {
             try self.E2(ops.Op.StModuleVar, OpReg(v), OpIndex(p.index))

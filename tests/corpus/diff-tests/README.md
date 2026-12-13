@@ -1,5 +1,13 @@
-# Differential Test Corpus (`diff-tests`)
+# Differential tests
 
-Deterministic JavaScript and TypeScript programs compared across Octavian configurations (`ray`, `quicken`, `glint-first`, `helios-o1-forced`, `helios-o2-forced`, `exits`, `default`) against `ray-fallback` (`--tiers=ray --fallback-only`) in `T1`/`T2`, and cross-checked against pinned external peer shells (`qjs`, `d8`, `jsc`, `js`) in `T3` (`design/17-testing.md` sections 4–5, `L-323`).
+Each file here is a small, deterministic program. Run the same file in several configurations and check the exit code, output and final state. A mismatch between Ray and optimized code can reveal bugs even if both programs finish without throwing.
 
-Every reduced differential or fuzzer mismatch lands here via `oct_reduce` (`VT8`).
+From the repository root on Windows, build the checked shell and [runner](../../../tools/diff/main/main.mk).
+
+```powershell
+.\tools\mk.ps1 build -j 4 --release --bin octavian_check ./cmd/octavian
+.\tools\mk.ps1 build -j 4 ./tools/diff
+.\oct_diff.exe corpus --budget-ms 90000 --configs ray-fallback,ray,default tests/corpus/diff-tests
+```
+
+The first entry is the reference. Inspect the final line for inconclusive runs as well as mismatches. The budget includes hashing all objects reachable from the global object, including 42,000 records in `gc-card-reuse.js`. The [configuration file](../../../tools/diff/configs.txt) lists the other commands. When a generated program fails, reduce it to the smallest example that still produces the difference and add the example here.

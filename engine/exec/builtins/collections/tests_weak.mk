@@ -161,6 +161,10 @@ WeakEnvOnHeap(input: []u8, a: &Arena, s: mut string.StrHeap, henv: &string.HeapE
     for f in WeakCallbacks {
         try fns.Push(f)
     }
+    iter_base := Trunc[u32](Cast[u64](fns.Items().Len()))
+    for method in FixtureIterations {
+        try fns.Push(method)
+    }
     natives := try runtime.RegisterNatives(mut ct, fns.Items())
     var out := List[u8].New(a)
     var trem := halo.TrustedRemembered.New(a)
@@ -234,7 +238,9 @@ WeakEnvOnHeap(input: []u8, a: &Arena, s: mut string.StrHeap, henv: &string.HeapE
         host_event_loop: none,
         module_hooks: none,
     )
+    env.names.iterator = wk.Get(symbol.WellKnownId.Iterator)
     run.ck.That(try InstallWeakIntrinsics(mut env, &syms))
+    run.ck.That(try InstallTestIterators(mut env, iter_base))
     run.body(mut env, a, run.sys, mut run.ck, &syms)
 }
 
@@ -373,18 +379,10 @@ NewFr(env: mut runtime.Env, args: []word.Value): word.Value {
 }
 
 MakeWeakIter(env: mut runtime.Env, items: []word.Value): word.Value {
-    sid := env.ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(cell.InstanceMap, realm.EncodeIntrinsicProto(realm.IntrinsicId.ObjectProto), 0, 2, env.realm.Subspace(), 0)) else {
+    obj := NewPlain(env, realm.EncodeIntrinsicProto(realm.IntrinsicId.IteratorProto)) else {
         return word.Undefined
     }
-    rec := env.ss.GetShape(sid)
-    var h := runtime.HeapOf(mut *env.s)
-    o := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots) else {
-        return word.Undefined
-    }
-    _ = h.StoreRaw32(o.idx, o.size, OffTableRef, 0)
-    _ = h.StoreRaw32(o.idx, o.size, OffAux32, 0)
-    _ = h.StoreRaw64(o.idx, o.size, OffColTag, TagIterator)
-    it := word.EncodeObjectUnchecked(o.idx)
+    it := word.EncodeObjectUnchecked(obj)
     _ = SetProp(env, it, "_items", ArrOf(env, items))
     _ = SetProp(env, it, "_idx", word.BoxInt32(0))
     _ = SetProp(env, it, "_closed", word.False)

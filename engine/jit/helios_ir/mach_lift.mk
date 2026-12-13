@@ -147,6 +147,18 @@ export const MachHostBuiltinDirect: u32 = 0x1B00_0001
 /// script. Clear of the same bits as `MachHostBuiltinDirect`.
 export const MachHostInt32String: u32 = 0x1B00_0002
 
+/// The Map method leaf stages four words in the caller's frame and passes
+/// their address to the C shim. Each source is read before the call.
+export const MachHostStagedSet: u32 = 0x1B00_0003
+
+// Optional expected builtin indices occupy bits 32..62. The actual ABI
+// depends on the host bit, the low 32-bit shim id and its operand count.
+const HostShimMask: u64 = MachHostEntryBit | 0xFFFF_FFFF
+
+MachIsStagedSet(g: &Graph, n: NodeId): bool {
+    return g.Op(n) == Op.CallFast && (g.NodeAt(n).imm & HostShimMask) == (MachHostEntryBit | u64(MachHostStagedSet)) && g.InputCount(n) == 4
+}
+
 // Synthetic `CallFast` immediate for direct Helios O2 `RegExp.prototype.{exec,test}` shim dispatch (`W3B`).
 const MachHostRegExpDirectImm: u64 = MachHostEntryBit | u64(MachHostRegExpDirect)
 
@@ -161,7 +173,7 @@ const MachHostInt32StringImm: u64 = MachHostEntryBit | u64(MachHostInt32String)
 MachIsRegExpDirectFastCall(g: &Graph, n: NodeId): bool {
     nd := g.NodeAt(n)
     return nd.op == Op.CallFast &&
-        (nd.imm == MachHostRegExpDirectImm || nd.imm == MachHostBuiltinDirectImm || nd.imm == MachHostInt32StringImm) &&
+        (nd.imm == MachHostRegExpDirectImm || (nd.imm & HostShimMask) == MachHostBuiltinDirectImm || nd.imm == MachHostInt32StringImm) &&
         g.InputCount(n) == 3
 }
 
@@ -187,8 +199,8 @@ MachLiftShape(g: &Graph, n: NodeId, abi: Abi): MachShape {
             clobbers = JsCallClobbers()
         }
         .CallFast {
-            if MachIsRegExpDirectFastCall(g, n) {
-                // Direct 3-arg RegExp shim preserves C-ABI callee-saved non-reference registers while keeping full GC safepoint.
+            if MachIsRegExpDirectFastCall(g, n) || MachIsStagedSet(g, n) {
+                // Both shims preserve C-ABI callee-saved non-reference registers and need a full GC safepoint.
                 flags |= InstCallShim | InstSafepoint
                 clobbers = ShimCallClobbers(abi)
             } else {
@@ -330,7 +342,7 @@ MachUseOf(g: &Graph, n: NodeId, k: int, abi: Abi): layout.CompileError!MachUse {
     stack := MachUse(c: Constraint.Stack, loc: Location.None(), pos: OperandPos.Late)
     op := g.Op(n)
     rx_direct := MachIsRegExpDirectFastCall(g, n)
-    shim := op == Op.CallRuntime || op == Op.CallStub || op == Op.CallGeneric || rx_direct
+    shim := op == Op.CallRuntime || op == Op.CallStub || op == Op.CallGeneric || rx_direct || MachIsStagedSet(g, n)
     if shim && g.RepOf(g.Input(n, k)).Class() != RegClass.General {
         fail MachBad()
     }
@@ -346,7 +358,11 @@ MachUseOf(g: &Graph, n: NodeId, k: int, abi: Abi): layout.CompileError!MachUse {
             }
         }
         .CallFast {
-            if rx_direct {
+            if MachIsStagedSet(g, n) {
+                // Map.set(k, k) may reuse one location. No input needs a
+                // fixed register because the caller copies each into a slot.
+                any
+            } else if rx_direct {
                 if r := ShimArgGpr(abi, k + 1) { MachUseIn(r) } else { stack }
             } else {
                 if r := FastArgGpr(k) { MachUseIn(r) } else { stack }

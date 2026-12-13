@@ -7,7 +7,7 @@ import octavian
 import std.runtime
 
 /// Octavian C ABI major version.
-export const AbiVersion: u32 = 1
+export const AbiVersion: u32 = 2
 
 /// C ABI status code OCT_OK: operation completed.
 export const OctOk: i32 = 0
@@ -60,7 +60,7 @@ export const OctKindObject: u32 = 7
 /// JS value kind tag for callable function object.
 export const OctKindFunction: u32 = 8
 
-/// c: #define OCT_ABI_VERSION (1)
+/// c: #define OCT_ABI_VERSION (2)
 /// c: #define OCT_NO_TIMEOUT UINT64_MAX
 /// c: #define OCT_DEFAULT (0xFFFA000000000000ULL)
 /// c: #define OCT_LENGTH_TRACKING SIZE_MAX
@@ -121,7 +121,6 @@ export const OctKindFunction: u32 = 8
 /// c: typedef uint64_t oct_global;
 /// c: typedef uint64_t oct_run;
 /// c: typedef uint64_t oct_resolver;
-/// c: typedef uint64_t oct_payload;
 /// c: typedef uint32_t oct_kind;
 /// c: typedef uint32_t oct_error_kind;
 /// c: typedef uint32_t oct_ta_kind;
@@ -133,9 +132,7 @@ export const OctKindFunction: u32 = 8
 /// c: typedef struct oct_agent oct_agent;
 /// c: typedef struct oct_realm oct_realm;
 /// c: typedef struct oct_script oct_script;
-/// c: typedef struct oct_module oct_module;
 /// c: typedef struct oct_session oct_session;
-/// c: typedef struct oct_image oct_image;
 /// c: typedef struct oct_visitor oct_visitor;
 /// c: typedef struct oct_scope {
 /// c:     uint64_t id;
@@ -185,6 +182,8 @@ export const OctKindFunction: u32 = 8
 /// c:     uint64_t seed;
 /// c:     uint32_t has_seed;
 /// c:     uint32_t reserved;
+/// c:     const void *snapshot;
+/// c:     size_t snapshot_len;
 /// c: } oct_agent_options;
 /// c: typedef struct oct_exit_info {
 /// c:     uint32_t size;
@@ -258,7 +257,6 @@ export const OctKindFunction: u32 = 8
 /// c:     uint32_t reserved;
 /// c:     oct_module_resolve_fn resolve;
 /// c:     oct_module_load_fn load;
-/// c:     oct_csp_fn ensure_can_compile_strings;
 /// c:     void *ctx;
 /// c: } oct_module_hooks;
 /// c: typedef struct oct_class_descriptor {
@@ -394,6 +392,7 @@ export extern oct_cluster_new(engine: *u8, options: *u8, out: *u8): i32 { return
 export extern oct_cluster_free(cluster: *u8): i32 { return BridgeClusterFree(cluster) }
 
 /// Creates and enters a new JS agent in `cluster`.
+/// Supply a trusted OCTI image in snapshot and snapshot_len or leave both zero. The buffer is borrowed until return.
 /// c-sig: oct_status (oct_cluster *cluster, const oct_agent_options *options, oct_agent **out)
 export extern oct_agent_new(cluster: *u8, options: *u8, out: *u8): i32 { return BridgeAgentNew(cluster, options, out) }
 

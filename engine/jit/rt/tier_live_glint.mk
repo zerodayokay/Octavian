@@ -9,6 +9,9 @@ import icc
 import layout
 import masm
 import masm_x64
+import builtin_object = oct_exec.builtins.object
+import builtin_string = oct_exec.builtins.string
+import builtin_table = oct_exec.builtins.table
 import oct_exec.ic
 import oct_exec.runtime
 import oct_front.lumen
@@ -16,6 +19,7 @@ import oct_front.spectrum.ops
 import oct_front.spectrum.sem
 import oct_heap.trusted
 import oct_object.protector
+import oct_object.realm
 import oct_object.shape
 import oct_platform.vm
 import std.atomic
@@ -25,6 +29,9 @@ import std.raw
 // `BrandSlot` native-class accessors), and `LiveTierOnHot` lock-free tier-up dispatch.
 
 const LiveGlintThresholdDefault: u32 = 200
+// A direct Helios compile should have the same evidence of hotness
+// as a normal promotion after two Glint budget refills.
+const DirectHeliosTicks: u32 = 2 * 1000
 const LiveNoLoopPc: u32 = 0xFFFF_FFFF
 const LiveMaxCompileFailures: u8 = 6
 const LiveHotDisabledBit: u32 = 0x8000_0000
@@ -48,22 +55,34 @@ export LiveTierUpGlint(env: mut runtime.Env, fn_index: u32): layout.CompileError
     }
 }
 
-GlintRecordHasUnsupportedOp(rec: &lumen.CodeRecord): bool {
-    code_bytes := rec.code.Items()
-    var pc: u32 = 0
-    for Cast[int](pc) < code_bytes.Len() {
-        ins := lumen.DecodeInstruction(code_bytes, pc) else { return true }
-        // `glint_gen.EmitForInNext` emits a plain `CallGeneric` without a conditional branch on exhaustion;
-        // keep functions containing `ForInNext` in Ray until Glint lowers its jump target.
-        if ins.op == ops.Op.ForInNext {
-            return true
+const ObjectHasOwnOrdinal: u32 = builtin_table.NativeOrdinalOfMethod(realm.IntrinsicId.Object, "hasOwn").Must() fuel 2_000_000
+const HasOwnPropertyOrdinal: u32 = builtin_table.NativeOrdinalOfMethod(realm.IntrinsicId.ObjectProto, "hasOwnProperty").Must() fuel 2_000_000
+
+// Resolve the real code-table index, including the native table's base.
+// A custom table without this intrinsic keeps the normal call path.
+LiveNativeIndex(env: &runtime.Env, ordinal: ?u32, intrinsic: runtime.NativeFn): u32 {
+    ord := ordinal else { return 0 }
+    index := env.natives.Index(ord)
+    body := env.natives.Lookup(index) else { return 0 }
+    if EntBodyAddr(&body) != EntBodyAddr(&intrinsic) { return 0 }
+    entry := env.code.GetFunction(index) else { return 0 }
+    return if entry.Kind() == trusted.CodeKindNative { index } else { 0 }
+}
+
+LiveTierState.OwnCalls(&self, a: &Arena, fn_index: u32, has_own: u32, has_own_property: u32): List[glint.OwnCall] from a {
+    var sites := List[glint.OwnCall].New(a)
+    for hot in &self.hot_fns {
+        if hot.fn_index != fn_index { continue }
+        for s in &hot.calls {
+            if s.megamorphic || s.ntargets != 1 { continue }
+            target := s.targets[0]
+            if target != 0 && (target == has_own || target == has_own_property) {
+                sites.Push(glint.OwnCall(slot: s.slot, index: target, method: target == has_own_property)) else { break }
+            }
         }
-        if ins.len == 0 {
-            break
-        }
-        pc = pc +% Trunc[u32](ins.len)
+        break
     }
-    return false
+    return sites
 }
 
 LiveTierState.TierUpAndInstallGlint(mut self, env: mut runtime.Env, fn_index: u32): layout.CompileError!u32 {
@@ -101,7 +120,7 @@ LiveTierState.TierUpAndInstallGlint(mut self, env: mut runtime.Env, fn_index: u3
         .Normal | .Arrow | .Method | .Getter | .Setter | .BaseCtor | .DerivedCtor | .FieldInit | .StaticBlock | .Script | .Eval { true }
         _ { false }
     }
-    if !is_sync || rec.suspends.Len() != 0 || GlintRecordHasUnsupportedOp(&rec) {
+    if !is_sync || rec.suspends.Len() != 0 {
         fail helios_ir.UnsupportedError()
     }
 
@@ -118,13 +137,6 @@ LiveTierState.TierUpAndInstallGlint(mut self, env: mut runtime.Env, fn_index: u3
     }
     onerr { _ = env.code.CancelCodeObjectReservation(resv) }
 
-    ic_slots := if rec.slots.Len() > 0 { rec.slots.Len() } else { 1 }
-    ic_words := NewAtomicU64Slice(self.a, ic_slots * 2)
-    if ic_words.Len() < ic_slots * 2 {
-        fail layout.CompileError(kind: layout.CompileErrorKind.Limit)
-    }
-    ic_table_addr := u64(raw.Addr(raw.Of(&ic_words[0])))
-
     input := glint.GlintCompileInput(
         function_index: fn_index,
         code_object_index: resv.Index(),
@@ -132,8 +144,17 @@ LiveTierState.TierUpAndInstallGlint(mut self, env: mut runtime.Env, fn_index: u3
         features: self.cfg.features,
         scratch_slots: 2,
     )
-    opts := glint.GlintCompileOptions(spectre_index_mask: self.cfg.spectre_index_mask, abi: HostJsAbi())
-    compiled := try glint.CompileGlintFull(&sc, &rec, &input, opts)
+    opts := glint.GlintCompileOptions(spectre_index_mask: self.cfg.spectre_index_mask, abi: HostJsAbi(), full_entry: true)
+    has_own := LiveNativeIndex(&*env, some(ObjectHasOwnOrdinal), builtin_object.HasOwnNative)
+    has_own_property := LiveNativeIndex(&*env, some(HasOwnPropertyOrdinal), builtin_object.HasOwnPropertyNative)
+    own_calls := self.OwnCalls(&sc, fn_index, has_own, has_own_property)
+    live := glint.GlintLiveConstants(
+        cells: env.s.Cells(),
+        length_atom: env.names.length,
+        char_code_at: LiveNativeIndex(&*env, helios.StringCharCodeAtOrdinal(), builtin_string.StringProtoCharCodeAt),
+        own_calls: own_calls.Items(),
+    )
+    compiled := try glint.CompileGlintFull(&sc, &rec, &input, opts, some(live))
     cold := compiled.win64_cold else {
         fail layout.CompileError.Verify()
     }
@@ -150,7 +171,11 @@ LiveTierState.TierUpAndInstallGlint(mut self, env: mut runtime.Env, fn_index: u3
     total := prefix + compiled.bytes.Len() + rows_bytes
     pages := (total + page - 1) / page
     win_len := pages * page
-    if win_len > vm.CodeChunkBytes || self.Space().IsNone() {
+    if win_len > vm.CodeChunkBytes {
+        if hi := self.FindOrAddHot(fn_index) { self.hot_fns[hi].glint_oversize = true }
+        fail layout.CompileError(kind: layout.CompileErrorKind.Limit)
+    }
+    if self.Space().IsNone() {
         fail layout.CompileError(kind: layout.CompileErrorKind.Limit)
     }
 
@@ -172,6 +197,15 @@ LiveTierState.TierUpAndInstallGlint(mut self, env: mut runtime.Env, fn_index: u3
     )) else { fail layout.CompileError(kind: layout.CompileErrorKind.Limit) }
     _ = self.glint_fns.Pop()
 
+    // The IC array lives for the agent lifetime. Only allocate it once
+    // the body, unwind rows and all temporary storage have passed checks.
+    ic_slots := if rec.slots.Len() > 0 { rec.slots.Len() } else { 1 }
+    ic_words := NewAtomicU64Slice(self.a, ic_slots * 2)
+    if ic_words.Len() < ic_slots * 2 {
+        fail layout.CompileError(kind: layout.CompileErrorKind.Limit)
+    }
+    ic_table_addr := u64(raw.Addr(raw.Of(&ic_words[0])))
+
     (chunk, page_off) := try self.AllocPages(mut *env.code, pages)
     region := chunk.RegionChunk().Base()
     region_ray := self.RegionRayStart(region)
@@ -189,7 +223,15 @@ LiveTierState.TierUpAndInstallGlint(mut self, env: mut runtime.Env, fn_index: u3
     for i, r in compiled.relocs {
         targets[i] = match r.kind {
             .Imm32CodeObject { u64(code_index) }
-            .Imm32Function { u64(fn_index) }
+            .Imm32Function {
+                // A site names the enclosing function or a verified builtin.
+                if r.arg != fn_index && (r.arg == 0 || (r.arg != live.char_code_at && r.arg != has_own && r.arg != has_own_property)) {
+                    fail layout.CompileError.Verify()
+                }
+                u64(r.arg)
+            }
+            // Glint accepts only pinned public atoms from this cluster.
+            .Imm32Atom { u64(r.arg) }
             .Abs64Record { ic_table_addr }
             .ShimSlot { stubs +% 8 * u64(r.arg) }
             .SharedStub {
@@ -602,7 +644,7 @@ LiveTierState.FindOrAddHot(mut self, fn_idx: u32): ?int {
             return some(i)
         }
     }
-    self.hot_fns.Push(LiveHotEntry(calls: List[LiveCallSite].New(self.a), fn_index: fn_idx, ticks: 0, glint_refills: 0, failures: 0, helios_failures: 0, slack_retires: 0, helios_tier: 0, compiled: false, helios_entry_failed: false)) else {
+    self.hot_fns.Push(LiveHotEntry(calls: List[LiveCallSite].New(self.a), fn_index: fn_idx, ticks: 0, glint_refills: 0, failures: 0, glint_oversize: false, direct_retires: 0, helios_failures: 0, slack_retires: 0, helios_tier: 0, compiled: false, helios_entry_failed: false)) else {
         return none
     }
     return some(self.hot_fns.Len() - 1)
@@ -711,6 +753,18 @@ LiveTierOnHot(ctx: uint, env: mut runtime.Env, fn_idx: u32, ticks: u32, loop_pc:
             } else if st.hot_fns[hi].ticks <= 0xFFFF_FFFF -% 1 {
                 st.hot_fns[hi].ticks += 1
             }
+            // Retiring an OSR loop can also demote the ordinary entry
+            // to Ray. Keep backedge retries direct, but don't wait for a
+            // long loop to recompile a function called with short inputs.
+            if a.loop_pc == LiveNoLoopPc && st.hot_fns[hi].compiled &&
+                st.hot_fns[hi].helios_tier == 0 && !st.hot_fns[hi].helios_entry_failed {
+                if entry := e.code.GetFunction(a.fn_idx) {
+                    if entry.Kind() == trusted.CodeKindRay && !st.IsDebugDisabled(a.fn_idx) &&
+                        IsCallableFunctionKind(&*e.code, a.fn_idx) {
+                        st.hot_fns[hi].compiled = false
+                    }
+                }
+            }
             if st.hot_fns[hi].compiled {
                 if a.loop_pc != LiveNoLoopPc {
                     osr_hit := st.LookupOsrEntryAtLockFree(a.fn_idx, a.loop_pc)
@@ -753,7 +807,8 @@ LiveTierOnHot(ctx: uint, env: mut runtime.Env, fn_idx: u32, ticks: u32, loop_pc:
             }
             // Under HeliosO1Forced / HeliosO2Forced, compile directly to Tier 2 Helios (or Helios OSR for hot loops),
             // falling back cleanly to Tier 1 Glint only if Helios declines the function!
-            if st.tier_mode == TierMode.HeliosO1Forced || st.tier_mode == TierMode.HeliosO2Forced {
+            if (st.tier_mode == TierMode.HeliosO1Forced || st.tier_mode == TierMode.HeliosO2Forced) &&
+                st.hot_fns[hi].helios_failures < LiveMaxCompileFailures {
                 h_mode := if st.tier_mode == TierMode.HeliosO2Forced { helios.PipelineMode.O2 } else { helios.PipelineMode.O1 }
                 tier_tag := if h_mode == helios.PipelineMode.O2 { u8(2) } else { u8(1) }
                 if a.loop_pc != LiveNoLoopPc {
@@ -779,8 +834,21 @@ LiveTierOnHot(ctx: uint, env: mut runtime.Env, fn_idx: u32, ticks: u32, loop_pc:
                     }
                 }
             }
-            // Compile to Tier 1 Glint (plus OSR entry and core icc IC stubs).
-            st.EnqueueBgCompile(a.fn_idx, trusted.CodeKindFnGlint)
+            // An oversized Glint layout cannot fit on retry. Wait for
+            // sustained use before trying Helios. A body that repeatedly
+            // deoptimizes must eventually settle on the interpreter.
+            if st.hot_fns[hi].glint_oversize {
+                if st.tier_mode == TierMode.Default && st.hot_fns[hi].helios_failures < LiveMaxCompileFailures {
+                    if st.hot_fns[hi].ticks < DirectHeliosTicks { return LiveHookOut.Addr(v: 0) }
+                    st.TryInstallHeliosEntryFromOsr(e, hi, a.fn_idx, helios.PipelineMode.O1)
+                    if st.hot_fns[hi].helios_tier != 0 {
+                        st.hot_fns[hi].compiled = true
+                        return LiveHookOut.Addr(v: 0)
+                    }
+                }
+                st.hot_fns[hi].failures = LiveMaxCompileFailures
+                return LiveHookOut.Addr(v: 0)
+            }
             _ = st.TierUpAndInstallGlint(e, a.fn_idx) else {
                 st.hot_fns[hi].failures += 1
                 if st.hot_fns[hi].failures >= LiveMaxCompileFailures && st.hot_ticks.Len() > 0 {
@@ -796,7 +864,11 @@ LiveTierOnHot(ctx: uint, env: mut runtime.Env, fn_idx: u32, ticks: u32, loop_pc:
                 if req.fn_index != a.fn_idx && !st.IsDebugDisabled(req.fn_index) {
                     if ent := e.code.GetFunction(req.fn_index) {
                         if ent.Kind() == trusted.CodeKindRay {
-                            _ = st.TierUpAndInstallGlint(e, req.fn_index) else {}
+                            if other := st.FindOrAddHot(req.fn_index) {
+                                if !st.hot_fns[other].glint_oversize {
+                                    _ = st.TierUpAndInstallGlint(e, req.fn_index) else {}
+                                }
+                            }
                         }
                     }
                 }

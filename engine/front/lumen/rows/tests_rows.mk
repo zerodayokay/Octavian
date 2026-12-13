@@ -7,7 +7,7 @@
 
 import spectrum.ops
 
-test "lumen/rows emits OpRows for all 159 base opcodes matching ops.OpMetaOf" {
+test "lumen/rows emits OpRows for all base opcodes matching ops.OpMetaOf" {
     Assert(Layer() == 1)
     Assert(RowCount == ops.OpCount)
     Assert(OpRows.Len() == ops.OpCount)

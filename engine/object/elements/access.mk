@@ -145,6 +145,19 @@ export struct Growth {
     export keep: u32
 }
 
+/// Plans a contiguous fill that starts within the current window or at its
+/// end. Preserve all prior elements, including holes, across growth because
+/// termination can leave an unmodified suffix. A gap needs sparse placement.
+export PlanFill(sv: &StoreView, start: u32, end: u32, v: word.Value): ?Growth {
+    if !IsLatticeKind(sv.kind) || start > sv.len || start >= end || end > tuning.ElementsMaxStoreCapacity ||
+        sv.start > sv.cap || sv.len > sv.cap -% sv.start || word.IsSentinel(v) || word.IsInternalSpecial(v) {
+        return none
+    }
+    kind := KindOf(JoinStore(sv, CellFor(v)), IsHoley(sv.kind))
+    cap := if end <= sv.cap { sv.cap } else if end < tuning.ElementsMinGrowCap { tuning.ElementsMinGrowCap } else { end }
+    return some(Growth(kind: kind, cap: cap, keep: sv.len))
+}
+
 /// First phase of `SetElement`: stores `v` as element `index` of `obj` and returns none when the store has room (a
 /// kind change that keeps its layout included), else returns the lattice store it must move to, with nothing
 /// changed. A Dictionary store's put and the move to one stay one step (an internal multi-allocation, stopped).
@@ -204,12 +217,18 @@ export AllocGrowth(h: mut ObjectHeap, g: &Growth): vm.Error!StoreView {
 /// Installation step: copies the first `keep` elements of object `obj`, read again from its rooted place,
 /// into `dst` (AllocGrowth's) and points `obj` at it (Reallocate's second half, E1).
 export InstallGrowth(h: mut ObjectHeap, obj: u32, dst: &StoreView, keep: u32): vm.Error!void {
-    sv := ReadStore(&*h, obj)
-    if keep > sv.len {
+    try InstallCopy(h, obj, obj, dst, keep)
+}
+
+/// Copy the first `keep` elements into a fresh, compatible store. Resolve
+/// both objects after allocation and publish only the initialized store.
+export InstallCopy(h: mut ObjectHeap, src: u32, target: u32, dst: &StoreView, keep: u32): vm.Error!void {
+    sv := ReadStore(&*h, src)
+    if keep > sv.len || keep > dst.len {
         fail vm.RangeError
     }
     try CopyElementsAt(h, &sv, dst, keep, 0)
-    if !InstallStore(h, obj, dst) {
+    if !InstallStore(h, target, dst) {
         fail vm.RangeError
     }
 }

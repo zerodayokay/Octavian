@@ -298,7 +298,7 @@ CheckHeaders(a: &Arena, io: Io, api_path: str, oct_h_path: str, mk_header_path: 
     try tu1.Push(try a.Fmt("#include \"{p}\"\n", (p: abs_oct)))
     try tu1.Push("_Static_assert(sizeof(oct_value) == 8, \"oct_value must be 8 bytes\");\n")
     try tu1.Push("_Static_assert(sizeof(oct_status) == 4, \"oct_status must be 4 bytes\");\n")
-    try tu1.Push("_Static_assert(OCT_ABI_VERSION == 1, \"OCT_ABI_VERSION\");\n")
+    try tu1.Push("_Static_assert(OCT_ABI_VERSION == 2, \"OCT_ABI_VERSION\");\n")
     try tu1.Push("_Static_assert(OCT_OK == 0, \"OCT_OK\");\n")
     try EmitExportWidthAsserts(a, mut tu1, &model, false)
     try EmitStructLayoutAsserts(mut tu1, expected)

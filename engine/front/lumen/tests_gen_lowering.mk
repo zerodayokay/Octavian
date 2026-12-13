@@ -38,16 +38,6 @@ IndexOf(ins: []DecodedInstr, op: ops.Op): int {
     return -1
 }
 
-// The refusal compiling `src` fails with, if any.
-RefusalOf(a: &Arena, src: str): ?Refusal {
-    var sink := KeepSink(a: a, recs: List[List[u8]].New(a))
-    return match GenSource(a, src, mut sink) {
-        ok(_) { none }
-        err(Unsupported(what: w, pos: _)) { some(w) }
-        err(_) { none }
-    }
-}
-
 test "a finally ends in SwitchCompletion, which falls through on a normal completion and jumps straight to each exit (03 2.5)" (sys: &System) {
     a := sys.arena
     srcs := [
@@ -207,13 +197,22 @@ test "`arguments` inside `with` resolves through the object first; outside it, t
     // An arrow in a `with` looks it up through the chain its function made.
     arrow := try FirstFn(a, "function f(o) { with (o) { return () => arguments } }")
     Assert(try HasOp(&arrow, ops.Op.LdName))
-    // An arrow whose chain starts at itself puts its captured object in an entry of its own.
-    own := try FirstFn(a, "function f() { return (o) => { with (o) { return arguments } } }")
+    // The arrow extends its parent's chain. A second arguments cell in
+    // the arrow would lose assignments performed after the arrow escapes.
+    nested := try Compile(a, "function f() { return (o) => { with (o) { return arguments } } }")
+    own := try RecordOf(a, &nested, 1)
+    parent := try RecordOf(a, &nested, 2)
+    pi := try Instrs(a, &parent)
+    args := IndexOf(pi, ops.Op.CreateArgs)
+    push := IndexOf(pi, ops.Op.PushStaticScope)
+    Assert(args >= 0 && push > args && push < IndexOf(pi, ops.Op.CreateClosure))
+    cell := WriterAt(pi, ops.Op.NewCell, pi[push].operands[1].val, 0)
+    Assert(cell > args && pi[cell].operands[1].val == pi[args].operands[0].val)
     oi := try Instrs(a, &own)
     cap := IndexOf(oi, ops.Op.LdCapture)
-    // (The parameter `o`, which the `with` body can name, is a cell made before it.)
-    cell := WriterAt(oi, ops.Op.NewCell, oi[IndexOf(oi, ops.Op.PushStaticScope)].operands[1].val, 0)
-    Assert(cap >= 0 && cell > cap && oi[cell].operands[1].val == oi[cap].operands[0].val)
+    local := IndexOf(oi, ops.Op.PushStaticScope)
+    Assert(cap >= 0 && local > cap && oi[local].operands[2].val == oi[cap].operands[0].val)
+    Assert(!(try HasOp(&own, ops.Op.CreateArgs)))
     Assert(IndexOf(oi, ops.Op.PushStaticScope) < IndexOf(oi, ops.Op.PushWith) && (try HasOp(&own, ops.Op.LdName)))
     // The chain's cell is named (a cell register marked in `names`).
     var cell_named := false

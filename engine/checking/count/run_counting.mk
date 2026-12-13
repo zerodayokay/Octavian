@@ -440,9 +440,9 @@ RunLargeCountedStep(
 
 /// Installed on `env.ray.run_env` during `--count` / `--dump=cases` runs to count every executed Lumen
 /// bytecode, Spectrum case, and runtime slow path across all frames and callbacks.
-export CountingRunInEnv(env: mut runtime.Env, base: u64, pc: u32): word.Value {
+export CountingRunInEnv(env: mut runtime.Env, base: u64, pc: u32, cache: ?mut runtime.RayFrameCache): word.Value {
     if CountingHostFromEnv(&*env).IsNone() {
-        return ray.RunInEnv(env, base, pc)
+        return ray.RunInEnv(env, base, pc, cache)
     }
     // Extract the `SharedRef` cleanly inside each non-mutating step so `*env` is never held borrowed across mutations.
     caller_code := env.s.agent_cx.code

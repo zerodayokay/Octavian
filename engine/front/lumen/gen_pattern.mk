@@ -27,6 +27,9 @@ FnGen.Assign(mut self, n: prism.AstNode, dst: ?u32): GenError!Val {
     target := UnwrapParens(self.br, self.br.extra[ex + 1])
     rhs := self.br.extra[ex + 2]
     tn := self.br.nodes[int(target)]
+    if tn.kind == prism.NodeKind.CallExpr {
+        return try self.RejectCallTarget(target, dst)
+    }
     if code == prism.AstOpEq {
         return match tn.kind {
             .IdentRef { try self.AssignName(target, rhs, dst) }
@@ -56,9 +59,28 @@ FnGen.Assign(mut self, n: prism.AstNode, dst: ?u32): GenError!Val {
     return try self.CompoundAssign(op, target, rhs, dst)
 }
 
+// ECMA-262 13.15.2, 13.4 and 14.7.5.7. Evaluate the call once and
+// propagate abrupt completion before throwing, without evaluating the
+// assignment RHS or coercing the return value.
+FnGen.RejectCallTarget(mut self, target: u32, dst: ?u32): GenError!Val {
+    v := try self.Expr(target, dst)
+    try self.E1(ops.Op.ThrowReferenceError, OpIndex(MsgCallTarget))
+    return v
+}
+
 // `x = e`: a register binding takes the value straight into its register.
 FnGen.AssignName(mut self, target: u32, rhs: u32, dst: ?u32): GenError!Val {
     p := try self.PlaceOfRef(target)
+    // Strict PutValue must reject a missing binding even when evaluation
+    // of the RHS has just created a global property of the same name.
+    if self.SaveBinding(&p, target) {
+        v := try self.Dest(dst)
+        ref := try self.ResolveDynamic(&p)
+        _ = try self.Expr(rhs, some(v.reg))
+        try self.RefSet(&ref, v.reg)
+        self.CloseRef(&ref)
+        return v
+    }
     if dst.IsNone() && IsSingleWrite(self.br, rhs) {
         if r := self.DirectTarget(&p) {
             _ = try self.Expr(rhs, some(r))
@@ -76,6 +98,13 @@ FnGen.CompoundAssign(mut self, op: ops.Op, target: u32, rhs: u32, dst: ?u32): Ge
     tn := self.br.nodes[int(target)]
     if tn.kind == prism.NodeKind.IdentRef {
         p := try self.PlaceOfRef(target)
+        if p.kind == PlaceKind.Dynamic {
+            v := try self.Dest(dst)
+            ref := try self.ResolveDynamic(&p)
+            try self.ApplyCompoundRef(op, &ref, v.reg, rhs)
+            self.CloseRef(&ref)
+            return v
+        }
         if dst.IsNone() {
             if r := self.DirectTarget(&p) {
                 if IsInert(self.br, rhs) {
@@ -97,12 +126,16 @@ FnGen.CompoundAssign(mut self, op: ops.Op, target: u32, rhs: u32, dst: ?u32): Ge
     }
     v := try self.Dest(dst)
     ref := try self.OpenRef(target, some(rhs))
-    old := try self.RefGet(&ref, none)
-    try self.ApplyOp(op, v.reg, old.reg, rhs)
-    self.Release(old)
-    try self.RefSet(&ref, v.reg)
+    try self.ApplyCompoundRef(op, &ref, v.reg, rhs)
     self.CloseRef(&ref)
     return v
+}
+
+FnGen.ApplyCompoundRef(mut self, op: ops.Op, ref: &Ref, dst: u32, rhs: u32): GenError!void {
+    old := try self.RefGet(ref, none)
+    try self.ApplyOp(op, dst, old.reg, rhs)
+    self.Release(old)
+    try self.RefSet(ref, dst)
 }
 
 // Loads `p` into a fresh temporary, so later evaluation cannot change the value read.
@@ -134,6 +167,16 @@ FnGen.LogicalAssign(mut self, code: u32, target: u32, rhs: u32, dst: ?u32): GenE
     end := try self.Label()
     if tn.kind == prism.NodeKind.IdentRef {
         p := try self.PlaceOfRef(target)
+        if p.kind == PlaceKind.Dynamic {
+            ref := try self.ResolveDynamic(&p)
+            _ = try self.RefGet(&ref, some(v.reg))
+            try self.SkipUnless(code, v.reg, end)
+            _ = try self.Expr(rhs, some(v.reg))
+            try self.RefSet(&ref, v.reg)
+            try self.Bind(end)
+            self.CloseRef(&ref)
+            return v
+        }
         _ = try self.Load(&p, some(v.reg))
         try self.SkipUnless(code, v.reg, end)
         _ = try self.Expr(rhs, some(v.reg))
@@ -174,6 +217,10 @@ FnGen.BindPattern(mut self, node: u32, src: u32, mode: BindMode): GenError!void 
             try self.Store(&p, src)
         }
         .ParenExpr { try self.BindPattern(n.a, src, mode) }
+        .CallExpr {
+            v := try self.RejectCallTarget(node, none)
+            self.Release(v)
+        }
         .MemberExpr | .KeyedMemberExpr | .PrivateMemberExpr {
             // A target outside a pattern element (a `for-in`/`for-of` head): its reference
             // after the value, as 14.7.5.7 step 6.h.i takes it.
@@ -202,17 +249,42 @@ FnGen.ApplyDefault(mut self, n: prism.AstNode, src: u32): GenError!void {
     try self.Bind(skip)
 }
 
+// A declaration in the same Script is known to exist. Only a free
+// name needs a runtime check for an unresolvable global reference.
+FnGen.SaveBinding(&self, p: &Place, target: u32): bool {
+    if p.kind != PlaceKind.Global || !self.br.strict || self.isolated {
+        return p.kind == PlaceKind.Dynamic
+    }
+    r := self.bs.ResolutionOf(target) else { return false }
+    return r.decl_body_id < 0
+}
+
 // A destructuring assignment evaluates an element's member target before it reads the value
 // (13.15.5.5 step 1, 13.15.5.6 step 1, 13.15.5.7 step 1): the target's reference, opened here and
-// kept across the read and any default, or none for a name, a pattern or a declaration.
+// kept across the read and any default, or none for a fixed binding or a pattern.
 FnGen.TargetRef(mut self, elem: u32, mode: BindMode): GenError!?Ref {
-    if mode != BindMode.Assign {
+    if mode == BindMode.Init {
         return none
     }
     en := self.br.nodes[int(elem)]
     has_default := en.kind == prism.NodeKind.AssignPattern
     target := UnwrapParens(self.br, if has_default { en.a } else { elem })
     k := self.br.nodes[int(target)].kind
+    if mode == BindMode.Var && k == prism.NodeKind.BindingIdent {
+        pn := self.br.nodes[int(target)]
+        p := try self.PlaceOfDecl(pn.a, pn.pos)
+        if p.kind == PlaceKind.Dynamic {
+            return some(try self.ResolveDynamic(&p))
+        }
+        return none
+    }
+    if k == prism.NodeKind.IdentRef {
+        p := try self.PlaceOfRef(target)
+        if self.SaveBinding(&p, target) {
+            return some(try self.ResolveDynamic(&p))
+        }
+        return none
+    }
     if k != prism.NodeKind.MemberExpr && k != prism.NodeKind.KeyedMemberExpr && k != prism.NodeKind.PrivateMemberExpr {
         return none
     }
@@ -343,6 +415,13 @@ FnGen.BindArray(mut self, n: prism.AstNode, src: u32, mode: BindMode): GenError!
     _ = try self.Temp()
     done := try self.Temp()
     try self.S2(ops.Op.GetIterator, OpReg(rec), OpReg(src))
+    // A suspended default or target can resume with a return completion.
+    // It leaves through IteratorClose, outside this pattern's throw handler
+    // but still inside the enclosing pattern's protected range.
+    can_suspend := self.lay.gen_reg != NoReg
+    if can_suspend {
+        try self.PushCtx(CtxKind.Pattern, rec, done)
+    }
     start := try self.Label()
     end := try self.Label()
     try self.Bind(start)
@@ -375,6 +454,9 @@ FnGen.BindArray(mut self, n: prism.AstNode, src: u32, mode: BindMode): GenError!
         try self.CloseQuietlyHandler(start, end, rec, done)
     }
     try self.Bind(after)
+    if can_suspend {
+        try self.CloseUnwindCtx()
+    }
     self.FreeFrom(rec)
 }
 

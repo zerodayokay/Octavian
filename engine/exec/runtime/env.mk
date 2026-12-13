@@ -24,6 +24,30 @@ import stdrt = std.runtime
 export struct Names {
     /// The atom `length` (E10, EX5).
     export length: u32
+    /// Interned names of TypedArray metadata accessors.
+    export byte_length: u32
+    /// The byteOffset atom.
+    export byte_offset: u32
+    /// The buffer atom.
+    export buffer: u32
+    /// Key for JSON serialization hooks, interned once for the agent.
+    export to_json: u32
+    /// Key used to assimilate thenables on resolution.
+    export promise_then: u32
+    /// Frequently queried handler trap names.
+    export proxy_get: u32
+    export proxy_set: u32
+    export proxy_apply: u32
+    /// The callable property read by RegExpExec (ECMA-262 22.2.7.1).
+    export regexp_exec: u32
+    /// Interned iterator key `next`.
+    export iter_next: u32
+    /// Interned iterator key `done`.
+    export iter_done: u32
+    /// Interned iterator key `value`.
+    export iter_value: u32
+    /// Interned iterator key `return`.
+    export iter_return: u32
     /// The atom `message` (ECMA-262 20.5.6.1.1 step 3).
     export message: u32
     /// The atom `callee` (ECMA-262 10.4.4.7 step 20).
@@ -72,6 +96,19 @@ export struct Names {
 /// Interns the atoms of Names (T14).
 export InternNames(s: mut string.StrHeap, atoms: &string.AtomTable): string.StrError!Names {
     length := try s.InternBytes(atoms, "length".AsBytes())
+    byte_length := try s.InternBytes(atoms, "byteLength".AsBytes())
+    byte_offset := try s.InternBytes(atoms, "byteOffset".AsBytes())
+    buffer := try s.InternBytes(atoms, "buffer".AsBytes())
+    proxy_get := try s.InternBytes(atoms, "get".AsBytes())
+    proxy_set := try s.InternBytes(atoms, "set".AsBytes())
+    proxy_apply := try s.InternBytes(atoms, "apply".AsBytes())
+    promise_then := try s.InternBytes(atoms, "then".AsBytes())
+    to_json := try s.InternBytes(atoms, "toJSON".AsBytes())
+    regexp_exec := try s.InternBytes(atoms, "exec".AsBytes())
+    iter_next := try s.InternBytes(atoms, "next".AsBytes())
+    iter_done := try s.InternBytes(atoms, "done".AsBytes())
+    iter_value := try s.InternBytes(atoms, "value".AsBytes())
+    iter_return := try s.InternBytes(atoms, "return".AsBytes())
     message := try s.InternBytes(atoms, "message".AsBytes())
     callee := try s.InternBytes(atoms, "callee".AsBytes())
     name := try s.InternBytes(atoms, "name".AsBytes())
@@ -89,6 +126,19 @@ export InternNames(s: mut string.StrHeap, atoms: &string.AtomTable): string.StrE
     false_ := try s.InternBytes(atoms, "false".AsBytes())
     return Names(
         length: length,
+        byte_length: byte_length,
+        byte_offset: byte_offset,
+        buffer: buffer,
+        to_json: to_json,
+        proxy_get: proxy_get,
+        proxy_set: proxy_set,
+        proxy_apply: proxy_apply,
+        promise_then: promise_then,
+        regexp_exec: regexp_exec,
+        iter_next: iter_next,
+        iter_done: iter_done,
+        iter_value: iter_value,
+        iter_return: iter_return,
         message: message,
         callee: callee,
         name: name,
@@ -181,8 +231,8 @@ export view struct Env {
     /// check, the generational check and the root census). A field, not a call, because the verifier and the checks
     /// record that selects it (`octavian.ChecksRecord`) are `octavian`'s, above the runtime. None in every shipping path:
     /// `octavian` sets it only under the `verify-heap` stress bit, which only the checking roots set; none in the tests'
-    /// environments.
-    export after_collect: ?fn(mut Env): void
+    /// environments. The flag distinguishes a nursery collection from an old-space phase change alone.
+    export after_collect: ?fn(mut Env, bool): void
     /// Proxy exotic internal method dispatch hooks (EX3); `none` in isolated tests without `builtins.proxy`.
     export proxy: ?ProxyHooks
     /// Host wall-clock and local time-zone hooks provided by `octavian` (zero-`Io` below API, `CS5`, `O07A`).

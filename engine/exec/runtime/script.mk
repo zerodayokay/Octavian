@@ -1,9 +1,8 @@
 // Why: scripts and ES modules must parse, verify, optionally load/store bytecode caches,
 // instantiate closures, and execute to completion with structured error phases.
 // What: Phase, ScriptThrow, ScriptTerminated, Refusal, ScriptRefused, ScriptError,
-// ScriptCode, SourceKindForName, DefaultCacheBuildId, BytecodeCache,
-// MemoryBytecodeCache, DiskCacheHooks, HostBytecodeCache, ScriptEvaluation,
-// ScriptEvaluationWithCache, ModuleEvaluationWithId, ModuleEvaluation, CompileIsolatedBody.
+// ScriptCode, SourceKindForName, ScriptEvaluation, ScriptEvaluationWithCache,
+// ModuleEvaluation and CompileIsolatedBody.
 // How: compiles source via Prism/Lumen under VerifyCap, validates cached images on hit,
 // and dispatches top-level frames through Env.ray.
 
@@ -16,9 +15,6 @@ import oct_heap.trusted
 import oct_heap.word
 import oct_object.realm
 import oct_object.string
-import std.dyn
-import std.hash
-import std.simd
 
 /// The phase of a script's throw (17 3.2): parse for Prism's early errors, before any of the script runs;
 /// resolution for ES module linking/resolution errors; runtime for an uncaught execution exception.
@@ -86,6 +82,25 @@ export SourceKindForName(name: str): (kind: prism.SourceKind, goal: prism.ParseG
     return (kind: prism.SourceKind.Script, goal: prism.ParseGoal.ScriptGoal)
 }
 
+/// Maps a script or module extension onto its explicit ES module parse mode.
+export ModuleSourceKind(kind: prism.SourceKind): prism.SourceKind {
+    return match kind {
+        .Tsx | .TsxModule { prism.SourceKind.TsxModule }
+        .TypeScript | .TypeScriptModule { prism.SourceKind.TypeScriptModule }
+        _ { prism.SourceKind.Module }
+    }
+}
+
+/// Decodes imported file extensions with the same rules as top-level scripts.
+export ModuleKindForName(name: str): HostModuleKind {
+    if HasExtCI(name, ".json") { return HostModuleKind.Json }
+    return match SourceKindForName(name).kind {
+        .Tsx | .TsxModule { HostModuleKind.Tsx }
+        .TypeScript | .TypeScriptModule { HostModuleKind.Ts }
+        _ { HostModuleKind.Js }
+    }
+}
+
 // ASCII case-insensitive suffix check (`ext` is lowercase ASCII, e.g. `".tsx"`).
 HasExtCI(name: str, ext: str): bool {
     nb := name.AsBytes()
@@ -104,143 +119,6 @@ HasExtCI(name: str, ext: str): bool {
         }
     }
     return true
-}
-
-/// Returns the deterministic cache build fingerprint for this Octavian Lumen bytecode format.
-export DefaultCacheBuildId(): cache.BuildId {
-    return hash.Blake3("octavian-lumen-cache-v2-o05b".AsBytes())
-}
-
-/// Abstract bytecode cache store for `ScriptEvaluationWithCache` (zero `Io` below `octavian`, `CS5`).
-export interface BytecodeCache {
-    /// Looks up a cached portable `"LUMA"` entry for `key`, copying/borrowing bytes into `a`.
-    Get(mut self, a: &Arena, key: &cache.Key): OutOfMemory!?[]u8 from a
-    /// Persists a verified, sealed `"LUMA"` entry for `key`.
-    Put(mut self, key: &cache.Key, entry: []u8): OutOfMemory!void
-    /// Called when a returned entry failed decoding, atom remapping, or LV1-LV15 verification (SX19).
-    OnCorrupt(mut self, key: &cache.Key)
-}
-
-// One slot index into `MemoryBytecodeCache.blob`.
-struct MemCacheSlot {
-    key: cache.Key
-    off: int
-    len: int
-}
-
-/// In-memory bytecode cache implementing `BytecodeCache` for instant repeat script startup without
-/// re-parsing or re-generating bytecode, with full atom remapping and LV1-LV15 verification on hit.
-export view struct MemoryBytecodeCache {
-    slots: List[MemCacheSlot]
-    blob: List[u8]
-    /// Number of cache hits whose entries loaded from the cache.
-    export hits: u64
-    /// Number of cache misses (compiled from source).
-    export misses: u64
-    /// Number of verified entries stored into the cache.
-    export stores: u64
-    /// Number of corrupt or unverified entries evicted via `OnCorrupt`.
-    export corruptions: u64
-}
-
-/// Creates an empty `MemoryBytecodeCache` backed by arena `a`.
-export MemoryBytecodeCache.New(a: &Arena): MemoryBytecodeCache from a {
-    return MemoryBytecodeCache(
-        slots: List[MemCacheSlot].New(a),
-        blob: List[u8].New(a),
-        hits: 0,
-        misses: 0,
-        stores: 0,
-        corruptions: 0,
-    )
-}
-
-impl BytecodeCache for MemoryBytecodeCache {
-    Get(mut self, a: &Arena, key: &cache.Key): OutOfMemory!?[]u8 from a {
-        slots := self.slots.Items()
-        blob := self.blob.Items()
-        for i in 0..slots.Len() {
-            sl := slots[i]
-            if simd.Equal(&sl.key, key) {
-                dup := try a.Slice[u8](sl.len)
-                (mut dup[..]).CopyFrom(blob[sl.off..sl.off + sl.len])
-                self.hits += 1
-                return some(dup[..])
-            }
-        }
-        self.misses += 1
-        return none
-    }
-
-    Put(mut self, key: &cache.Key, entry: []u8): OutOfMemory!void {
-        off := self.blob.Len()
-        try self.blob.Extend(entry)
-        slots := self.slots.ItemsMut()
-        for i in 0..slots.Len() {
-            if simd.Equal(&slots[i].key, key) {
-                slots[i].off = off
-                slots[i].len = entry.Len()
-                self.stores += 1
-                return
-            }
-        }
-        try self.slots.Push(MemCacheSlot(key: *key, off: off, len: entry.Len()))
-        self.stores += 1
-    }
-
-    OnCorrupt(mut self, key: &cache.Key) {
-        self.corruptions += 1
-        slots := self.slots.ItemsMut()
-        for i in 0..slots.Len() {
-            if simd.Equal(&slots[i].key, key) {
-                last := slots.Len() - 1
-                slots[i] = slots[last]
-                _ = self.slots.Pop()
-                return
-            }
-        }
-    }
-}
-
-/// Zero-`Io`, zero-`unsafe` host disk/external bytecode cache hook table.
-/// Hosts (e.g. `octavian` CLI or embedders) supply filesystem/KV backing via function pointers.
-export plain view struct DiskCacheHooks {
-    /// Optional type-erased host cache handle (`&HostDiskCache` in `octavian`; `none` for C ABI).
-    export host: ?dyn.SharedRef
-    /// Opaque host context word forwarded to every callback.
-    export ctx: u64
-    /// Reads cached bytes for `key` into `a`, returning `none` on miss.
-    export get: ?fn(host: ?dyn.SharedRef, ctx: u64, a: &Arena, key: &cache.Key): OutOfMemory!?[]u8 from a
-    /// Persists verified sealed `"LUMA"` bytes for `key`.
-    export put: ?fn(?dyn.SharedRef, u64, &cache.Key, []u8): OutOfMemory!void
-    /// Evicts a corrupt or rejected entry for `key` (SX19).
-    export on_corrupt: ?fn(?dyn.SharedRef, u64, &cache.Key): void
-}
-
-/// Adapts `DiskCacheHooks` to the `BytecodeCache` interface.
-export view struct HostBytecodeCache {
-    export hooks: DiskCacheHooks
-}
-
-impl BytecodeCache for HostBytecodeCache {
-    Get(mut self, a: &Arena, key: &cache.Key): OutOfMemory!?[]u8 from a {
-        if f := self.hooks.get {
-            return try f(self.hooks.host, self.hooks.ctx, a, key)
-        }
-        return none
-    }
-
-    Put(mut self, key: &cache.Key, entry: []u8): OutOfMemory!void {
-        if f := self.hooks.put {
-            try f(self.hooks.host, self.hooks.ctx, key, entry)
-        }
-    }
-
-    OnCorrupt(mut self, key: &cache.Key) {
-        if f := self.hooks.on_corrupt {
-            f(self.hooks.host, self.hooks.ctx, key)
-        }
-    }
 }
 
 // Adapts `Env`'s string heap and atom table to `cache.AtomInterner` (borrows disjoint fields from `env.code`).
@@ -263,19 +141,59 @@ impl cache.AtomInterner for EnvAtomInterner {
 view struct ScriptSink {
     inner: lumen.TrustedSink
     made: List[u32]
+    bodies: List[u32]
     cap_end: List[u32]
     caps: List[lumen.CaptureDesc]
 }
 
+// Keep original Prism body IDs alongside the real emission order. A
+// synthetic class constructor has a source range and no parsed body.
+ScriptSink.New(inner: lumen.TrustedSink): ScriptSink from inner {
+    a := inner.a
+    return ScriptSink(
+        inner: inner,
+        made: List[u32].New(a),
+        bodies: List[u32].New(a),
+        cap_end: List[u32].New(a),
+        caps: List[lumen.CaptureDesc].New(a),
+    )
+}
+
 impl lumen.RecordSink for ScriptSink {
-    Make(mut self, rec: &lumen.CodeRecord): lumen.LumenError!u32 {
-        idx := try self.inner.Make(rec)
-        for c in rec.captures.Items() {
-            try self.caps.Push(c)
-        }
+    Make(mut self, rec: &lumen.CodeRecord, body_id: u32): lumen.LumenError!u32 {
+        idx := try self.inner.Make(rec, body_id)
+        try self.caps.Extend(rec.captures.Items())
         try self.made.Push(idx)
+        try self.bodies.Push(body_id)
         try self.cap_end.Push(Trunc[u32](self.caps.Len()))
         return idx
+    }
+}
+
+// Verify the final image of every function, including cache hits. The
+// verifier keeps its high-water buffers. A decoded record is needed only
+// until that image passes verification and publication.
+ScriptSink.Publish(&self, a: &Arena, code: &ScriptCode, limits: &verify.Limits): (OutOfMemory | ScriptRefused)!void {
+    var v := verify.Verifier.New(a)
+    ids := self.made.Items()
+    if ids.Len() == 1 {
+        try self.PublishOne(mut v, a, code, limits, ids[0])
+        return
+    }
+    var image := try a.Sub()
+    defer image.Free()
+    for idx in ids {
+        try self.PublishOne(mut v, &image, code, limits, idx)
+        image.Reset()
+    }
+}
+
+ScriptSink.PublishOne(&self, v: mut verify.Verifier, a: &Arena, code: &ScriptCode, limits: &verify.Limits, idx: u32): (OutOfMemory | ScriptRefused)!void {
+    verify.VerifyAndPublish(v, a, code.cap, self.inner.code_table.States(), idx, limits, self) else err {
+        match err {
+            OutOfMemory { fail OutOfMemory }
+            _ { fail ScriptRefused(why: Refusal.Verifier) }
+        }
     }
 }
 
@@ -315,8 +233,8 @@ ScriptParseOptions(env: &Env): prism.ParseOptions {
     return parse_opts
 }
 
-// Builds `prism.ParseOptions` in `a` (borrowing only `a`), wiring `hash_key`, `experimental_structs`, `jsx`, and `velox_schema_lowering`.
-ScriptParseOptionsIn(a: &Arena, env: &Env): OutOfMemory!prism.ParseOptions from a {
+/// Builds `prism.ParseOptions` in `a` (borrowing only `a`), wiring `hash_key`, `experimental_structs`, `jsx`, and `velox_schema_lowering`.
+export ScriptParseOptionsIn(a: &Arena, env: &Env): OutOfMemory!prism.ParseOptions from a {
     d := prism.ParseOptions.Default()
     return prism.ParseOptions(
         strict: d.strict,
@@ -341,19 +259,36 @@ ScriptParseOptionsIn(a: &Arena, env: &Env): OutOfMemory!prism.ParseOptions from 
 /// `env`'s code table with `code`, verifies and publishes every record, and runs it in `env`'s agent
 /// through its Ray entry on its VM stack: returns the script's completion value.
 export ScriptEvaluation(env: mut Env, code: &ScriptCode, a: &Arena, name: str, text: str): ScriptError!word.Value {
+    entry := try PrepareEntry(env, code, a, name, text, none)
+    return try RunScript(env, entry.fn_index, entry.is_module)
+}
+
+/// Compile and link an entry for evaluation or inspection. A host ID
+/// forces module semantics even for a .js file or an inline expression.
+/// Release parser and verifier state before user code can enter the host.
+export PrepareEntry(
+    env: mut Env, code: &ScriptCode, parent: &Arena,
+    name: str, text: str, module_id: ?u32,
+): ScriptError!(fn_index: u32, is_module: bool) {
+    if id := module_id {
+        entry := try PrepareModule(env, code, parent, name, text, id)
+        return (fn_index: entry.fn_index, is_module: true)
+    }
     sk := SourceKindForName(name)
-    parse_opts := try ScriptParseOptionsIn(a, &*env)
-    fn_index := try ParseAndCompile(env, code, a, name, text, sk.kind, sk.goal, &parse_opts)
-    return try RunScript(env, fn_index, sk.goal == prism.ParseGoal.ModuleGoal)
+    var sc := try parent.Sub()
+    defer sc.Free()
+    opts := try ScriptParseOptionsIn(&sc, &*env)
+    index := try ParseAndCompile(env, code, &sc, name, text, sk.kind, sk.goal, &opts)
+    return (fn_index: index, is_module: sk.goal == prism.ParseGoal.ModuleGoal)
 }
 
 /// Like `ScriptEvaluation`, backed by `bcache` (`MemoryBytecodeCache` or `HostBytecodeCache` disk hook):
 ///   - Computes `cache.KeyOf(source, kind, goal, opts, build_id)`.
-///   - On hit (classic JS/TS/TSX scripts): loads `"LUMA"` via `cache.LoadWithAtoms` (interning all atoms
+///   - On hit (classic JS/TS/TSX scripts): loads `"LUMA"` via `cache.LoadScript` (interning all atoms
 ///     into `env`'s atom table), verifies every record via `VerifyAndPublish` (never skipping verification,
 ///     LB7/SX19), and executes immediately without parsing or generating.
 ///   - On corrupt/rejected hit: invokes `bcache.OnCorrupt` and falls back transparently to source compilation.
-///   - On miss: parses, compiles via `cache.AtomEntryWriter`, verifies every record, and stores the sealed
+///   - On miss: parses, compiles via `cache.LumaWriter`, verifies every record, and stores the sealed
 ///     `"LUMA"` entry only after verification succeeds.
 export ScriptEvaluationWithCache[C: BytecodeCache](
     env: mut Env,
@@ -365,34 +300,42 @@ export ScriptEvaluationWithCache[C: BytecodeCache](
     build_id: &cache.BuildId,
 ): ScriptError!word.Value {
     sk := SourceKindForName(name)
+    fn_index := try PrepareCachedScript(env, code, a, name, text, sk.kind, sk.goal, bcache, build_id)
+    return try RunScript(env, fn_index, sk.goal == prism.ParseGoal.ModuleGoal)
+}
+
+PrepareCachedScript[C: BytecodeCache](
+    env: mut Env, code: &ScriptCode, parent: &Arena, name: str, text: str,
+    kind: prism.SourceKind, goal: prism.ParseGoal, bcache: mut C, build_id: &cache.BuildId,
+): ScriptError!u32 {
+    var sc := try parent.Sub()
+    defer sc.Free()
+    a := &sc
     parse_opts := try ScriptParseOptionsIn(a, &*env)
-    if sk.goal == prism.ParseGoal.ModuleGoal {
+    if goal == prism.ParseGoal.ModuleGoal {
         // Live cross-file TypeScript schema lowering depends on mutable `HostModuleHooks` targets
         // not captured by `cache.KeyOf`; skip `bcache` so imported DTO edits never serve stale schemas.
-        if parse_opts.velox_schema_lowering && sk.kind.IsTypeScript() &&
+        if parse_opts.velox_schema_lowering && kind.IsTypeScript() &&
             env.module_hooks.IsSome() && parse_opts.vx_type_index.IsNone() {
-            fn_index := try ParseAndCompile(env, code, a, name, text, sk.kind, sk.goal, &parse_opts)
-            return try RunScript(env, fn_index, true)
+            return try ParseAndCompile(env, code, a, name, text, kind, goal, &parse_opts)
         }
-        key := cache.KeyOf(text.AsBytes(), sk.kind, sk.goal, &parse_opts, build_id)
+        key := cache.KeyOf(text.AsBytes(), kind, goal, &parse_opts, build_id)
         if cached := try bcache.Get(a, &key) {
-            if hit := try TryLoadVerifiedModuleCache(env, code, a, cached, some(&key), build_id, 0) {
-                return try RunScript(env, hit.fn_index, true)
+            if hit := try TryLoadVerifiedModuleCache(env, code, a, cached, &key, build_id, name, text) {
+                return hit.fn_index
             }
             bcache.OnCorrupt(&key)
         }
-        fn_index := try ParseCompileModuleAndCache(env, code, a, name, text, sk.kind, sk.goal, &parse_opts, bcache, &key, build_id)
-        return try RunScript(env, fn_index, true)
+        return try ParseCompileModuleAndCache(env, code, a, name, text, kind, goal, &parse_opts, bcache, &key, build_id)
     }
-    key := cache.KeyOf(text.AsBytes(), sk.kind, sk.goal, &parse_opts, build_id)
+    key := cache.KeyOf(text.AsBytes(), kind, goal, &parse_opts, build_id)
     if cached := try bcache.Get(a, &key) {
-        if hit_fn := try TryLoadVerifiedCache(env, code, a, cached, &key, build_id) {
-            return try RunScript(env, hit_fn, false)
+        if hit_fn := try TryLoadVerifiedCache(env, code, a, cached, &key, build_id, name, text) {
+            return hit_fn
         }
         bcache.OnCorrupt(&key)
     }
-    fn_index := try ParseCompileAndCache(env, code, a, name, text, sk.kind, sk.goal, &parse_opts, bcache, &key, build_id)
-    return try RunScript(env, fn_index, false)
+    return try ParseCompileAndCache(env, code, a, name, text, kind, goal, &parse_opts, bcache, &key, build_id)
 }
 
 // Attempts to load and verify a cached `"LUMA"` entry; returns none on any decode/remap/verify failure (SX19).
@@ -403,15 +346,12 @@ TryLoadVerifiedCache(
     entry: []u8,
     key: &cache.Key,
     build_id: &cache.BuildId,
+    name: str,
+    text: str,
 ): OutOfMemory!?u32 {
-    var sink := ScriptSink(
-        inner: lumen.TrustedSink(code_table: mut *env.code, store: code.store, a: a),
-        made: List[u32].New(a),
-        cap_end: List[u32].New(a),
-        caps: List[lumen.CaptureDesc].New(a),
-    )
+    var sink := ScriptSink.New(lumen.TrustedSink(code_table: mut *env.code, store: code.store, a: a))
     var interner := EnvAtomInterner(s: mut *env.s, atoms: env.atoms)
-    root_opt := cache.LoadWithAtoms(a, entry, key, build_id, mut sink, mut interner) else err {
+    root_opt := cache.LoadScript(a, entry, some(key), build_id, mut sink, mut interner) else err {
         match err {
             OutOfMemory { fail OutOfMemory }
             _ { return none }
@@ -420,15 +360,13 @@ TryLoadVerifiedCache(
     root := root_opt else {
         return none
     }
-    var v := verify.Verifier.New(a)
-    for idx in sink.made.Items() {
-        verify.VerifyAndPublish(mut v, a, code.cap, sink.inner.code_table.States(), idx, &ScriptLimits, &sink) else err {
-            match err {
-                OutOfMemory { fail OutOfMemory }
-                _ { return none }
-            }
+    sink.Publish(a, code, &ScriptLimits) else err {
+        match err {
+            OutOfMemory { fail OutOfMemory }
+            _ { return none }
         }
     }
+    try env.jobs.RecordScriptSources(name, prism.SourceContent(text.AsBytes()), sink.made.Items(), sink.bodies.Items())
     return some(root)
 }
 
@@ -442,8 +380,36 @@ ParseSourceChecked(
     goal: prism.ParseGoal,
     parse_opts: &prism.ParseOptions,
 ): ScriptError!prism.ParseUnit from a {
+    return try ParseSourceBytesChecked(env, a, name, text.AsBytes(), kind, goal, parse_opts)
+}
+
+// JavaScript source strings may contain lone UTF-16 code units. Prism
+// accepts canonical WTF-8, so the parser can decide where each is legal.
+ParseSourceBytesChecked(
+    env: mut Env,
+    a: &Arena,
+    name: str,
+    bytes: []u8,
+    kind: prism.SourceKind,
+    goal: prism.ParseGoal,
+    parse_opts: &prism.ParseOptions,
+): ScriptError!prism.ParseUnit from a {
+    empty: [0]prism.EvalPrivateName = []
+    return try ParseBytesWithPrivateNames(env, a, name, bytes, kind, goal, parse_opts, &empty)
+}
+
+ParseBytesWithPrivateNames(
+    env: mut Env,
+    a: &Arena,
+    name: str,
+    bytes: []u8,
+    kind: prism.SourceKind,
+    goal: prism.ParseGoal,
+    parse_opts: &prism.ParseOptions,
+    names: []prism.EvalPrivateName,
+): ScriptError!prism.ParseUnit from a {
     kept := try a.Fmt("{n}", (n: name))
-    src := prism.Source.FromStr(a, kept, text, kind, goal) else err {
+    src := prism.Source.New(a, kept, bytes, kind, goal) else err {
         match err {
             OutOfMemory { fail OutOfMemory }
             _ {
@@ -452,16 +418,16 @@ ParseSourceChecked(
             }
         }
     }
-    unit := prism.ParseSource(a, src, *parse_opts) else err {
+    unit := ParseWithCallerNames(a, src, *parse_opts, names) else err {
         match err {
             OutOfMemory { fail OutOfMemory }
-            prism.ParseError(kind: pk, pos: _, phase: _) { ThrowEarly(env, pk) }
-            _ { _ = ThrowIn(env, ErrorKind.SyntaxError, "Invalid or unexpected token") }
+            prism.ParseError(kind: pk, pos, phase: _) { try ThrowEarly(env, a, &src, pk, pos) }
+            prism.LexError(kind: lk, pos) { try ThrowDiagnostic(env, a, &src, ErrorKind.SyntaxError, lk.Message(), pos) }
         }
         fail ScriptThrow(phase: Phase.Parse)
     }
     if d := unit.canonical_error {
-        ThrowEarly(env, d.kind)
+        try ThrowEarly(env, a, &src, d.kind, d.pos)
         fail ScriptThrow(phase: Phase.Parse)
     }
     return unit
@@ -486,10 +452,10 @@ ParseAndCompile(
     }
     map := try InternUnit(env, a, &unit)
     if unit.bodies.Len() > 0 && unit.bodies[0].kind == prism.FunctionKind.Module {
-        res := try CompileModuleIn(env, code, a, &unit, &map, text, 0)
+        res := try CompileModuleIn(env, code, a, &unit, &map, name, 0)
         return res.fn_index
     }
-    return try Compile(mut *env.code, code, a, &unit, &map, text, mut *env.jobs)
+    return try Compile(mut *env.code, code, a, &unit, &map, name, mut *env.jobs)
 }
 
 // Compiles, verifies, and publishes an ES Module unit into `table`, returning `(cm, made)` in arena `a`
@@ -500,15 +466,10 @@ CompileModuleCode(
     a: &Arena,
     unit: &prism.ParseUnit,
     map: &lumen.AtomMap,
-    text: str,
+    name: str,
     jobs: mut JobQueue,
 ): ScriptError!(cm: lumen.CompiledModule, made: []u32) from a {
-    var sink := ScriptSink(
-        inner: lumen.TrustedSink(code_table: mut *table, store: code.store, a: a),
-        made: List[u32].New(a),
-        cap_end: List[u32].New(a),
-        caps: List[lumen.CaptureDesc].New(a),
-    )
+    var sink := ScriptSink.New(lumen.TrustedSink(code_table: mut *table, store: code.store, a: a))
     cm := lumen.GenerateModuleWith(a, unit, mut sink, map) else err {
         return match err {
             OutOfMemory { fail OutOfMemory }
@@ -517,17 +478,8 @@ CompileModuleCode(
     }
     var limits := ScriptLimits
     limits.module_vars = cm.module_var_count
-    var v := verify.Verifier.New(a)
-    for idx in sink.made.Items() {
-        verify.VerifyAndPublish(mut v, a, code.cap, sink.inner.code_table.States(), idx, &limits, &sink) else err {
-            return match err {
-                OutOfMemory { fail OutOfMemory }
-                _ { fail ScriptRefused(why: Refusal.Verifier) }
-            }
-        }
-    }
-    post := try BodyPostOrder(a, unit.bodies)
-    jobs.RecordScriptSources(text, sink.made.Items(), post)
+    try sink.Publish(a, code, &limits)
+    try jobs.RecordScriptSources(name, unit.source_bytes, sink.made.Items(), sink.bodies.Items())
     made_copy := try a.Slice[u32](sink.made.Len())
     for i in 0..sink.made.Len() {
         made_copy[i] = sink.made.Items()[i]
@@ -542,10 +494,10 @@ CompileModuleIn(
     a: &Arena,
     unit: &prism.ParseUnit,
     map: &lumen.AtomMap,
-    text: str,
+    name: str,
     mod_id: u32,
 ): ScriptError!(fn_index: u32, ns: word.Value) {
-    built := try CompileModuleCode(mut *env.code, code, a, unit, map, text, mut *env.jobs)
+    built := try CompileModuleCode(mut *env.code, code, a, unit, map, name, mut *env.jobs)
     env.jobs.mod_link_runtime_throw = false
     ns := InitCompiledModule(env, &built.cm, built.made, mod_id)
     if ns == word.Term {
@@ -562,17 +514,8 @@ CompileModuleIn(
 
 /// Parses, links, evaluates an ES Module source (`name`, `text`) with optional pre-assigned `mod_id` (`0` = anonymous),
 /// and returns its live `InstanceModuleNamespace`.
-export ModuleEvaluationWithId(env: mut Env, code: &ScriptCode, a: &Arena, name: str, text: str, mod_id: u32): ScriptError!word.Value {
-    sk := SourceKindForName(name)
-    kind := match sk.kind {
-        .Tsx | .TsxModule { prism.SourceKind.TsxModule }
-        .TypeScript | .TypeScriptModule { prism.SourceKind.TypeScriptModule }
-        _ { prism.SourceKind.Module }
-    }
-    parse_opts := try ScriptParseOptionsIn(a, &*env)
-    unit := try ParseModuleSourceChecked(env, a, name, text, kind, &parse_opts, mod_id)
-    map := try InternUnit(env, a, &unit)
-    res := try CompileModuleIn(env, code, a, &unit, &map, text, mod_id)
+export ModuleEvaluation(env: mut Env, code: &ScriptCode, a: &Arena, name: str, text: str, mod_id: u32): ScriptError!word.Value {
+    res := try PrepareModule(env, code, a, name, text, mod_id)
     t := ReserveTopWith(env, &[res.ns]) else {
         fail ScriptThrow(phase: Phase.Runtime)
     }
@@ -581,12 +524,40 @@ export ModuleEvaluationWithId(env: mut Env, code: &ScriptCode, a: &Arena, name: 
     return t.Load(&*env.vs, 0)
 }
 
-/// Parses, links, evaluates an ES Module source (`name`, `text`), and returns its live `InstanceModuleNamespace`.
-export ModuleEvaluation(env: mut Env, code: &ScriptCode, a: &Arena, name: str, text: str): ScriptError!word.Value {
-    return try ModuleEvaluationWithId(env, code, a, name, text, 0)
+/// Evaluate anonymous source for a host that wants a promise for the namespace.
+/// Synchronous compilation and evaluation errors still follow the script error path.
+export ModuleEvaluationPromise(env: mut Env, code: &ScriptCode, a: &Arena, name: str, text: str): ScriptError!word.Value {
+    res := try PrepareModule(env, code, a, name, text, 0)
+    init := [PromiseConstructorOf(&*env), word.Undefined, word.Undefined, res.ns]
+    t := ReserveTopWith(env, &init) else {
+        fail ScriptThrow(phase: Phase.Runtime)
+    }
+    defer Release(env, t)
+    made := NewPromiseCapability(env, &t, 0, false)
+    if made == word.Term { fail ScriptTerminated }
+    if made == word.Exc { fail ScriptThrow(phase: Phase.Runtime) }
+    completion := try StartModule(env, res.fn_index, false)
+    result := FinishNamespaceImport(env, &t, completion)
+    if result == word.Term { fail ScriptTerminated }
+    if result == word.Exc { fail ScriptThrow(phase: Phase.Runtime) }
+    return result
 }
 
-// Parses, compiles through `AtomEntryWriter`, verifies, and stores into `bcache` only after LV1-LV15 pass.
+// Keep the module's live namespace and published code. Parse trees,
+// atom maps and verifier buffers can go away before any body runs.
+PrepareModule(env: mut Env, code: &ScriptCode, parent: &Arena, name: str, text: str, mod_id: u32): ScriptError!(fn_index: u32, ns: word.Value) {
+    var sc := try parent.Sub()
+    defer sc.Free()
+    a := &sc
+    sk := SourceKindForName(name)
+    kind := ModuleSourceKind(sk.kind)
+    parse_opts := try ScriptParseOptionsIn(a, &*env)
+    unit := try ParseModuleSourceChecked(env, a, name, text, kind, &parse_opts, mod_id)
+    map := try InternUnit(env, a, &unit)
+    return try CompileModuleIn(env, code, a, &unit, &map, name, mod_id)
+}
+
+// Parses, compiles through `LumaWriter`, verifies, and stores into `bcache` only after LV1-LV15 pass.
 ParseCompileAndCache[C: BytecodeCache](
     env: mut Env,
     code: &ScriptCode,
@@ -603,13 +574,8 @@ ParseCompileAndCache[C: BytecodeCache](
     unit := try ParseSourceChecked(env, a, name, text, kind, goal, parse_opts)
     map := try InternUnit(env, a, &unit)
     lookup := try cache.MapAtomLookup.FromUnit(a, &unit, &map)
-    inner_sink := ScriptSink(
-        inner: lumen.TrustedSink(code_table: mut *env.code, store: code.store, a: a),
-        made: List[u32].New(a),
-        cap_end: List[u32].New(a),
-        caps: List[lumen.CaptureDesc].New(a),
-    )
-    var writer := try cache.AtomEntryWriter.New(a, inner_sink, &lookup)
+    inner_sink := ScriptSink.New(lumen.TrustedSink(code_table: mut *env.code, store: code.store, a: a))
+    var writer := try cache.LumaWriter.New(a, inner_sink, lookup)
     fn_index := lumen.GenerateScriptWith(a, &unit, mut writer, &map) else err {
         return match err {
             OutOfMemory { fail OutOfMemory }
@@ -617,27 +583,28 @@ ParseCompileAndCache[C: BytecodeCache](
         }
     }
     (entry: sealed_opt, inner: sink) := writer.Seal(fn_index, key, build_id)
-    var v := verify.Verifier.New(a)
-    for idx in sink.made.Items() {
-        verify.VerifyAndPublish(mut v, a, code.cap, sink.inner.code_table.States(), idx, &ScriptLimits, &sink) else err {
-            return match err {
-                OutOfMemory { fail OutOfMemory }
-                _ { fail ScriptRefused(why: Refusal.Verifier) }
-            }
-        }
-    }
+    try sink.Publish(a, code, &ScriptLimits)
     if sealed := sealed_opt {
         try bcache.Put(key, sealed)
     }
-    post := try BodyPostOrder(a, unit.bodies)
-    env.jobs.RecordScriptSources(text, sink.made.Items(), post)
+    try env.jobs.RecordScriptSources(name, unit.source_bytes, sink.made.Items(), sink.bodies.Items())
     return fn_index
 }
 
 // Makes pending the SyntaxError (or, for too deep nesting, the RangeError) of an early error of `kind`.
-ThrowEarly(env: mut Env, kind: prism.ParseErrorKind) {
+// Syntax failures may have no ParseUnit yet. Count only the prefix up to
+// the offending token, with the same CRLF and UTF-16 rules as Prism.
+ThrowEarly(env: mut Env, a: &Arena, src: &prism.Source, kind: prism.ParseErrorKind, pos: u32): OutOfMemory!void {
     k := if kind.IsRangeError() { ErrorKind.RangeError } else { ErrorKind.SyntaxError }
-    _ = ThrowIn(env, k, kind.Message())
+    try ThrowDiagnostic(env, a, src, k, kind.Message(), pos)
+}
+
+ThrowDiagnostic(env: mut Env, a: &Arena, src: &prism.Source, k: ErrorKind, message: str, pos: u32): OutOfMemory!void {
+    coord := prism.SourcePosition(src.bytes, pos)
+    text := try a.Fmt("{message} ({file}:{line}:{col})", (
+        message: message, file: DisplaySourceName(src.name), line: coord.line, col: coord.col,
+    ))
+    _ = ThrowIn(env, k, text)
 }
 
 // Interns `unit`'s atoms, string literals and template chunks into the agent's atom table (T14) and returns the map
@@ -691,65 +658,10 @@ InternIn(env: mut Env, b: []u8): OutOfMemory!u32 {
     }
 }
 
-// Post-order body traversal matching `lumen.BuildBodyTree.post`.
-BodyPostOrder(a: &Arena, bodies: []prism.BodyRecord): OutOfMemory![]u32 from a {
-    n := bodies.Len()
-    start := try a.Slice[u32](n + 1)
-    for i in 0..(n + 1) {
-        start[i] = 0
-    }
-    for b in bodies {
-        if b.parent_body_id >= 0 && int(b.parent_body_id) < n {
-            start[int(b.parent_body_id) + 1] += 1
-        }
-    }
-    for i in 0..n {
-        start[i + 1] += start[i]
-    }
-    ids := try a.Slice[u32](n)
-    fill := try a.Slice[u32](n)
-    for i in 0..n {
-        fill[i] = start[i]
-    }
-    for i in 0..n {
-        p := bodies[i].parent_body_id
-        if p >= 0 && int(p) < n {
-            ids[int(fill[int(p)])] = Trunc[u32](i)
-            fill[int(p)] += 1
-        }
-    }
-    post := try a.Slice[u32](n)
-    var count := 0
-    var stack := List[u32].New(a)
-    if n > 0 {
-        try stack.Push(0)
-        fill[0] = start[0]
-    }
-    for stack.Len() > 0 {
-        top := int(stack.Items()[stack.Len() - 1])
-        if fill[top] < start[top + 1] {
-            c := ids[int(fill[top])]
-            fill[top] += 1
-            fill[int(c)] = start[int(c)]
-            try stack.Push(c)
-        } else {
-            post[count] = Trunc[u32](top)
-            count += 1
-            _ = stack.Pop()
-        }
-    }
-    return post[0..count]
-}
-
 // Generates every body of `unit` into the code table and publishes each record (LB7), children first, so a parent's
 // closure sites find their children's captures; returns the script or module body's function index.
-Compile(table: mut trusted.CodeTable, code: &ScriptCode, a: &Arena, unit: &prism.ParseUnit, map: &lumen.AtomMap, text: str, jobs: mut JobQueue): ScriptError!u32 {
-    var sink := ScriptSink(
-        inner: lumen.TrustedSink(code_table: mut *table, store: code.store, a: a),
-        made: List[u32].New(a),
-        cap_end: List[u32].New(a),
-        caps: List[lumen.CaptureDesc].New(a),
-    )
+Compile(table: mut trusted.CodeTable, code: &ScriptCode, a: &Arena, unit: &prism.ParseUnit, map: &lumen.AtomMap, name: str, jobs: mut JobQueue): ScriptError!u32 {
+    var sink := ScriptSink.New(lumen.TrustedSink(code_table: mut *table, store: code.store, a: a))
     var fn_index: u32 = 0
     var limits := ScriptLimits
     if unit.bodies.Len() > 0 && unit.bodies[0].kind == prism.FunctionKind.Module {
@@ -769,17 +681,8 @@ Compile(table: mut trusted.CodeTable, code: &ScriptCode, a: &Arena, unit: &prism
             }
         }
     }
-    var v := verify.Verifier.New(a)
-    for idx in sink.made.Items() {
-        verify.VerifyAndPublish(mut v, a, code.cap, sink.inner.code_table.States(), idx, &limits, &sink) else err {
-            return match err {
-                OutOfMemory { fail OutOfMemory }
-                _ { fail ScriptRefused(why: Refusal.Verifier) }
-            }
-        }
-    }
-    post := try BodyPostOrder(a, unit.bodies)
-    jobs.RecordScriptSources(text, sink.made.Items(), post)
+    try sink.Publish(a, code, &limits)
+    try jobs.RecordScriptSources(name, unit.source_bytes, sink.made.Items(), sink.bodies.Items())
     return fn_index
 }
 
@@ -794,27 +697,14 @@ export CompileIsolatedBody(
     imports: []lumen.ImportBindingMapEntry,
 ): ScriptError!u32 {
     map := try InternUnit(env, a, unit)
-    var sink := ScriptSink(
-        inner: lumen.TrustedSink(code_table: mut *env.code, store: code.store, a: a),
-        made: List[u32].New(a),
-        cap_end: List[u32].New(a),
-        caps: List[lumen.CaptureDesc].New(a),
-    )
+    var sink := ScriptSink.New(lumen.TrustedSink(code_table: mut *env.code, store: code.store, a: a))
     fn_index := lumen.GenerateIsolatedWith(a, unit, body_id, mut sink, &map, imports) else err {
         return match err {
             OutOfMemory { fail OutOfMemory }
             _ { fail ScriptRefused(why: Refusal.Generator) }
         }
     }
-    var v := verify.Verifier.New(a)
-    for idx in sink.made.Items() {
-        verify.VerifyAndPublish(mut v, a, code.cap, sink.inner.code_table.States(), idx, &ScriptLimits, &sink) else err {
-            return match err {
-                OutOfMemory { fail OutOfMemory }
-                _ { fail ScriptRefused(why: Refusal.Verifier) }
-            }
-        }
-    }
+    try sink.Publish(a, code, &ScriptLimits)
     return fn_index
 }
 
@@ -823,7 +713,42 @@ export CompileIsolatedBody(
 // when uninstalled in isolated tests); ES modules receive `word.Undefined`
 // per ECMA-262 16.2.1.6.4.
 RunScript(env: mut Env, fn_index: u32, is_module: bool): ScriptError!word.Value {
+    var runner := DefaultScriptRunner()
+    return try RunEntryWith(env, fn_index, is_module, mut runner)
+}
+
+/// The frame driver is the only difference between inspection and evaluation.
+export interface ScriptRunner {
+    Drive(mut self, ray: RayEntry, env: mut Env, fp: u64, pc: u32): word.Value
+}
+
+struct DefaultScriptRunner {}
+
+impl ScriptRunner for DefaultScriptRunner {
+    Drive(mut self, ray: RayEntry, env: mut Env, fp: u64, pc: u32): word.Value {
+        return ray.RunIn(env, fp, pc)
+    }
+}
+
+/// Run a prepared script or module with the supplied frame driver. Module
+/// bodies waiting for dependencies resume through the regular job queue.
+export RunEntryWith[R: ScriptRunner](env: mut Env, fn_index: u32, is_module: bool, runner: mut R): ScriptError!word.Value {
+    if is_module {
+        return try StartModuleWith(env, fn_index, true, runner)
+    }
+    return try RunScriptFrameWith(env, fn_index, false, false, runner)
+}
+
+RunModuleFrame(env: mut Env, fn_index: u32, instantiate: bool): ScriptError!word.Value {
+    var runner := DefaultScriptRunner()
+    return try RunScriptFrameWith(env, fn_index, true, instantiate, mut runner)
+}
+
+RunScriptFrameWith[R: ScriptRunner](
+    env: mut Env, fn_index: u32, is_module: bool, instantiate: bool, runner: mut R,
+): ScriptError!word.Value {
     _ = EnsureGlobalObject(env)
+    entry := if is_module && !instantiate { ModuleEntry(&*env, fn_index) } else { EmptyModuleEntry }
     e := env.code.GetFunction(fn_index) else {
         fail ScriptRefused(why: Refusal.Verifier)
     }
@@ -854,7 +779,11 @@ RunScript(env: mut Env, fn_index: u32, is_module: bool): ScriptError!word.Value 
         fail ScriptThrow(phase: Phase.Runtime)
     }
     Prologue(mut *env.vs, fp, e.Arity(), e.Regs(), 0)
-    res := ray.RunIn(env, fp, 0)
+    if entry.env_reg != 0 && entry.env_reg <= u32(e.Regs()) {
+        env.vs.WriteReg(fp, entry.env_reg, RecordValue(&*env, entry.record, ModSlotEnv))
+        _ = StoreModuleState(env, entry.record, ModSlotEnv, word.Undefined)
+    }
+    res := runner.Drive(ray, env, fp, entry.pc)
     if res == word.Exc {
         MaterializePendingError(env)
         fail ScriptThrow(phase: Phase.Runtime)

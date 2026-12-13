@@ -917,7 +917,7 @@ RunAg12Body(e: mut Engine, sc: &Scope, st: mut Vx12RunState) {
         js_order_code: 0,
         ok: false,
     )
-    _ = cl.EnterWithReplay(&*e, st.a, none, EnterHooks.None(), rec_replay, mut rec_ctx, Vx12PromiseBody) else { return }
+    _ = cl.EnterWithReplay(&*e, st.a, none, NoEnterHooks, rec_replay, mut rec_ctx, Vx12PromiseBody) else { return }
     st.rec_ok = rec_ctx.ok
     st.rec_order = rec_ctx.js_order_code
     {
@@ -945,7 +945,7 @@ RunAg12Body(e: mut Engine, sc: &Scope, st: mut Vx12RunState) {
         js_order_code: 0,
         ok: false,
     )
-    _ = cl.EnterWithReplay(&*e, st.a, none, EnterHooks.None(), rep_replay, mut rep_ctx, Vx12PromiseBody) else { return }
+    _ = cl.EnterWithReplay(&*e, st.a, none, NoEnterHooks, rep_replay, mut rep_ctx, Vx12PromiseBody) else { return }
     st.rep_ok = rep_ctx.ok
     st.rep_order = rep_ctx.js_order_code
     st.rep_def1 = rep_ctx.deferred_after_first

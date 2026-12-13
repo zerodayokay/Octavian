@@ -1,34 +1,15 @@
 // Why: reloading unchanged JavaScript or TypeScript source should skip parsing and bytecode generation
 // while keeping verification mandatory.
 //
-// What: Layer, BuildId, Key, KeyOf, and EntryWriter (New, Seal).
-//
-// How: computes a BLAKE3 cache key over source bytes, kind, goal, parse options, and build ID, and
-// packs serialized trusted images into a length-checked entry whose loaded functions remain unverified
-// until VerifyAndPublish runs.
+// What: Cache keys and shared LUMA header fields.
+// How: Hash the source, kind, goal, parse options and build ID. The
+// trailer detects corruption. All decoded functions still need verification.
 
 import lumen
 import lumen.verify
 import oct_base.bits
 import prism
 import std.hash
-
-// An entry, little-endian:
-//
-//   offset        bytes  field
-//   0             4      magic "LUMN"
-//   4             4      Lumen format version (LumenFormatVersion)
-//   8             32     engine build id
-//   40            32     key (KeyOf)
-//   72            4      n, the function count
-//   76            4      the root's ordinal: the function the compiled unit's index named
-//   80                   the n images, children first as the generator made them; a Function constant names
-//                        the ordinal of its function in the entry, not a function index of the writing process
-//   end - 32 - 4n 4n     each image's length, in order
-//   end - 32      32     trailer: BLAKE3 digest of every byte before it
-//
-// The trailer detects corruption, not forgery: an entry under the right key is still validated by the verifier.
-// Anything else that is not a complete, undamaged entry is a miss and never panics.
 
 /// Layer witness for workspace dependency checks.
 export Layer(): int {
@@ -43,9 +24,6 @@ export type BuildId = [32]u8
 /// A cache key (KeyOf): the host's name for an entry.
 export type Key = [32]u8
 
-// "LUMN", read as a little-endian u32.
-const Magic: u32 = 0x4E4D_554C
-
 // The header's fields.
 const OffMagic: int = 0
 const OffVersion: int = 4
@@ -53,12 +31,9 @@ const OffBuild: int = 8
 const OffKey: int = 40
 const OffCount: int = 72
 const OffRoot: int = 76
-const HeaderBytes: int = 80
 const TrailerBytes: int = 32
 
-// Where a Function constant's function index sits in an image's constant entry (image.mk: u32 a), and its tag.
-// Function constants are the only place an image names a function index (the scope descriptors and global
-// declaration lists the generator writes hold atoms and flags), so they are all an entry renames.
+// Function index and tag offsets in a serialized constant entry.
 const ConstFnAt: int = 12
 const ConstTagAt: int = 28
 
@@ -121,93 +96,6 @@ OptionBits(kind: prism.SourceKind, goal: prism.ParseGoal, opts: &prism.ParseOpti
 // Bit `n` if `on`.
 Bit(on: bool, n: u32): u32 {
     return if on { u32(1) << n } else { 0 }
-}
-
-/// Builds the entry of one compile while the generator runs: a RecordSink that hands each record to `inner`, the
-/// sink that makes its function as without a cache, and appends the record's image to the entry with its Function
-/// constants renamed to ordinals; Seal ends it. On the compile path (a miss) it adds one image write and one copy
-/// per function to what `inner` does; it costs the hit path nothing. A Make that fails fails the compile, and a
-/// writer whose compile failed is dropped, never sealed.
-export view struct EntryWriter[S: lumen.RecordSink] {
-    inner: S
-    a: &Arena
-    // The entry so far: room for the header, then the images.
-    out: List[u8]
-    // Each image's length, in order.
-    lens: List[u32]
-    // Each function index `inner` returned, and its ordinal in the entry.
-    ordinals: Map[u32, u32]
-}
-
-/// A writer over `inner` whose entry is built in `a`.
-export EntryWriter[S].New(a: &Arena, inner: S): OutOfMemory!EntryWriter[S] from a, inner {
-    var out := List[u8].New(a)
-    try out.Resize(HeaderBytes, 0)
-    return EntryWriter[S](inner: inner, a: a, out: out, lens: List[u32].New(a), ordinals: Map[u32, u32].New(a))
-}
-
-impl[S: lumen.RecordSink] lumen.RecordSink for EntryWriter[S] {
-    Make(mut self, rec: &lumen.CodeRecord): lumen.LumenError!u32 {
-        fn_index := try self.inner.Make(rec)
-        img := try lumen.WriteImage(self.a, rec)
-        at := self.out.Len()
-        try self.out.Extend(img)
-        try self.RenameFunctions(at)
-        try self.ordinals.Set(fn_index, Trunc[u32](self.lens.Len()))
-        try self.lens.Push(Trunc[u32](img.Len()))
-        return fn_index
-    }
-}
-
-// Renames the Function constants of the image at `at` in the entry from function indexes to ordinals. Only the
-// functions made before this one have ordinals yet, so each constant names an earlier ordinal, as Load requires;
-// one that names no such function is not this compile's child (BadConstEntry). The image is WriteImage's, so its
-// directory is sound.
-EntryWriter[S].RenameFunctions(mut self, at: int): lumen.BadConstEntry!void {
-    img := self.out.ItemsMut()
-    dir := at + lumen.ImageDirOffset + 8 * lumen.ImageSecConsts
-    consts := at + int(U32At(img[..], dir))
-    count := int(U32At(img[..], dir + 4))
-    fn_tag := lumen.ConstTagToU8(lumen.ConstTag.Function)
-    for i in 0..count {
-        e := consts + i * lumen.ImageConstBytes
-        if img[e + ConstTagAt] == fn_tag {
-            ordinal := self.ordinals.Get(&U32At(img[..], e + ConstFnAt)) else {
-                fail lumen.BadConstEntry
-            }
-            _ = bits.WriteU32LE(img, e + ConstFnAt, *ordinal)
-        }
-    }
-}
-
-/// Ends the writer: the entry of the compile whose root function `root` is (GenerateScript's result), for `key`
-/// and build `build`, in the writer's arena, and the inner sink. The entry is none, so nothing is stored, when
-/// `root` names no function made through this writer or the arena runs out. It grows the entry at most once, by
-/// the length table and the trailer, and hashes it once.
-export EntryWriter[S].Seal(self, root: u32, key: &Key, build: &BuildId): (entry: ?[]u8, inner: S) from self {
-    EntryWriter(inner, a: _, out, lens, ordinals) := self
-    root_ordinal := ordinals.Get(&root) else {
-        return (entry: none, inner)
-    }
-    var entry := out
-    lens_at := entry.Len()
-    body := lens_at + 4 * lens.Len()
-    entry.Resize(body + TrailerBytes, 0) else {
-        return (entry: none, inner)
-    }
-    bytes := entry.ItemsMut()
-    for i in 0..lens.Len() {
-        _ = bits.WriteU32LE(bytes, lens_at + 4 * i, lens.Items()[i])
-    }
-    _ = bits.WriteU32LE(bytes, OffMagic, Magic)
-    _ = bits.WriteU32LE(bytes, OffVersion, lumen.LumenFormatVersion)
-    (mut bytes[OffBuild..OffBuild + 32]).CopyFrom(build)
-    (mut bytes[OffKey..OffKey + 32]).CopyFrom(key)
-    _ = bits.WriteU32LE(bytes, OffCount, Trunc[u32](lens.Len()))
-    _ = bits.WriteU32LE(bytes, OffRoot, *root_ordinal)
-    trailer := hash.Blake3(bytes[0..body])
-    (mut bytes[body..]).CopyFrom(&trailer)
-    return (entry: some(entry.Done()[..]), inner)
 }
 
 // The little-endian u32 at `off` of bytes the caller bounded.

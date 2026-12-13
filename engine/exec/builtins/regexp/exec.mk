@@ -62,6 +62,11 @@ ReadCellWord64(rr: &trusted.CellReader, off: u64): word.Value {
     return rr.Value(off)
 }
 
+// Reserved holds untagged capture counts, flags and a code index.
+ReadMatchMetadata(reader: &trusted.CellReader): u64 {
+    return reader.Value(OffReserved)
+}
+
 /// Writes `val` to inline slot 0 (`lastIndex`) of private RegExp cell `re_idx` directly (non-collecting fast path;
 /// caller already verified slot 0 holds an `Int32`, so neither old nor new value is a heap reference).
 export StoreFastLastIndexDirect(c: &cage.Cage, bt: &trusted.BlockTable, re_idx: u32, re_size: u64, val: u64): bool {
@@ -84,6 +89,8 @@ export struct DirectRxPrep {
     export code_idx: u32
     export nregs: u32
     export last_index: u64
+    /// Resolved subject. A slice has its own identity and a span in a different cell.
+    export subj_idx: u32
     export subj_span: string.Span
     export subj_parent_uoff: u64
     export has_required: bool
@@ -92,20 +99,64 @@ export struct DirectRxPrep {
     export sticky: bool
 }
 
-/// Non-collecting read-only preparation for direct Helios -> `LiveTierExecRegexMicroVals` dispatch .
-/// Validates `re_word` and `subj_word` in 2 `ReadCell` checks (48B + 32B) with zero `Resize`, zero `FastExecCtx`
-/// copy, and zero borrow retained on `env.s.bt`.
+/// Span and UTF-16 bounds for a fast matcher. Its input may still be a thin string.
+struct FastSubject {
+    idx: u32
+    span: string.Span
+    units: u64
+    parent_uoff: u64
+}
+
+/// Resolve a string without entering JavaScript or collecting. The same bounds
+/// feed the frame, direct and in-module callers. Flatten only if the open block
+/// can hold the result. Re-read the target after flattening, since the source
+/// has become a thin string and no longer owns either child.
+ReadFastSubject(s: mut string.StrHeap, subj: word.Value): ?FastSubject {
+    var idx := word.RefIndex(subj)
+    for _ in 0..3 {
+        sr := s.bt.ReadCell(s.c, idx, string.FixedCellBytes) else { return none }
+        form := sr.U32(cage.OffShapeId)
+        if form == string.FormThin {
+            idx = sr.U32(string.OffRef)
+            continue
+        }
+        units := u64(sr.U32(string.OffUnits))
+        bytes := u64(sr.U32(string.OffByteLen))
+        if form == string.FormFlat {
+            span := string.Span(idx: idx, size: string.FlatCellSize(bytes), off: string.OffData, len: bytes)
+            return some(FastSubject(idx: idx, span: span, units: units, parent_uoff: 0))
+        }
+        if form == string.FormSlice {
+            parent := u64(sr.U32(string.OffWord3Hi))
+            span := s.Cells().SpanIn(string.Resolved(idx: idx, form: form)) else { return none }
+            return some(FastSubject(idx: idx, span: span, units: units, parent_uoff: parent))
+        }
+        if form != string.FormRope || s.agent_cx.stress != 0 || s.agent_cx.collect_due != 0 {
+            return none
+        }
+        size := string.FlatCellSize(bytes)
+        top := u64(s.agent_cx.alloc_top)
+        limit := u64(s.agent_cx.alloc_limit)
+        if size > halo.MediumMaxBytes || top == 0 || top > limit || size > limit -% top {
+            return none
+        }
+        idx = s.Flatten(idx) else { return none }
+    }
+    return none
+}
+
+/// Non-collecting preparation for direct Helios dispatch. Keep no borrowed
+/// subject bytes across allocations or calls into the regex backend.
 export TryPrepDirectRegExp(
-    env: &runtime.Env,
+    env: mut runtime.Env,
     re_word: word.Value,
     subj_word: word.Value,
     bool_only: bool,
-    callee_fn_idx: u32,
 ): DirectRxPrep {
     fb := DirectRxPrep(
         kind: 0, imm_val: word.Undefined, re_idx: 0, re_size: 0, cached_sid: 0,
         capture_count: 0, nslots: 0, code_idx: 0, nregs: 0, last_index: 0,
-        subj_span: string.Span(idx: 0, size: 0, off: 0, len: 0), subj_parent_uoff: 0,
+        subj_idx: 0, subj_span: string.Span(idx: 0, size: 0, off: 0, len: 0), subj_parent_uoff: 0,
         has_required: false, req_byte: 0, global: false, sticky: false,
     )
     if !word.IsObject(re_word) || !word.IsString(subj_word) {
@@ -114,7 +165,7 @@ export TryPrepDirectRegExp(
     if env.s.agent_cx.collect_due != 0 || env.cycle.FullRequested() || env.pk.Pending() || env.jobs.RegexStepLimit() != 0 {
         return fb
     }
-    if bool_only && !HasUnmodifiedRegExpExecForFn(env, callee_fn_idx) {
+    if bool_only && !HasUnmodifiedRegExpExec(&*env) {
         return fb
     }
     re_idx := word.RefIndex(re_word)
@@ -134,11 +185,14 @@ export TryPrepDirectRegExp(
         return fb
     }
     flags_word := ReadCellWord64(&rr, OffFlags)
+    if !LegacyReceiver(&*env, re_rec.realm_subspace, flags_word) {
+        return fb
+    }
     if (flags_word & FlagInitialized) == 0 {
         return DirectRxPrep(
             kind: 1, imm_val: if bool_only { word.False } else { word.Null },
             re_idx: 0, re_size: 0, cached_sid: 0, capture_count: 0, nslots: 0, code_idx: 0, nregs: 0,
-            last_index: 0, subj_span: string.Span(idx: 0, size: 0, off: 0, len: 0), subj_parent_uoff: 0,
+            last_index: 0, subj_idx: 0, subj_span: string.Span(idx: 0, size: 0, off: 0, len: 0), subj_parent_uoff: 0,
             has_required: false, req_byte: 0, global: false, sticky: false,
         )
     }
@@ -146,7 +200,7 @@ export TryPrepDirectRegExp(
     if !bool_only && cached_sid == 0 {
         return fb
     }
-    reserved := ReadCellWord64(&rr, OffReserved)
+    reserved := ReadMatchMetadata(&rr)
     if (reserved & (MetaValid | MetaHasRxCode)) != (MetaValid | MetaHasRxCode) || (!bool_only && (reserved & MetaHasNamedGroups) != 0) {
         return fb
     }
@@ -175,47 +229,12 @@ export TryPrepDirectRegExp(
         Cast[u64](iv)
     }
 
-    var subj_idx := word.RefIndex(subj_word)
-    var subj_form: u32 = 0
-    var subj_units: u64 = 0
-    var subj_bytes_len: u64 = 0
-    var subj_span := string.Span(idx: 0, size: 0, off: 0, len: 0)
-    var subj_parent_uoff: u64 = 0
-    cl := string.Cells(c: env.s.c, bt: &*env.s.bt)
-    for _ in 0..3 {
-        sr := env.s.bt.ReadCell(env.s.c, subj_idx, string.FixedCellBytes) else {
-            return fb
-        }
-        subj_form = sr.U32(cage.OffShapeId)
-        if subj_form == string.FormFlat {
-            subj_units = u64(sr.U32(string.OffUnits))
-            subj_bytes_len = u64(sr.U32(string.OffByteLen))
-            if subj_bytes_len != subj_units {
-                return fb
-            }
-            subj_span = string.Span(idx: subj_idx, size: string.FlatCellSize(subj_bytes_len), off: string.OffData, len: subj_bytes_len)
-            subj_parent_uoff = 0
-            break
-        }
-        if subj_form == string.FormThin {
-            subj_idx = sr.U32(string.OffRef)
-            continue
-        }
-        if subj_form != string.FormSlice {
-            return fb
-        }
-        subj_units = u64(sr.U32(string.OffUnits))
-        subj_bytes_len = u64(sr.U32(string.OffByteLen))
-        if subj_bytes_len != subj_units {
-            return fb
-        }
-        subj_parent_uoff = u64(sr.U32(string.OffWord3Hi))
-        subj_span = cl.SpanIn(string.Resolved(idx: subj_idx, form: subj_form)) else {
-            return fb
-        }
-        break
-    }
-    if subj_form != string.FormFlat && subj_form != string.FormSlice {
+    subject := ReadFastSubject(mut *env.s, subj_word) else { return fb }
+    subj_span := subject.span
+    subj_units := subject.units
+    subj_parent_uoff := subject.parent_uoff
+    subj_ascii := subj_span.len == subj_units
+    if !subj_ascii {
         return fb
     }
     if last_index > subj_units {
@@ -227,7 +246,7 @@ export TryPrepDirectRegExp(
         return DirectRxPrep(
             kind: 1, imm_val: if bool_only { word.False } else { word.Null },
             re_idx: 0, re_size: 0, cached_sid: 0, capture_count: 0, nslots: 0, code_idx: 0, nregs: 0,
-            last_index: 0, subj_span: string.Span(idx: 0, size: 0, off: 0, len: 0), subj_parent_uoff: 0,
+            last_index: 0, subj_idx: 0, subj_span: string.Span(idx: 0, size: 0, off: 0, len: 0), subj_parent_uoff: 0,
             has_required: false, req_byte: 0, global: false, sticky: false,
         )
     }
@@ -242,6 +261,7 @@ export TryPrepDirectRegExp(
         code_idx: Trunc[u32](reserved >> 40),
         nregs: nregs,
         last_index: last_index,
+        subj_idx: subject.idx,
         subj_span: subj_span,
         subj_parent_uoff: subj_parent_uoff,
         has_required: (reserved & MetaHasRequired) != 0,
@@ -308,16 +328,14 @@ const FastRegExpReadBytes: u64 = cell.InlineSlotOffset(RegExpInternalWords, 1)
 /// Empty pattern slice passed when `ExecFlagHasCodeHint` resolves the compiled regex lock-free via `CodeTable`.
 const EmptyPatBytes: [0]u8 = []
 
-/// True when `%RegExp.prototype%.exec` is the unmodified intrinsic `RegExpProtoExec` data property .
-/// Shipping realms verify slot 1 directly via two `CellReader` checks (zero SipHash, zero atom-table probe, zero shape lookup);
-/// unit-test fixtures (`test_fn_index <= 100`) fall back to `HasUnmodifiedRegExpExecSlow`.
-export HasUnmodifiedRegExpExecForFn(env: &runtime.Env, test_fn_index: u32): bool {
+/// Check the current data property, including assignments that leave its shape
+/// intact. The first ordinary call or verified direct dispatch records the
+/// native method's identity. Until then, let RegExpExec perform the lookup.
+HasUnmodifiedRegExpExec(env: &runtime.Env): bool {
+    target := env.realm.RegExpExecFnIndex()
     re_proto := env.realm.GetIntrinsic(realm.IntrinsicId.RegExpProto)
-    if !word.IsObject(re_proto) {
+    if target == 0 || !word.IsObject(re_proto) {
         return false
-    }
-    if test_fn_index <= 100 {
-        return HasUnmodifiedRegExpExecSlow(env, re_proto, test_fn_index)
     }
     p_idx := word.RefIndex(re_proto)
     pr := env.s.bt.ReadCell(env.s.c, p_idx, cage.ObjectHeaderBytes) else {
@@ -325,16 +343,23 @@ export HasUnmodifiedRegExpExecForFn(env: &runtime.Env, test_fn_index: u32): bool
     }
     p_sid := pr.U32(cage.OffShapeId)
     p_rec := env.ss.GetShape(p_sid)
-    if p_rec.prop_count < 16 || (p_rec.flags & (shape.ShapeFlagDictionary | shape.ShapeFlagExoticGet)) != 0 {
+    if (p_rec.flags & (shape.ShapeFlagDictionary | shape.ShapeFlagExoticGet)) != 0 {
+        return false
+    }
+    atom := env.names.regexp_exec
+    desc := env.ss.LookupPropertyIn(p_sid, &p_rec, atom, env.s.Cells().HashField(atom)) else {
+        return false
+    }
+    if (desc.attrs & shape.AttrAccessor) != 0 {
         return false
     }
     var exec_val: word.Value = word.Undefined
-    if u32(p_rec.inline_cap) > 1 {
+    if desc.slot < u32(p_rec.inline_cap) {
         p_size := cell.ObjectCellSize(u32(p_rec.internal_words), u32(p_rec.inline_cap))
         pr_full := pr.Resize(p_size) else {
             return false
         }
-        exec_val = pr_full.Value(cell.InlineSlotOffset(u32(p_rec.internal_words), 1))
+        exec_val = pr_full.Value(cell.InlineSlotOffset(u32(p_rec.internal_words), desc.slot))
     } else {
         ov := pr.U32(cage.OffOverflow)
         if ov == 0 {
@@ -344,7 +369,7 @@ export HasUnmodifiedRegExpExecForFn(env: &runtime.Env, test_fn_index: u32): bool
             return false
         }
         ov_cap := ovr.U32(cell.OffOverflowCap)
-        ov_slot := u32(1) -% u32(p_rec.inline_cap)
+        ov_slot := desc.slot -% u32(p_rec.inline_cap)
         if ov_slot >= ov_cap {
             return false
         }
@@ -357,96 +382,12 @@ export HasUnmodifiedRegExpExecForFn(env: &runtime.Env, test_fn_index: u32): bool
         return false
     }
     fn_idx_cell := word.RefIndex(exec_val)
-    fr := env.s.bt.ReadCell(env.s.c, fn_idx_cell, cage.ObjectHeaderBytes) else {
+    fr := env.s.bt.ReadCell(env.s.c, fn_idx_cell, closure.OffCaptureCount) else {
         return false
     }
-    fn_sid := fr.U32(cage.OffShapeId)
-    fn_rec := env.ss.GetShape(fn_sid)
-    if fn_rec.instance_type != cell.InstanceMethodFunction ||
-        (fn_rec.flags & (shape.ShapeFlagDictionary | shape.ShapeFlagExoticGet)) != 0 {
-        return false
-    }
-    fn_size := cell.ObjectCellSize(u32(fn_rec.internal_words), u32(fn_rec.inline_cap))
-    fr_full := fr.Resize(fn_size) else {
-        return false
-    }
-    fn_index := fr_full.U32(closure.OffFunctionIndex)
-    if fn_index >= test_fn_index || (test_fn_index -% fn_index) != 9 {
-        return false
-    }
-    ent := env.code.GetFunction(fn_index) else {
-        return false
-    }
-    return ent.Kind() == trusted.CodeKindNative
-}
-
-/// Frame-based wrapper around `HasUnmodifiedRegExpExecForFn`.
-HasUnmodifiedRegExpExec(env: &runtime.Env, fp: u64): bool {
-    test_fn_index := stack.DecodeFrameFnIndex(env.vs.ReadFrameCell(fp, stack.CellCodeRecord))
-    return HasUnmodifiedRegExpExecForFn(env, test_fn_index)
-}
-
-/// Full lookup guard for minimal unit-test fixtures (`test_fn_index == 2`).
-HasUnmodifiedRegExpExecSlow(env: &runtime.Env, re_proto: word.Value, test_fn_index: u32): bool {
-    info := string.InfoOfBytes("exec".AsBytes(), env.s.secret)
-    key := info.Key(env.s.secret)
-    p := string.BytesProbe("exec".AsBytes())
-    exec_atom := env.atoms.Find(env.s.Cells(), &p, key) else {
-        return false
-    }
-    p_idx := word.RefIndex(re_proto)
-    p_sid := env.s.bt.CellLoadShapeId(env.s.c, p_idx, cage.ObjectHeaderBytes)
-    p_rec := env.ss.GetShape(p_sid)
-    if (p_rec.flags & (shape.ShapeFlagDictionary | shape.ShapeFlagExoticGet)) != 0 {
-        return false
-    }
-    desc := env.ss.LookupOwn(p_sid, &p_rec, exec_atom, key).found else {
-        return false
-    }
-    if (desc.attrs & shape.AttrAccessor) != 0 {
-        return false
-    }
-    var exec_val: word.Value = word.Undefined
-    if desc.slot < u32(p_rec.inline_cap) {
-        p_size := cell.ObjectCellSize(u32(p_rec.internal_words), u32(p_rec.inline_cap))
-        exec_val = env.s.bt.CellLoadValue(env.s.c, p_idx, p_size, cell.InlineSlotOffset(u32(p_rec.internal_words), desc.slot))
-    } else {
-        ov := env.s.bt.CellLoadRef32(env.s.c, p_idx, cage.ObjectHeaderBytes, cage.OffOverflow)
-        if ov == 0 {
-            return false
-        }
-        ov_cap := env.s.bt.CellLoadRef32(env.s.c, ov, cell.OverflowHeaderBytes, cell.OffOverflowCap)
-        ov_slot := desc.slot -% u32(p_rec.inline_cap)
-        if ov_slot >= ov_cap {
-            return false
-        }
-        exec_val = env.s.bt.CellLoadValue(env.s.c, ov, cell.OverflowCellSize(ov_cap), cell.OverflowSlotOffset(ov_slot))
-    }
-    if !word.IsObject(exec_val) {
-        return false
-    }
-    fn_idx_cell := word.RefIndex(exec_val)
-    fn_sid := env.s.bt.CellLoadShapeId(env.s.c, fn_idx_cell, cage.ObjectHeaderBytes)
-    fn_rec := env.ss.GetShape(fn_sid)
-    if fn_rec.instance_type != cell.InstanceMethodFunction || fn_rec.prop_count != 2 || fn_rec.inline_cap < 2 ||
-        (fn_rec.flags & (shape.ShapeFlagDictionary | shape.ShapeFlagExoticGet)) != 0 {
-        return false
-    }
-    fn_size := cell.ObjectCellSize(u32(fn_rec.internal_words), u32(fn_rec.inline_cap))
-    fn_index := env.s.bt.CellLoadRef32(env.s.c, fn_idx_cell, fn_size, closure.OffFunctionIndex)
-    ent := env.code.GetFunction(fn_index) else {
-        return false
-    }
-    if ent.Kind() != trusted.CodeKindNative || fn_index >= test_fn_index {
-        return false
-    }
-    diff := test_fn_index -% fn_index
-    if diff != 9 && !(diff == 1 && test_fn_index == 2) {
-        return false
-    }
-    len_v := env.s.bt.CellLoadValue(env.s.c, fn_idx_cell, fn_size, cell.InlineSlotOffset(u32(fn_rec.internal_words), 0))
-    name_v := env.s.bt.CellLoadValue(env.s.c, fn_idx_cell, fn_size, cell.InlineSlotOffset(u32(fn_rec.internal_words), 1))
-    return len_v == word.BoxInt32(1) && name_v == word.EncodeStringUnchecked(exec_atom)
+    fn_rec := env.ss.GetShape(fr.U32(cage.OffShapeId))
+    return fn_rec.instance_type == cell.InstanceMethodFunction &&
+        fn_rec.realm_subspace == env.realm.Subspace() && fr.U32(closure.OffFunctionIndex) == target
 }
 
 /// Compact call descriptor passed by reference into `RunFastExecSmall`/`RunFastExecLarge` (avoids 16-arg stack spill).
@@ -583,13 +524,17 @@ RunFastExecWithBuf(
             return some(runtime.InternalIn(env))
         }
     }
-    if cx.bool_only {
-        return some(word.True)
-    }
-
     full_unicode := (cx.mask & (FlagUnicode | FlagUnicodeSets)) != 0
     snap_override = full_unicode && cx.from.odd && raw_start < cx.last_index
     match_start = if snap_override { cx.last_index } else { raw_start }
+    if cx.bool_only {
+        subj := runtime.Arg(&*env, fp, 0)
+        var pins := runtime.PinWriter(jobs: mut *env.jobs, bt: &*env.s.bt, rem: mut *env.trusted_rem)
+        if !SaveHistory(mut pins, env.realm.MatchHistoryMut(), subj, caps_buf[0..cx.nslots], match_start) {
+            return some(runtime.InternalIn(env))
+        }
+        return some(word.True)
+    }
     cached_sid := Trunc[u32](cx.flags_word >> 32)
     num_elems := cx.capture_count +% 1
     if num_elems <= FastInlineMatchElems {
@@ -617,6 +562,11 @@ RunFastExecWithBuf(
         } else {
             need_refill = true
         }
+    }
+    subj := runtime.Arg(&*env, fp, 0)
+    var pins := runtime.PinWriter(jobs: mut *env.jobs, bt: &*env.s.bt, rem: mut *env.trusted_rem)
+    if !SaveHistory(mut pins, env.realm.MatchHistoryMut(), subj, caps_buf[0..cx.nslots], match_start) {
+        return some(runtime.InternalIn(env))
     }
     if arr := fast_arr_done {
         return some(arr)
@@ -706,10 +656,13 @@ TryFastExecProtoCore(env: mut runtime.Env, fp: u64, bool_only: bool): ?word.Valu
         return none
     }
     flags_word := ReadCellWord64(&rr, OffFlags)
+    if !LegacyReceiver(&*env, re_rec.realm_subspace, flags_word) {
+        return none
+    }
     if (flags_word & FlagInitialized) == 0 {
         return some(if bool_only { word.False } else { word.Null })
     }
-    reserved := ReadCellWord64(&rr, OffReserved)
+    reserved := ReadMatchMetadata(&rr)
     if (reserved & MetaValid) == 0 || (!bool_only && (reserved & MetaHasNamedGroups) != 0) {
         return none
     }
@@ -738,45 +691,11 @@ TryFastExecProtoCore(env: mut runtime.Env, fp: u64, bool_only: bool): ?word.Valu
     }
 
     subj_w := runtime.Arg(&*env, fp, 0)
-    cl := env.s.Cells()
-    var subj_idx := word.RefIndex(subj_w)
-    var subj_form: u32 = 0
-    var subj_units: u64 = 0
-    var subj_bytes_len: u64 = 0
-    var subj_ascii := false
-    var subj_span := string.Span(idx: 0, size: 0, off: 0, len: 0)
-    var subj_parent_uoff: u64 = 0
-    // One HV4 `CellReader` check resolves flat/slice strings (unthinning up to 2 hops) and reads units + byte_len.
-    for _ in 0..3 {
-        sr := env.s.bt.ReadCell(env.s.c, subj_idx, string.FixedCellBytes) else {
-            return none
-        }
-        subj_form = sr.U32(cage.OffShapeId)
-        if subj_form == string.FormThin {
-            subj_idx = sr.U32(string.OffRef)
-            continue
-        }
-        if subj_form == string.FormRope {
-            return none
-        }
-        subj_units = u64(sr.U32(string.OffUnits))
-        subj_bytes_len = u64(sr.U32(string.OffByteLen))
-        // T1/T9 invariant: for canonical WTF-8, every non-ASCII sequence has bytes > UTF-16 units, so bytes == units <=> pure ASCII.
-        subj_ascii = subj_bytes_len == subj_units
-        if subj_form == string.FormFlat {
-            subj_span = string.Span(idx: subj_idx, size: string.FlatCellSize(subj_bytes_len), off: string.OffData, len: subj_bytes_len)
-            subj_parent_uoff = 0
-        } else {
-            subj_parent_uoff = u64(sr.U32(string.OffWord3Hi))
-            subj_span = cl.SpanIn(string.Resolved(idx: subj_idx, form: subj_form)) else {
-                return none
-            }
-        }
-        break
-    }
-    if subj_form != string.FormFlat && subj_form != string.FormSlice {
-        return none
-    }
+    subject := ReadFastSubject(mut *env.s, subj_w) else { return none }
+    subj_span := subject.span
+    subj_units := subject.units
+    subj_parent_uoff := subject.parent_uoff
+    subj_ascii := subj_span.len == subj_units
     if last_index > subj_units {
         if global || sticky {
             if !StoreFastLastIndexFrame(mut *env.s, &*env.vs, env.ss, fp, 0) {
@@ -785,7 +704,7 @@ TryFastExecProtoCore(env: mut runtime.Env, fp: u64, bool_only: bool): ?word.Valu
         }
         return some(if bool_only { word.False } else { word.Null })
     }
-    subj_bytes := cl.SpanBytes(subj_span) else {
+    subj_bytes := env.s.Cells().SpanBytes(subj_span) else {
         return none
     }
     from := if subj_ascii {
@@ -1030,17 +949,10 @@ FinishFastExecDirectRefill(
     return some(arr)
 }
 
-RunFastExecDirectSmall(
-    rc: mut NurseryRefillCap,
-    ss: &shape.ShapeSpace,
-    realm_subspace: u16,
-    empty_str_idx: u32,
-    tier_hooks: runtime.TierHooks,
-    code: mut trusted.CodeTable,
-    subj_word: word.Value,
-    cx: &FastExecCtx,
-): ?word.Value {
-    cl := string.Cells(c: rc.c, bt: &*rc.bt)
+// Share the subject preflight and refill logic, keeping the large capture
+// array out of common frames and both buffers off the required-byte miss.
+DirectMatch(env: mut runtime.Env, subj_word: word.Value, cx: &FastExecCtx): ?word.Value {
+    cl := string.Cells(c: env.s.c, bt: &*env.s.bt)
     subj_bytes := cl.SpanBytes(cx.subj_span) else {
         return none
     }
@@ -1062,119 +974,92 @@ RunFastExecDirectSmall(
             }
         } else {
             if cx.global || cx.sticky {
-                if !StoreFastLastIndexDirect(rc.c, &*rc.bt, cx.re_idx, cx.re_size, 0) {
+                if !StoreFastLastIndexDirect(env.s.c, &*env.s.bt, cx.re_idx, cx.re_size, 0) {
                     return none
                 }
             }
             return some(if cx.bool_only { word.False } else { word.Null })
         }
     }
-    // Zero-init `small_caps` ONLY after `simd.IndexByte` hits (zero stack init on miss!).
-    var small_caps: [SmallStackCapsLen]u32 = [0; SmallStackCapsLen]
-    out := RunFastExecDirectBump(
-        rc.c,
-        &*rc.bt,
-        &*rc.nursery,
-        mut *rc.agent_cx,
-        ss,
-        realm_subspace,
-        empty_str_idx,
-        tier_hooks,
-        code,
-        subj_word,
-        cx,
-        subj_bytes,
-        from,
-        hit_flag,
-        req_hit_byte,
-        mut small_caps,
-    )
-    if out.kind == 1 {
-        return some(out.val)
+    if cx.nslots + 1 <= SmallStackCapsLen {
+        var small: [SmallStackCapsLen]u32 = [0; SmallStackCapsLen]
+        return DirectWithBuffer(env, subj_word, cx, from, hit_flag, req_hit_byte, mut small)
     }
-    if out.kind != 2 {
-        return none
-    }
-    return FinishFastExecDirectRefill(rc, ss, realm_subspace, empty_str_idx, subj_word, cx, &small_caps, out)
+    return DirectLarge(env, subj_word, cx, from, hit_flag, req_hit_byte)
 }
 
-RunFastExecDirectLarge(
-    rc: mut NurseryRefillCap,
-    ss: &shape.ShapeSpace,
-    realm_subspace: u16,
-    empty_str_idx: u32,
-    tier_hooks: runtime.TierHooks,
-    code: mut trusted.CodeTable,
-    subj_word: word.Value,
-    cx: &FastExecCtx,
-): ?word.Value {
+DirectLarge(env: mut runtime.Env, subj_word: word.Value, cx: &FastExecCtx,
+    from: string.Pos, hit_flag: u32, req_hit_byte: u32): ?word.Value {
+    var large: [StackCapsLen]u32 = [0; StackCapsLen]
+    return DirectWithBuffer(env, subj_word, cx, from, hit_flag, req_hit_byte, mut large)
+}
+
+DirectWithBuffer(env: mut runtime.Env, subj_word: word.Value, cx: &FastExecCtx,
+    from: string.Pos, hit_flag: u32, req_hit_byte: u32, caps: mut []u32): ?word.Value {
+    tier_hooks := env.tier else { return none }
+    var rc := NurseryRefillCap(
+        c: env.s.c,
+        tbl: env.s.tbl,
+        pool: env.s.pool,
+        bt: mut *env.s.bt,
+        chunks: mut *env.s.chunks,
+        agent_cx: mut *env.s.agent_cx,
+        nursery: mut *env.s.nursery,
+    )
     cl := string.Cells(c: rc.c, bt: &*rc.bt)
-    subj_bytes := cl.SpanBytes(cx.subj_span) else {
-        return none
-    }
-    from := if cx.subj_ascii {
-        string.Pos(byte: cx.last_index, odd: false)
-    } else {
-        string.Advance(subj_bytes, string.Pos(byte: 0, odd: false), cx.last_index)
-    }
-    var hit_flag: u32 = 0
-    var req_hit_byte: u32 = 0
-    if (cx.reserved & MetaHasRequired) != 0 && !from.odd &&
-        subj_bytes.Len() - Cast[int](from.byte) <= regex.ScanWindow {
-        req_b := Trunc[u8]((cx.reserved >> 8) & 0xFF)
-        if hit := simd.IndexByte(subj_bytes[Cast[int](from.byte)..], req_b) {
-            hb := from.byte +% Cast[u64](hit)
-            if !cx.sticky && hb <= 0xFFFF_FFFF {
-                req_hit_byte = Trunc[u32](hb)
-                hit_flag = ExecFlagHasReqHit
-            }
-        } else {
-            if cx.global || cx.sticky {
-                if !StoreFastLastIndexDirect(rc.c, &*rc.bt, cx.re_idx, cx.re_size, 0) {
-                    return none
-                }
-            }
-            return some(if cx.bool_only { word.False } else { word.Null })
-        }
-    }
-    var jit_caps: [StackCapsLen]u32 = [0; StackCapsLen]
+    subj_bytes := cl.SpanBytes(cx.subj_span) else { return none }
     out := RunFastExecDirectBump(
         rc.c,
         &*rc.bt,
         &*rc.nursery,
         mut *rc.agent_cx,
-        ss,
-        realm_subspace,
-        empty_str_idx,
+        env.ss,
+        env.realm.Subspace(),
+        env.names.empty,
         tier_hooks,
-        code,
+        mut *env.code,
         subj_word,
         cx,
         subj_bytes,
         from,
         hit_flag,
         req_hit_byte,
-        mut jit_caps,
+        caps,
     )
-    if out.kind == 1 {
+    if out.kind == 1 && out.val != word.True && !word.IsObject(out.val) {
         return some(out.val)
     }
-    if out.kind != 2 {
+    if out.kind != 1 && out.kind != 2 {
         return none
     }
-    return FinishFastExecDirectRefill(rc, ss, realm_subspace, empty_str_idx, subj_word, cx, &jit_caps, out)
+    if out.kind == 2 {
+        result := FinishFastExecDirectRefill(mut rc, env.ss, env.realm.Subspace(), env.names.empty, subj_word, cx, caps[..], out) else {
+            return none
+        }
+        var pins := runtime.PinWriter(jobs: mut *env.jobs, bt: &*env.s.bt, rem: mut *env.trusted_rem)
+        if !SaveHistory(mut pins, env.realm.MatchHistoryMut(), subj_word, caps[0..cx.nslots], out.match_start) {
+            return some(runtime.InternalIn(env))
+        }
+        return some(result)
+    }
+    raw := u64(caps[0])
+    snap := (cx.mask & (FlagUnicode | FlagUnicodeSets)) != 0 && from.odd && raw < cx.last_index
+    var pins := runtime.PinWriter(jobs: mut *env.jobs, bt: &*env.s.bt, rem: mut *env.trusted_rem)
+    if !SaveHistory(mut pins, env.realm.MatchHistoryMut(), subj_word, caps[0..cx.nslots], if snap { cx.last_index } else { raw }) {
+        return some(runtime.InternalIn(env))
+    }
+    return some(out.val)
 }
 
 /// Zero-frame, zero-GC-collection fast entry for Helios O2 direct `RegExp.prototype.{exec,test}` dispatch .
 /// Bypasses `VmStack` native-frame push, `EnterNative`, and `AdapterCallNative`. Returns `none` (leaving `lastIndex`
-/// unmutated!) on any non-standard RegExp, non-ASCII/rope subject, safepoint due, or overflow-cap nursery condition so the
+/// unmutated!) on any non-standard RegExp, unsupported subject, safepoint due, or overflow-cap nursery condition so the
 /// caller falls back cleanly to `runtime.Call`.
 export TryFastExecDirect(
     env: mut runtime.Env,
     re_word: word.Value,
     subj_word: word.Value,
     bool_only: bool,
-    callee_fn_idx: u32,
 ): ?word.Value {
     if !word.IsObject(re_word) || !word.IsString(subj_word) {
         return none
@@ -1182,7 +1067,7 @@ export TryFastExecDirect(
     if env.s.agent_cx.collect_due != 0 || env.cycle.FullRequested() || env.pk.Pending() || env.jobs.RegexStepLimit() != 0 {
         return none
     }
-    if bool_only && !HasUnmodifiedRegExpExecForFn(&*env, callee_fn_idx) {
+    if bool_only && !HasUnmodifiedRegExpExec(&*env) {
         return none
     }
     re_idx := word.RefIndex(re_word)
@@ -1202,10 +1087,13 @@ export TryFastExecDirect(
         return none
     }
     flags_word := ReadCellWord64(&rr, OffFlags)
+    if !LegacyReceiver(&*env, re_rec.realm_subspace, flags_word) {
+        return none
+    }
     if (flags_word & FlagInitialized) == 0 {
         return some(if bool_only { word.False } else { word.Null })
     }
-    reserved := ReadCellWord64(&rr, OffReserved)
+    reserved := ReadMatchMetadata(&rr)
     if (reserved & MetaValid) == 0 || (!bool_only && (reserved & MetaHasNamedGroups) != 0) {
         return none
     }
@@ -1233,43 +1121,11 @@ export TryFastExecDirect(
         Cast[u64](iv)
     }
 
-    var subj_idx := word.RefIndex(subj_word)
-    var subj_form: u32 = 0
-    var subj_units: u64 = 0
-    var subj_bytes_len: u64 = 0
-    var subj_ascii := false
-    var subj_span := string.Span(idx: 0, size: 0, off: 0, len: 0)
-    var subj_parent_uoff: u64 = 0
-    cl := string.Cells(c: env.s.c, bt: &*env.s.bt)
-    for _ in 0..3 {
-        sr := env.s.bt.ReadCell(env.s.c, subj_idx, string.FixedCellBytes) else {
-            return none
-        }
-        subj_form = sr.U32(cage.OffShapeId)
-        if subj_form == string.FormThin {
-            subj_idx = sr.U32(string.OffRef)
-            continue
-        }
-        if subj_form == string.FormRope {
-            return none
-        }
-        subj_units = u64(sr.U32(string.OffUnits))
-        subj_bytes_len = u64(sr.U32(string.OffByteLen))
-        subj_ascii = subj_bytes_len == subj_units
-        if subj_form == string.FormFlat {
-            subj_span = string.Span(idx: subj_idx, size: string.FlatCellSize(subj_bytes_len), off: string.OffData, len: subj_bytes_len)
-            subj_parent_uoff = 0
-        } else {
-            subj_parent_uoff = u64(sr.U32(string.OffWord3Hi))
-            subj_span = cl.SpanIn(string.Resolved(idx: subj_idx, form: subj_form)) else {
-                return none
-            }
-        }
-        break
-    }
-    if subj_form != string.FormFlat && subj_form != string.FormSlice {
-        return none
-    }
+    subject := ReadFastSubject(mut *env.s, subj_word) else { return none }
+    subj_span := subject.span
+    subj_units := subject.units
+    subj_parent_uoff := subject.parent_uoff
+    subj_ascii := subj_span.len == subj_units
     if !bool_only && !subj_ascii {
         return none
     }
@@ -1301,38 +1157,7 @@ export TryFastExecDirect(
         has_req_hit: false,
         req_hit_byte: 0,
     )
-    tier_hooks := env.tier else { return none }
-    var rc := NurseryRefillCap(
-        c: env.s.c,
-        tbl: env.s.tbl,
-        pool: env.s.pool,
-        bt: mut *env.s.bt,
-        chunks: mut *env.s.chunks,
-        agent_cx: mut *env.s.agent_cx,
-        nursery: mut *env.s.nursery,
-    )
-    if nslots + 1 <= SmallStackCapsLen {
-        return RunFastExecDirectSmall(
-            mut rc,
-            env.ss,
-            env.realm.Subspace(),
-            env.names.empty,
-            tier_hooks,
-            mut *env.code,
-            subj_word,
-            &cx,
-        )
-    }
-    return RunFastExecDirectLarge(
-        mut rc,
-        env.ss,
-        env.realm.Subspace(),
-        env.names.empty,
-        tier_hooks,
-        mut *env.code,
-        subj_word,
-        &cx,
-    )
+    return DirectMatch(env, word.EncodeStringUnchecked(subject.idx), &cx)
 }
 
 // ECMA-262 22.2.6.2 RegExp.prototype.exec (sec-regexp.prototype.exec)
@@ -1390,7 +1215,7 @@ export RegExpProtoTest(env: mut runtime.Env, fp: u64): word.Value {
         return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "RegExp.prototype.test called on non-object")
     }
     // Zero-allocation boolean fast path when `S` is a String and `%RegExp.prototype%.exec` is unmodified .
-    if word.IsString(runtime.Arg(&*env, fp, 0)) && HasUnmodifiedRegExpExec(&*env, fp) {
+    if word.IsString(runtime.Arg(&*env, fp, 0)) && HasUnmodifiedRegExpExec(&*env) {
         if fast := TryFastExecProtoCore(env, fp, true) {
             return fast
         }
@@ -1425,10 +1250,7 @@ export RegExpProtoTest(env: mut runtime.Env, fp: u64): word.Value {
 /// else falls back to `RegExpBuiltinExec(R, S)`.
 export RegExpExec(env: mut runtime.Env, t: &runtime.Temps, r_slot: u64, s_slot: u64): word.Value {
     // 1. Let exec be ? Get(R, "exec").
-    exec_atom := env.s.InternBytes(env.atoms, "exec".AsBytes()) else {
-        return runtime.InternalIn(env)
-    }
-    exec_fn := runtime.GenericGetNamed(env, t.Load(&*env.vs, r_slot), exec_atom)
+    exec_fn := runtime.GenericGetNamed(env, t.Load(&*env.vs, r_slot), env.names.regexp_exec)
     if word.IsSentinel(exec_fn) {
         return exec_fn
     }
@@ -1773,6 +1595,9 @@ BuiltinExecIn(env: mut runtime.Env, et: &runtime.Temps, limit: u64): word.Value 
                             return set
                         }
                     }
+                    if !SaveBuiltinMatch(env, et, jit_caps[0..nslots], match_start) {
+                        return runtime.InternalIn(env)
+                    }
                     if !has_named {
                         return BuildMatchResult(env, et, capture_count, &NoNamedGroups, cached_sid, jit_caps[0..nslots], match_start, last_index, snap_override, flags.has_indices)
                     }
@@ -1918,6 +1743,9 @@ BuiltinExecSlow(
                     return set
                 }
             }
+            if !SaveBuiltinMatch(env, et, jit_caps[..], match_start) {
+                return runtime.InternalIn(env)
+            }
             return BuildMatchResult(env, et, out.capture_count, out.named_groups, cached_sid, jit_caps[..], match_start, last_index, snap_override, flags.has_indices)
         }
         out = RunCachedSlowMatch(&sc, &*env.s, &*env.vs, env.pk, mut *env.jobs, et, src_val, flags, from, last_index, sticky, limit, false)
@@ -1962,6 +1790,9 @@ BuiltinExecSlow(
         if word.IsSentinel(set) {
             return set
         }
+    }
+    if !SaveBuiltinMatch(env, et, caps, match_start) {
+        return runtime.InternalIn(env)
     }
     return BuildMatchResult(env, et, out.capture_count, out.named_groups, cached_sid, caps, match_start, last_index, snap_override, flags.has_indices)
 }

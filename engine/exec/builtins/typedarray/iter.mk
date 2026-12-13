@@ -1,6 +1,6 @@
 // Why: Array and TypedArray iterators yield keys, values, or [key, value] entries, and TypedArray.from drains sync iterables.
 //
-// What: IterKindKeys, IterKindValues, IterKindEntries, CreateIteratorResultObject, CreateArrayIterator, ArrayIteratorNext, TypedArrayProtoKeys, TypedArrayProtoValues, TypedArrayProtoEntries, SyncIterStep, GetIteratorFromMethod, IteratorStepValue, CloseIteratorOnAbrupt, and IteratorToListArray.
+// What: ArrayIteratorNext, creation of keys, values and entries iterators, and IteratorToListArray.
 //
 // How: Tracks iterator target and next index in a tagged InstanceGenerator cell and closes open sync iterators on abrupt completion.
 
@@ -12,6 +12,7 @@ import oct_object.closure
 import oct_object.elements
 import oct_object.realm
 import oct_object.shape
+import oct_object.value
 import runtime
 
 /// Iteration kind (`keys`) for `CreateArrayIterator`.
@@ -40,39 +41,51 @@ const OffIterNextIdx: u64 = cage.ObjectHeaderBytes +% 20
 const MagicArrayIter: u64 = 0x4C58_4149_0000_0000
 const MagicMask: u64 = 0xFFFF_FFFF_0000_0000
 
-// ECMA-262 7.4.17 CreateIteratorResultObject (sec-createiterresultobject)
-/// Creates `{ value: t[val_slot], done }` using `t[obj_slot]` as a GC root.
-export CreateIteratorResultObject(
-    env: mut runtime.Env,
-    t: &runtime.Temps,
-    val_slot: u64,
-    obj_slot: u64,
-    done: bool,
-): word.Value {
-    // 1-2. OrdinaryObjectCreate(%Object.prototype%).
-    obj := runtime.OrdinaryCreateFromConstructor(env, word.Undefined, realm.IntrinsicId.ObjectProto)
-    if word.IsSentinel(obj) {
-        return obj
+ArrayValuesBody(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
+    // ECMA-262 23.1.3.38 Array.prototype.values (sec-array.prototype.values)
+    // 1. Let O be ? ToObject(this value).
+    o := runtime.ToObject(env, runtime.ThisArg(&*env, fp))
+    if word.IsSentinel(o) {
+        return o
     }
-    t.Store(mut *env.vs, obj_slot, obj)
-    // 3. Perform ! CreateDataPropertyOrThrow(obj, "value", value).
-    av := Atom(env, "value") else {
-        return word.Exc
+    t.Store(mut *env.vs, 0, o)
+    // 2. Return CreateArrayIterator(O, value).
+    return CreateArrayIterator(env, t, 0, IterKindValues)
+}
+
+/// %Array.prototype.values% and %Array.prototype%[@@iterator] (ECMA-262 23.1.3.38).
+export ArrayValuesNative(env: mut runtime.Env, fp: u64): word.Value {
+    return runtime.WithTemps(env, fp, 0, 1, ArrayValuesBody)
+}
+
+ArrayKeysBody(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
+    // ECMA-262 23.1.3.18 Array.prototype.keys (sec-array.prototype.keys)
+    o := runtime.ToObject(env, runtime.ThisArg(&*env, fp))
+    if word.IsSentinel(o) {
+        return o
     }
-    rv := runtime.GenericDefineNamed(env, t.Load(&*env.vs, obj_slot), av, t.Load(&*env.vs, val_slot))
-    if word.IsSentinel(rv) {
-        return rv
+    t.Store(mut *env.vs, 0, o)
+    return CreateArrayIterator(env, t, 0, IterKindKeys)
+}
+
+/// %Array.prototype.keys% (ECMA-262 23.1.3.18).
+export ArrayKeysNative(env: mut runtime.Env, fp: u64): word.Value {
+    return runtime.WithTemps(env, fp, 0, 1, ArrayKeysBody)
+}
+
+ArrayEntriesBody(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
+    // ECMA-262 23.1.3.6 Array.prototype.entries (sec-array.prototype.entries)
+    o := runtime.ToObject(env, runtime.ThisArg(&*env, fp))
+    if word.IsSentinel(o) {
+        return o
     }
-    // 4. Perform ! CreateDataPropertyOrThrow(obj, "done", done).
-    ad := Atom(env, "done") else {
-        return word.Exc
-    }
-    rd := runtime.GenericDefineNamed(env, t.Load(&*env.vs, obj_slot), ad, word.BoxBool(done))
-    if word.IsSentinel(rd) {
-        return rd
-    }
-    // 5. Return obj.
-    return t.Load(&*env.vs, obj_slot)
+    t.Store(mut *env.vs, 0, o)
+    return CreateArrayIterator(env, t, 0, IterKindEntries)
+}
+
+/// %Array.prototype.entries% (ECMA-262 23.1.3.6).
+export ArrayEntriesNative(env: mut runtime.Env, fp: u64): word.Value {
+    return runtime.WithTemps(env, fp, 0, 1, ArrayEntriesBody)
 }
 
 // ECMA-262 23.1.5.1 CreateArrayIterator (sec-createarrayiterator)
@@ -95,24 +108,81 @@ export CreateArrayIterator(env: mut runtime.Env, t: &runtime.Temps, target_slot:
     return word.EncodeObjectUnchecked(o.idx)
 }
 
-/// Validates `v` is an ArrayIterator object, returning its `kind` (`IterKind*`) or `none` with TypeError pending.
-RequireArrayIterator(env: mut runtime.Env, v: word.Value): ?u8 {
+ArrayIteratorKind(env: &runtime.Env, v: word.Value): ?u8 {
     if !word.IsObject(v) {
-        _ = runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Method Array Iterator.prototype.next called on incompatible receiver")
         return none
     }
     idx := word.RefIndex(v)
     sid := env.s.bt.CellLoadShapeId(env.s.c, idx, cage.ObjectHeaderBytes)
     if env.ss.GetShape(sid).instance_type != cell.InstanceGenerator {
-        _ = runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Method Array Iterator.prototype.next called on incompatible receiver")
         return none
     }
     tag := env.s.bt.CellLoadValue(env.s.c, idx, IterCellBytes, OffIterTag)
     if (tag & MagicMask) != MagicArrayIter {
-        _ = runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Method Array Iterator.prototype.next called on incompatible receiver")
         return none
     }
     return some(Trunc[u8](tag & 0xFF))
+}
+
+ArrayCursor(env: &runtime.Env, idx: u32): u32 {
+    return env.s.bt.CellLoadRef32(env.s.c, idx, IterCellBytes, OffIterNextIdx)
+}
+
+/// Steps the original array iterator without creating a result object.
+/// A hole may consult a getter, which must see an already advanced
+/// cursor. Defer the entire step to the native method in that case.
+export StepArray(env: mut runtime.Env, iter: word.Value): ?runtime.IteratorItem {
+    kind := ArrayIteratorKind(&*env, iter) else { return none }
+    if kind != IterKindKeys && kind != IterKindValues {
+        return none
+    }
+    idx := word.RefIndex(iter)
+    target := env.s.bt.CellLoadValue(env.s.c, idx, IterCellBytes, OffIterObject)
+    if word.IsUndefined(target) {
+        return some(runtime.IteratorItem(done: true, value: word.Undefined))
+    }
+    if !word.IsObject(target) {
+        return none
+    }
+    at := ArrayCursor(&*env, idx)
+    obj := word.RefIndex(target)
+    sid := env.s.bt.CellLoadShapeId(env.s.c, obj, cage.ObjectHeaderBytes)
+    inst := env.ss.GetShape(sid).instance_type
+    var present := false
+    var item := word.Undefined
+    if inst == cell.InstanceArray {
+        var h := runtime.HeapOf(mut *env.s)
+        present = at < elements.ArrayLength(&h, obj)
+        if present && kind == IterKindValues {
+            if !elements.IsLatticeKind(h.Kind(obj)) {
+                return none
+            }
+            item = elements.GetElement(&h, obj, at) else { return none }
+        }
+    } else {
+        ta := KindFromInstanceType(inst) else { return none }
+        spec := SpecOf(ta)
+        w := MakeTypedArrayWithBufferWitnessRecord(&*env, obj, ta)
+        if IsTypedArrayOutOfBounds(&w) || spec.is_bigint {
+            return none
+        }
+        present = u64(at) < TypedArrayLength(&w)
+        if present && kind == IterKindValues {
+            sr := OpenStoreRef(&*env, w.buf_idx) else { return none }
+            if sr.backing_kind != StoreKindHeap {
+                return none
+            }
+            pos := w.byte_offset +% (u64(at) << spec.elem_shift)
+            item = value.FromNumber(ReadNumberElementFromStore(&*env, &sr, pos, ta))
+        }
+    }
+    if !present {
+        var h := runtime.HeapOf(mut *env.s)
+        _ = h.StoreValue(idx, IterCellBytes, OffIterObject, word.Undefined)
+        return some(runtime.IteratorItem(done: true, value: word.Undefined))
+    }
+    _ = env.s.bt.CellStoreRef32(env.s.c, idx, IterCellBytes, OffIterNextIdx, at +% 1)
+    return some(runtime.IteratorItem(done: false, value: if kind == IterKindKeys { LenWord(u64(at)) } else { item }))
 }
 
 const AINIter: u64 = 0
@@ -124,7 +194,7 @@ const AINCells: u64 = 5
 
 ReadIterIndex(env: &runtime.Env, t: &runtime.Temps, iter_slot: u64): u64 {
     idx := word.RefIndex(t.Load(&*env.vs, iter_slot))
-    return u64(env.s.bt.CellLoadRef32(env.s.c, idx, IterCellBytes, OffIterNextIdx))
+    return u64(ArrayCursor(env, idx))
 }
 
 IsSlotTypedArray(env: &runtime.Env, t: &runtime.Temps, slot: u64): bool {
@@ -138,7 +208,7 @@ ArrayIteratorNextIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps, kind: u8):
     target := env.s.bt.CellLoadValue(env.s.c, iter_idx0, IterCellBytes, OffIterObject)
     if word.IsUndefined(target) {
         t.Store(mut *env.vs, AINVal, word.Undefined)
-        return CreateIteratorResultObject(env, t, AINVal, AINObj, true)
+        return runtime.CreateIterResultIn(env, t, AINVal, AINObj, true)
     }
     t.Store(mut *env.vs, AINTarget, target)
     index := ReadIterIndex(&*env, t, AINIter)
@@ -160,14 +230,14 @@ ArrayIteratorNextIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps, kind: u8):
         var h := runtime.HeapOf(mut *env.s)
         _ = h.StoreValue(word.RefIndex(t.Load(&*env.vs, AINIter)), IterCellBytes, OffIterObject, word.Undefined)
         t.Store(mut *env.vs, AINVal, word.Undefined)
-        return CreateIteratorResultObject(env, t, AINVal, AINObj, true)
+        return runtime.CreateIterResultIn(env, t, AINVal, AINObj, true)
     }
     // 1.d. Increment [[ArrayIteratorNextIndex]].
     _ = env.s.bt.CellStoreRef32(env.s.c, word.RefIndex(t.Load(&*env.vs, AINIter)), IterCellBytes, OffIterNextIdx, Trunc[u32](index +% 1))
     // 1.e-h. Produce key, value, or [key, value].
     if kind == IterKindKeys {
         t.Store(mut *env.vs, AINVal, LenWord(index))
-        return CreateIteratorResultObject(env, t, AINVal, AINObj, false)
+        return runtime.CreateIterResultIn(env, t, AINVal, AINObj, false)
     }
     var elem := word.Undefined
     if is_ta {
@@ -180,7 +250,7 @@ ArrayIteratorNextIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps, kind: u8):
     }
     if kind == IterKindValues {
         t.Store(mut *env.vs, AINVal, elem)
-        return CreateIteratorResultObject(env, t, AINVal, AINObj, false)
+        return runtime.CreateIterResultIn(env, t, AINVal, AINObj, false)
     }
     // IterKindEntries: [index, elem].
     t.Store(mut *env.vs, AINVal, elem)
@@ -190,7 +260,7 @@ ArrayIteratorNextIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps, kind: u8):
     if !runtime.SetItemIn(env, t, AINPair, 0, LenWord(index)) || !runtime.SetItemIn(env, t, AINPair, 1, t.Load(&*env.vs, AINVal)) {
         return word.Exc
     }
-    return CreateIteratorResultObject(env, t, AINPair, AINObj, false)
+    return runtime.CreateIterResultIn(env, t, AINPair, AINObj, false)
 }
 
 // ECMA-262 23.1.5.2.1 %ArrayIteratorPrototype%.next (sec-%arrayiteratorprototype%.next)
@@ -200,8 +270,8 @@ export ArrayIteratorNext(env: mut runtime.Env, fp: u64): word.Value {
         return word.Exc
     }
     defer runtime.Release(env, t)
-    kind := RequireArrayIterator(env, runtime.ThisArg(&*env, fp)) else {
-        return word.Exc
+    kind := ArrayIteratorKind(&*env, runtime.ThisArg(&*env, fp)) else {
+        return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Method Array Iterator.prototype.next called on incompatible receiver")
     }
     return ArrayIteratorNextIn(env, fp, &t, kind)
 }
@@ -241,128 +311,6 @@ export TypedArrayProtoEntries(env: mut runtime.Env, fp: u64): word.Value {
 
 // ---- Sync iterator protocol for %TypedArray%.from / new TypedArray(iterable) ----
 
-/// Step status for sync iteration.
-export enum SyncIterStep {
-    Value
-    Done
-    Throw
-    Term
-}
-
-// ECMA-262 7.4.3 GetIteratorFromMethod (sec-getiteratorfrommethod)
-/// Calls `t[method_slot]` on `t[obj_slot]`, validates object result, and stores `(iter, next)` into `t[iter_slot]`, `t[next_slot]`.
-export GetIteratorFromMethod(
-    env: mut runtime.Env,
-    t: &runtime.Temps,
-    obj_slot: u64,
-    method_slot: u64,
-    iter_slot: u64,
-    next_slot: u64,
-): bool {
-    iter := runtime.Call0(env, t.Load(&*env.vs, method_slot), t.Load(&*env.vs, obj_slot))
-    if word.IsSentinel(iter) {
-        return false
-    }
-    if !word.IsObject(iter) {
-        _ = runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Iterator result is not an object")
-        return false
-    }
-    t.Store(mut *env.vs, iter_slot, iter)
-    atom := Atom(env, "next") else {
-        return false
-    }
-    next_fn := runtime.GenericGetNamed(env, t.Load(&*env.vs, iter_slot), atom)
-    if word.IsSentinel(next_fn) {
-        return false
-    }
-    t.Store(mut *env.vs, next_slot, next_fn)
-    return true
-}
-
-// ECMA-262 7.4.10 IteratorStepValue (sec-iteratorstepvalue)
-/// Steps `t[iter_slot]` via `t[next_slot]`, storing yielded value in `t[val_slot]` (`t[scratch_slot]` roots result).
-export IteratorStepValue(
-    env: mut runtime.Env,
-    t: &runtime.Temps,
-    iter_slot: u64,
-    next_slot: u64,
-    val_slot: u64,
-    scratch_slot: u64,
-): SyncIterStep {
-    res := runtime.Call0(env, t.Load(&*env.vs, next_slot), t.Load(&*env.vs, iter_slot))
-    if res == word.Term {
-        return SyncIterStep.Term
-    }
-    if word.IsSentinel(res) {
-        return SyncIterStep.Throw
-    }
-    if !word.IsObject(res) {
-        _ = runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Iterator result is not an object")
-        return SyncIterStep.Throw
-    }
-    t.Store(mut *env.vs, scratch_slot, res)
-    ad := Atom(env, "done") else {
-        return SyncIterStep.Throw
-    }
-    done := runtime.GenericGetNamed(env, t.Load(&*env.vs, scratch_slot), ad)
-    if done == word.Term {
-        return SyncIterStep.Term
-    }
-    if word.IsSentinel(done) {
-        return SyncIterStep.Throw
-    }
-    if runtime.ToBoolean(env, done) == word.True {
-        return SyncIterStep.Done
-    }
-    av := Atom(env, "value") else {
-        return SyncIterStep.Throw
-    }
-    val := runtime.GenericGetNamed(env, t.Load(&*env.vs, scratch_slot), av)
-    if val == word.Term {
-        return SyncIterStep.Term
-    }
-    if word.IsSentinel(val) {
-        return SyncIterStep.Throw
-    }
-    t.Store(mut *env.vs, val_slot, val)
-    return SyncIterStep.Value
-}
-
-// ECMA-262 7.4.11 IteratorClose (sec-iteratorclose)
-/// Closes `t[iter_slot]` on abrupt `sentinel` (`word.Exc` or `word.Term`), preserving `word.Term` or original exception.
-export CloseIteratorOnAbrupt(
-    env: mut runtime.Env,
-    t: &runtime.Temps,
-    iter_slot: u64,
-    err_slot: u64,
-    ret_slot: u64,
-    sentinel: word.Value,
-): word.Value {
-    if sentinel == word.Term {
-        return word.Term
-    }
-    t.Store(mut *env.vs, err_slot, runtime.TakePending(env))
-    ar := Atom(env, "return") else {
-        env.s.agent_cx.pending = t.Load(&*env.vs, err_slot)
-        return word.Exc
-    }
-    ret_fn := runtime.GenericGetNamed(env, t.Load(&*env.vs, iter_slot), ar)
-    if ret_fn == word.Term {
-        return word.Term
-    }
-    if !word.IsSentinel(ret_fn) && !word.IsUndefinedOrNull(ret_fn) {
-        t.Store(mut *env.vs, ret_slot, ret_fn)
-        if IsCallable(&*env, t.Load(&*env.vs, ret_slot)) {
-            inner := runtime.Call0(env, t.Load(&*env.vs, ret_slot), t.Load(&*env.vs, iter_slot))
-            if inner == word.Term {
-                return word.Term
-            }
-        }
-    }
-    env.s.agent_cx.pending = t.Load(&*env.vs, err_slot)
-    return word.Exc
-}
-
 /// Drains sync iterator `(t[iter_slot], t[next_slot])` into a new JS Array stored in `t[list_slot]` with termination polling.
 /// Returns `word.True` on success or sentinel on throw/term.
 export IteratorToListArray(
@@ -383,27 +331,41 @@ export IteratorToListArray(
         if word.IsSentinel(p) {
             return p
         }
-        step := IteratorStepValue(env, t, iter_slot, next_slot, val_slot, scratch_slot)
+        step := runtime.IteratorStepValue(env, t, iter_slot, next_slot, val_slot, scratch_slot)
         match step {
-            SyncIterStep.Done {
+            runtime.IterStep.Done {
                 return word.True
             }
-            SyncIterStep.Term {
+            runtime.IterStep.Term {
                 return word.Term
             }
-            SyncIterStep.Throw {
+            runtime.IterStep.Throw {
                 return word.Exc
             }
-            SyncIterStep.Value {
+            runtime.IterStep.Value {
                 if count >= 0xFFFF_FFFF {
                     _ = runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "iterable too long for TypedArray")
-                    return CloseIteratorOnAbrupt(env, t, iter_slot, val_slot, scratch_slot, word.Exc)
+                    return runtime.IfAbruptCloseIterator(env, t, iter_slot, val_slot, scratch_slot, word.Exc)
                 }
                 if !runtime.SetItemIn(env, t, list_slot, Trunc[u32](count), t.Load(&*env.vs, val_slot)) {
-                    return CloseIteratorOnAbrupt(env, t, iter_slot, val_slot, scratch_slot, word.Exc)
+                    return runtime.IfAbruptCloseIterator(env, t, iter_slot, val_slot, scratch_slot, word.Exc)
                 }
                 count = count +% 1
             }
         }
     }
+}
+
+// The array iterator family shares its instance type with generators.
+// The discriminator and iteration kind must both match before the native
+// cursor path reads any other field in the iterator cell.
+
+/// Field offsets and the array iterator discriminator for native loops.
+export CursorLayout(): (tag: i32, magic: i32, target: i32, index: i32) {
+    return (
+        tag: Trunc[i32](OffIterTag),
+        magic: Trunc[i32](MagicArrayIter >> 32),
+        target: Trunc[i32](OffIterObject),
+        index: Trunc[i32](OffIterNextIdx),
+    )
 }

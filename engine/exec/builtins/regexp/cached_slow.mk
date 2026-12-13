@@ -85,9 +85,6 @@ RunProgramInSc(
             caps: &EmptySlowCaps,
         )
     }
-    var runner := regex.Runner.New(sc, prog) else {
-        return EmptySlowOutcome(SlowCacheStatus.Oom)
-    }
     var host := RegExpHost(
         c: s_heap.c,
         bt: &*s_heap.bt,
@@ -97,6 +94,32 @@ RunProgramInSc(
         t: *et,
         s_slot: ExecS,
     )
+    if Cast[int](prog.slots) <= StackCapsLen {
+        if limit == 0 && last_index == 0 && prog.analysis.anchored_start && prog.engine == regex.Engine.Automaton {
+            caps := sc.Slice[u32](Cast[int](prog.slots)) else {
+                return EmptySlowOutcome(SlowCacheStatus.Oom)
+            }
+            answer := regex.TryPriority(prog, mut host, caps) else {
+                return EmptySlowOutcome(SlowCacheStatus.Interrupted)
+            }
+            if hit := answer {
+                if !hit {
+                    return EmptySlowOutcome(SlowCacheStatus.NoMatch)
+                }
+                return SlowCacheOutcome(
+                    status: SlowCacheStatus.Matched,
+                    step_limit: 0,
+                    parse_err: none,
+                    capture_count: cap_count,
+                    named_groups: named_copy,
+                    caps: caps[..],
+                )
+            }
+        }
+    }
+    var runner := regex.Runner.New(sc, prog) else {
+        return EmptySlowOutcome(SlowCacheStatus.Oom)
+    }
     matched := runner.Exec(prog, mut host, from, last_index, sticky, limit) else err {
         return match err {
             regex.Interrupted { EmptySlowOutcome(SlowCacheStatus.Interrupted) }

@@ -36,7 +36,7 @@ extern "C" {
 #define OCT_KIND_OBJECT (7)
 #define OCT_KIND_FUNCTION (8)
 
-#define OCT_ABI_VERSION (1)
+#define OCT_ABI_VERSION (2)
 #define OCT_NO_TIMEOUT UINT64_MAX
 #define OCT_DEFAULT (0xFFFA000000000000ULL)
 #define OCT_LENGTH_TRACKING SIZE_MAX
@@ -97,7 +97,6 @@ typedef uint64_t oct_value;
 typedef uint64_t oct_global;
 typedef uint64_t oct_run;
 typedef uint64_t oct_resolver;
-typedef uint64_t oct_payload;
 typedef uint32_t oct_kind;
 typedef uint32_t oct_error_kind;
 typedef uint32_t oct_ta_kind;
@@ -109,9 +108,7 @@ typedef struct oct_cluster oct_cluster;
 typedef struct oct_agent oct_agent;
 typedef struct oct_realm oct_realm;
 typedef struct oct_script oct_script;
-typedef struct oct_module oct_module;
 typedef struct oct_session oct_session;
-typedef struct oct_image oct_image;
 typedef struct oct_visitor oct_visitor;
 typedef struct oct_scope {
 uint64_t id;
@@ -161,6 +158,8 @@ uint64_t soft_deadline_ns;
 uint64_t seed;
 uint32_t has_seed;
 uint32_t reserved;
+const void *snapshot;
+size_t snapshot_len;
 } oct_agent_options;
 typedef struct oct_exit_info {
 uint32_t size;
@@ -234,7 +233,6 @@ uint32_t size;
 uint32_t reserved;
 oct_module_resolve_fn resolve;
 oct_module_load_fn load;
-oct_csp_fn ensure_can_compile_strings;
 void *ctx;
 } oct_module_hooks;
 typedef struct oct_class_descriptor {
@@ -384,14 +382,8 @@ oct_status oct_set_promise_rejection_hook(oct_agent *agent, oct_promise_rejectio
 oct_status oct_async_context_snapshot(oct_agent *agent, uint64_t *out_token);
 oct_status oct_async_context_enter(oct_agent *agent, uint64_t token, uint64_t *out_prior);
 oct_status oct_async_context_leave(oct_agent *agent, uint64_t prior);
-oct_status oct_module_compile(oct_agent *agent, const char *name, size_t name_len, const char *src, size_t src_len, oct_module **out);
-oct_status oct_module_link(oct_agent *agent, oct_module *mod);
-oct_status oct_module_evaluate(oct_agent *agent, oct_module *mod, oct_value *out_promise);
-oct_status oct_module_namespace(oct_agent *agent, oct_module *mod, oct_value *out);
-oct_status oct_module_free(oct_agent *agent, oct_module *mod);
-oct_status oct_module_load_finish(oct_agent *agent, oct_payload payload, oct_status status, const char *src, size_t len);
-oct_status oct_eval_module(oct_agent *agent, const char *name, size_t name_len, const char *src, size_t src_len, oct_value *out_ns);
-oct_status oct_import_module(oct_agent *agent, const char *spec, size_t spec_len, oct_value *out_ns);
+oct_status oct_eval_module(oct_agent *agent, const char *name, size_t name_len, const char *src, size_t src_len, oct_value *out_promise);
+oct_status oct_import_module(oct_agent *agent, const char *spec, size_t spec_len, oct_value *out_promise);
 oct_status oct_set_module_hooks(oct_agent *agent, const oct_module_hooks *hooks);
 oct_status oct_set_ensure_can_compile_strings_hook(oct_agent *agent, oct_csp_fn fn, void *ctx);
 oct_status oct_cluster_register_class(oct_cluster *cluster, const oct_class_descriptor *desc, oct_class_id *out_id);
@@ -425,9 +417,6 @@ oct_status oct_pop_script_context(oct_agent *agent);
 oct_status oct_serialize(oct_agent *agent, oct_value val, const oct_value *transfer, size_t n, uint32_t flags, oct_writer writer, void *ctx);
 oct_status oct_deserialize(oct_agent *agent, oct_realm *realm, const void *bytes, size_t len, uint32_t flags, oct_value *out);
 oct_status oct_image_capture(oct_agent *agent, uint32_t flags, oct_writer writer, void *ctx);
-oct_status oct_image_load(oct_engine *engine, const void *bytes, size_t len, oct_image **out);
-oct_status oct_image_map(oct_engine *engine, const char *path, oct_image **out);
-oct_status oct_image_free(oct_image *image);
 oct_status oct_inspector_connect(oct_agent *agent, oct_send_fn send_fn, void *ctx, oct_session **out);
 oct_status oct_inspector_dispatch(oct_session *session, const char *msg, size_t len);
 oct_status oct_inspector_close(oct_session *session);
@@ -441,7 +430,7 @@ oct_status oct_profiler_start(oct_agent *agent, uint32_t interval_us);
 oct_status oct_profiler_stop(oct_agent *agent, oct_writer writer, void *ctx);
 oct_status oct_heap_snapshot(oct_agent *agent, oct_writer writer, void *ctx);
 oct_status oct_alloc_tracking(oct_agent *agent, bool enable);
-oct_status oct_trace_events(oct_engine *engine, const char *categories, oct_writer writer, void *ctx);
+oct_status oct_agent_trace_counters(oct_agent *agent, oct_writer writer, void *ctx);
 
 static inline oct_value oct_value_undefined(void) { return 0xFFFA000000000000ULL; }
 static inline oct_value oct_value_null(void) { return 0xFFFA000000000001ULL; }

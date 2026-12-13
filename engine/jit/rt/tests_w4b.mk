@@ -161,12 +161,6 @@ test "W4B: Realm caches RegExp exec/test fn_index and .test()-before-.exec() pop
 
     exec_atom := env.s.InternBytes(env.atoms, "exec".AsBytes()).Must()
     exec_fn_obj := W4bMakeNativeMethodObj(mut env, natives.Index(1))
-    // Give `exec_fn_obj` standard `length: 1` and `name: "exec"` own properties (`prop_count == 2`, `inline_cap == 2`)
-    // so `HasUnmodifiedRegExpExecForFn` accepts `%RegExp.prototype%.exec` just like a full `builtins/install` realm.
-    len_desc := runtime.PropertyDescriptor(present: runtime.DescValue | runtime.DescConfigurable, attrs: shape.AttrConfigurable, value: word.BoxInt32(1), get: word.Undefined, set: word.Undefined)
-    name_desc := runtime.PropertyDescriptor(present: runtime.DescValue | runtime.DescConfigurable, attrs: shape.AttrConfigurable, value: word.EncodeStringUnchecked(exec_atom), get: word.Undefined, set: word.Undefined)
-    _ = runtime.DefineOwnProperty(mut env, word.RefIndex(exec_fn_obj), prop.AtomPropertyKey(env.s.Cells(), env.names.length), &len_desc)
-    _ = runtime.DefineOwnProperty(mut env, word.RefIndex(exec_fn_obj), prop.AtomPropertyKey(env.s.Cells(), env.names.name), &name_desc)
     test_fn_obj := W4bMakeNativeMethodObj(mut env, natives.Index(2))
     exec_desc := runtime.PropertyDescriptor(present: runtime.DescValue | runtime.DescWritable | runtime.DescConfigurable, attrs: shape.AttrWritable | shape.AttrConfigurable, value: exec_fn_obj, get: word.Undefined, set: word.Undefined)
     _ = runtime.DefineOwnProperty(mut env, re_proto.idx, prop.AtomPropertyKey(env.s.Cells(), exec_atom), &exec_desc)
@@ -193,7 +187,7 @@ test "W4B: Realm caches RegExp exec/test fn_index and .test()-before-.exec() pop
     // Direct `.exec` BEFORE MatchArray `cached_sid` is cached: `TryDirectRegExpInModule` MUST bail out
     // upfront BEFORE running regex JIT (`!bool_only && cached_sid == 0` -> 0 wasted `rx_jit_runs`)!
     runs_before := live_rt.Stats().rx_jit_runs
-    in_mod_cold := TryDirectRegExpInModule(mut env, rt_roots.Load(&*env.vs, 2), rt_roots.Load(&*env.vs, 3), false, natives.Index(1))
+    in_mod_cold := TryDirectRegExpInModule(mut env, rt_roots.Load(&*env.vs, 2), rt_roots.Load(&*env.vs, 3), false)
     Assert(in_mod_cold.IsNone())
     Assert(live_rt.Stats().rx_jit_runs == runs_before)
 
@@ -204,7 +198,7 @@ test "W4B: Realm caches RegExp exec/test fn_index and .test()-before-.exec() pop
     Assert(env.realm.RegExpExecFnIndex() == natives.Index(1))
 
     // Subsequent `TryDirectRegExpInModule` AND `TryHeliosRegExpDirectWords` now hit the cached fast path!
-    in_mod_hot := TryDirectRegExpInModule(mut env, rt_roots.Load(&*env.vs, 2), rt_roots.Load(&*env.vs, 3), false, natives.Index(1))
+    in_mod_hot := TryDirectRegExpInModule(mut env, rt_roots.Load(&*env.vs, 2), rt_roots.Load(&*env.vs, 3), false)
     Assert(in_mod_hot.IsSome())
     direct_hot := TryHeliosRegExpDirectWords(mut env, rt_roots.Load(&*env.vs, 0), rt_roots.Load(&*env.vs, 2), rt_roots.Load(&*env.vs, 3))
     Assert(direct_hot.IsSome())

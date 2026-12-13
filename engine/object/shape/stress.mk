@@ -48,6 +48,7 @@ export ShapeSpace.FreshTransition(
     child.field_feedback = try self.FeedbackRunFor(&prec, child.descriptors)
     try ReserveObjectProto(agent, &child)
     id := try self.shapes.AllocShape(child)
+    self.shapes.NoteFreshChild(parent_id)
     self.Published(agent, id, &child)
     return id
 }

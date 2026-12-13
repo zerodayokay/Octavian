@@ -1,12 +1,13 @@
 // Why: the synthetic "octavian:agents" module seam, isolated cache counter, and AgentTerminatedError must work inside oct_exec.agents.
-// What: TestHookCalled, TestExecOctAgentsBody, and a unit test checking cache hits, Error formatting, and HostLoadImportedModule bypass.
-// How: toggles env.jobs module flags and checks ResolveModuleNamespace against a stub HostLoadImportedModule hook.
+// What: RejectAgentSpecifier, TestExecOctAgentsBody, and a unit test checking cache hits, Error formatting, and HostLoadImportedModule bypass.
+// How: toggles env.jobs module flags and checks ResolveModuleNamespace against the installed module resolver.
 
 import oct_heap.halo
 import oct_heap.word
 import oct_object.cell
 import oct_object.string
 import runtime
+import std.dyn
 
 // Unit tests inside oct_exec.agents (isolated cache hit counter, `HostLoadImportedModule` hook bypass,
 // `AgentTerminatedError`, and teardown check).
@@ -15,11 +16,18 @@ test "L6-08 exec: A11 isolated cache counter and octavian:agents module seam" (s
     Assert(try WithPubEnv(sys, 33_554_432, 8192, 256, 4096, TestExecOctAgentsBody))
 }
 
-TestHookCalled(env: mut runtime.Env, ctx: u64, spec: str): ?word.Value {
+// Throw the actual specifier so a missing resolver cannot pass this test.
+RejectAgentSpecifier(
+    host: ?dyn.SharedRef, ctx: u64, env: mut runtime.Env, referrer: u32,
+    spec: word.Value, attrs: word.Value, id: mut u32,
+): runtime.HostModuleStatus {
+    _ = host
     _ = ctx
-    _ = spec
-    _ = runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "hook intercepted")
-    return some(word.Exc)
+    _ = referrer
+    _ = attrs
+    _ = id
+    env.s.agent_cx.pending = spec
+    return runtime.HostModuleStatus.Throw
 }
 
 TestExecOctAgentsBody(
@@ -51,16 +59,18 @@ TestExecOctAgentsBody(
 
     // 3. Synthetic `"octavian:agents"` interception BEFORE `HostLoadImportedModule` hook.
     env.jobs.SetOctAgentsBuilder(some(BuildOctAgentsNamespace))
-    env.jobs.SetHostLoadImportedModule(123, some(TestHookCalled))
+    env.module_hooks = some(runtime.HostModuleHooks(
+        host: none, ctx: 0, resolve_module: some(RejectAgentSpecifier), load_module: none,
+        init_import_meta: none, import_dynamic: none, ensure_can_compile_strings: none,
+    ))
     env.jobs.SetAgentsModule(true)
     ns_on := runtime.ResolveModuleNamespace(env, "octavian:agents")
     ck.That(word.IsObject(ns_on))
-    ck.That(env.jobs.HostLoadModuleCalls() == 0)
 
     // 4. When `agents_module == false`, `"octavian:agents"` forwards to `HostLoadImportedModule`.
     env.jobs.SetAgentsModule(false)
     ns_off := runtime.ResolveModuleNamespace(env, "octavian:agents")
     ck.That(ns_off == word.Exc)
-    _ = runtime.TakePending(env)
-    ck.That(env.jobs.HostLoadModuleCalls() == 1)
+    thrown := runtime.TakePending(env)
+    ck.That((ReadUtf8(env, a, thrown) else { "" }) == "octavian:agents")
 }

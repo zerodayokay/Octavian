@@ -673,7 +673,7 @@ DesReadError(env: mut runtime.Env, t: &runtime.Temps, r: mut WireReader, st: mut
         _ = runtime.InternalIn(env)
         return false
     }
-    if !h.StoreRaw64(o.idx, o.size, errors.OffErrorData, errors.ErrorStateUncaptured) || !h.InitValue(o.idx, o.size, errors.OffErrorValue, word.Undefined) {
+    if !h.StoreRaw64(o.idx, o.size, runtime.OffErrorData, runtime.ErrorStateUncaptured) || !h.InitValue(o.idx, o.size, runtime.OffErrorValue, word.Undefined) {
         _ = runtime.InternalIn(env)
         return false
     }

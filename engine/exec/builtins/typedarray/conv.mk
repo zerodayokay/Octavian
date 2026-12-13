@@ -91,31 +91,6 @@ export Atom(env: mut runtime.Env, name: str): ?u32 {
     return some(atom)
 }
 
-// ECMA-262 7.1.14 ToUint8Clamp (sec-touint8clamp)
-/// Converts JS Number `n` to clamped unsigned 8-bit integer.
-export ToUint8Clamp(n: f64): u8 {
-    // 2. If number is NaN, return +0. 3. If number <= 0, return +0. 4. If number >= 255, return 255.
-    if math.IsNan(n) || n <= 0.0 {
-        return 0
-    }
-    if n >= 255.0 {
-        return 255
-    }
-    // 5-9. Round half to even.
-    f := math.Floor(n)
-    b := Cast[u8](f)
-    if f + 0.5 < n {
-        return b +% 1
-    }
-    if n < f + 0.5 {
-        return b
-    }
-    if (b & 1) != 0 {
-        return b +% 1
-    }
-    return b
-}
-
 /// Backing store handle for an unshared `ArrayBuffer` (Heap, DataCage DataStore, or ExternalMem) or `SharedArrayBuffer`.
 export struct StoreRef {
     export is_shared: bool
@@ -397,7 +372,7 @@ export ReadNumberElementFromStore(
         TypedArrayKind.Uint16 { f64(StoreReadU16(env, sr, pos)) }
         TypedArrayKind.Int32 { f64(bits.U32AsI32(StoreReadU32(env, sr, pos))) }
         TypedArrayKind.Uint32 { f64(StoreReadU32(env, sr, pos)) }
-        TypedArrayKind.Float16 { buffer.Float16ToF64(StoreReadU16(env, sr, pos)) }
+        TypedArrayKind.Float16 { bits.Float16ToF64(StoreReadU16(env, sr, pos)) }
         TypedArrayKind.Float32 { f64(f32.FromBits(StoreReadU32(env, sr, pos))) }
         TypedArrayKind.Float64 { f64.FromBits(StoreReadU64(env, sr, pos)) }
         TypedArrayKind.BigInt64 | TypedArrayKind.BigUint64 { 0.0 }
@@ -439,7 +414,7 @@ export ReadTypedElementFromStore(
         }
         TypedArrayKind.Float16 {
             u := StoreReadU16(&*env, sr, pos)
-            word.Box(buffer.Float16ToF64(u))
+            word.Box(bits.Float16ToF64(u))
         }
         TypedArrayKind.Float32 {
             u := StoreReadU32(&*env, sr, pos)
@@ -469,40 +444,13 @@ export WriteTypedElementToStore(
     num_val: f64,
     bi_bits: u64,
 ): bool {
-    return match kind {
-        TypedArrayKind.Int8 {
-            StoreWriteByte(env, sr, pos, Trunc[u8](object.Int32Of(num_val)))
-        }
-        TypedArrayKind.Uint8 {
-            StoreWriteByte(env, sr, pos, Trunc[u8](object.Uint32Of(num_val)))
-        }
-        TypedArrayKind.Uint8Clamped {
-            StoreWriteByte(env, sr, pos, ToUint8Clamp(num_val))
-        }
-        TypedArrayKind.Int16 {
-            StoreWriteU16(env, sr, pos, Trunc[u16](object.Int32Of(num_val)))
-        }
-        TypedArrayKind.Uint16 {
-            StoreWriteU16(env, sr, pos, Trunc[u16](object.Uint32Of(num_val)))
-        }
-        TypedArrayKind.Int32 {
-            StoreWriteU32(env, sr, pos, bits.I32Bits(object.Int32Of(num_val)))
-        }
-        TypedArrayKind.Uint32 {
-            StoreWriteU32(env, sr, pos, object.Uint32Of(num_val))
-        }
-        TypedArrayKind.Float16 {
-            StoreWriteU16(env, sr, pos, buffer.F64ToFloat16(num_val))
-        }
-        TypedArrayKind.Float32 {
-            StoreWriteU32(env, sr, pos, buffer.F64ToF32Bits(num_val))
-        }
-        TypedArrayKind.Float64 {
-            StoreWriteU64(env, sr, pos, num_val.Bits())
-        }
-        TypedArrayKind.BigInt64 | TypedArrayKind.BigUint64 {
-            StoreWriteU64(env, sr, pos, bi_bits)
-        }
+    spec := SpecOf(kind)
+    raw := runtime.TaEncodeBits(spec.instance_type, num_val, bi_bits)
+    return match spec.elem_shift {
+        0 { StoreWriteByte(env, sr, pos, Trunc[u8](raw)) }
+        1 { StoreWriteU16(env, sr, pos, Trunc[u16](raw)) }
+        2 { StoreWriteU32(env, sr, pos, Trunc[u32](raw)) }
+        _ { StoreWriteU64(env, sr, pos, raw) }
     }
 }
 
@@ -522,6 +470,7 @@ export SharedFillElements(
         return word.True
     }
     spec := SpecOf(kind)
+    raw := runtime.TaEncodeBits(spec.instance_type, num_val, bi_bits)
     count := end_idx -% start_idx
     sv := buffer.SharedBufferView(env, buf_idx)
     base := sv.offset +% byte_offset +% (start_idx << spec.elem_shift)
@@ -531,42 +480,13 @@ export SharedFillElements(
             return word.Term
         }
         rem := count -% i
-        step := if rem > 4096 { u64(4096) } else { rem }
+        step := if rem > PollMask { PollMask +% 1 } else { rem }
         dst := base +% (i << spec.elem_shift)
-        match kind {
-            TypedArrayKind.Int8 {
-                shared_mem.Fill8(env.s.c, dst, Trunc[u8](object.Int32Of(num_val)), step)
-            }
-            TypedArrayKind.Uint8 {
-                shared_mem.Fill8(env.s.c, dst, Trunc[u8](object.Uint32Of(num_val)), step)
-            }
-            TypedArrayKind.Uint8Clamped {
-                shared_mem.Fill8(env.s.c, dst, ToUint8Clamp(num_val), step)
-            }
-            TypedArrayKind.Int16 {
-                shared_mem.Fill16(env.s.c, dst, Trunc[u16](object.Int32Of(num_val)), step)
-            }
-            TypedArrayKind.Uint16 {
-                shared_mem.Fill16(env.s.c, dst, Trunc[u16](object.Uint32Of(num_val)), step)
-            }
-            TypedArrayKind.Float16 {
-                shared_mem.Fill16(env.s.c, dst, buffer.F64ToFloat16(num_val), step)
-            }
-            TypedArrayKind.Int32 {
-                shared_mem.Fill32(env.s.c, dst, bits.I32Bits(object.Int32Of(num_val)), step)
-            }
-            TypedArrayKind.Uint32 {
-                shared_mem.Fill32(env.s.c, dst, object.Uint32Of(num_val), step)
-            }
-            TypedArrayKind.Float32 {
-                shared_mem.Fill32(env.s.c, dst, buffer.F64ToF32Bits(num_val), step)
-            }
-            TypedArrayKind.Float64 {
-                shared_mem.Fill64(env.s.c, dst, num_val.Bits(), step)
-            }
-            TypedArrayKind.BigInt64 | TypedArrayKind.BigUint64 {
-                shared_mem.Fill64(env.s.c, dst, bi_bits, step)
-            }
+        match spec.elem_shift {
+            0 { shared_mem.Fill8(env.s.c, dst, Trunc[u8](raw), step) }
+            1 { shared_mem.Fill16(env.s.c, dst, Trunc[u16](raw), step) }
+            2 { shared_mem.Fill32(env.s.c, dst, Trunc[u32](raw), step) }
+            _ { shared_mem.Fill64(env.s.c, dst, raw, step) }
         }
         i = i +% step
     }
@@ -635,7 +555,7 @@ export SharedCopyBetweenBuffers(
             if rem < count && runtime.TermPending(env) {
                 return word.Term
             }
-            step := if rem > 4096 { u64(4096) } else { rem }
+            step := if rem > PollMask { PollMask +% 1 } else { rem }
             idx := rem -% step
             SharedCopyChunk(env, dst_abs +% (idx << elem_shift), src_abs +% (idx << elem_shift), step, elem_shift)
             rem = idx
@@ -648,7 +568,7 @@ export SharedCopyBetweenBuffers(
             return word.Term
         }
         rem := count -% i
-        step := if rem > 4096 { u64(4096) } else { rem }
+        step := if rem > PollMask { PollMask +% 1 } else { rem }
         SharedCopyChunk(env, dst_abs +% (i << elem_shift), src_abs +% (i << elem_shift), step, elem_shift)
         i = i +% step
     }

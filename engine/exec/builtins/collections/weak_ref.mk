@@ -84,7 +84,7 @@ export WeakRefConstructor(env: mut runtime.Env, fp: u64): word.Value {
     defer runtime.Release(env, t)
     t.Store(mut *env.vs, 0, runtime.Arg(&*env, fp, 0))
     // 3. Let weakRef be ? OrdinaryCreateFromConstructor(NewTarget, "%WeakRef.prototype%", « [[WeakRefTarget]] »).
-    proto := GetProtoFromConstructor(env, runtime.NewTargetArg(&*env, fp), realm.IntrinsicId.WeakRef)
+    proto := runtime.IntrinsicConstructorPrototype(env, runtime.NewTargetArg(&*env, fp), realm.IntrinsicId.WeakRef, realm.IntrinsicId.WeakRefProto)
     if word.IsSentinel(proto) {
         return proto
     }
@@ -375,7 +375,7 @@ export FinalizationRegistryConstructor(env: mut runtime.Env, fp: u64): word.Valu
     defer runtime.Release(env, t)
     t.Store(mut *env.vs, 0, runtime.Arg(&*env, fp, 0))
     // 3. Let finalizationRegistry be ? OrdinaryCreateFromConstructor(NewTarget, "%FinalizationRegistry.prototype%", ...).
-    proto := GetProtoFromConstructor(env, runtime.NewTargetArg(&*env, fp), realm.IntrinsicId.FinalizationRegistry)
+    proto := runtime.IntrinsicConstructorPrototype(env, runtime.NewTargetArg(&*env, fp), realm.IntrinsicId.FinalizationRegistry, realm.IntrinsicId.FinalizationRegistryProto)
     if word.IsSentinel(proto) {
         return proto
     }

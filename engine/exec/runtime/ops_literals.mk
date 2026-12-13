@@ -177,32 +177,50 @@ IsFunctionInstanceType(t: u16): bool {
     return t == cell.InstanceFunction || t == cell.InstanceArrowFunction || t == cell.InstanceMethodFunction || t == cell.InstanceClassConstructor || t == cell.InstanceGeneratorFunction || t == cell.InstanceAsyncFunction || t == cell.InstanceAsyncGeneratorFunction
 }
 
-// CreateIterResultObject (7.4.8): creates an ordinary `{ value, done }` iterator result object, or a sentinel.
+// ECMA-262 7.4.17 CreateIteratorResultObject (sec-createiterresultobject)
 /// Creates an ordinary `{ value, done }` iterator result object, or a sentinel.
 export CreateIterResultObject(env: mut Env, val: word.Value, done: bool): word.Value {
+    // A known shape and a non-collecting bump can publish the two own
+    // properties without a temporary frame. Root val before any fallback.
+    sid := env.jobs.builtin_shapes.iter_result
+    if sid != 0 && !word.IsSentinel(val) && !word.IsInternalSpecial(val) && BuiltinShapesValid(&*env) {
+        body := [u64(0), val, word.BoxBool(done)]
+        if fresh := TryFreshObject(env.s.c, &*env.s.bt, mut *env.s.nursery, mut *env.s.agent_cx, sid, &body) {
+            return fresh
+        }
+    }
     t := ReserveTopWith(env, &[val, word.Undefined]) else {
         return word.Exc
     }
     defer Release(env, t)
-    obj := NewOrdinaryObject(env, word.Undefined, realm.IntrinsicId.ObjectProto) else err {
+    return CreateIterResultIn(env, &t, 0, 1, done)
+}
+
+// ECMA-262 7.4.17 CreateIteratorResultObject (sec-createiterresultobject)
+/// Creates an iterator result using two existing roots for its value and the new object.
+export CreateIterResultIn(env: mut Env, t: &Temps, val_slot: u64, obj_slot: u64, done: bool): word.Value {
+    // These are fresh own data properties. Inherited setters cannot
+    // observe creation. Install both in specification order at allocation.
+    sid := IterResultShape(env) else err {
         return Fault(env, err)
     }
-    t.Store(mut *env.vs, 1, obj)
-    val_atom := env.s.InternBytes(env.atoms, "value".AsBytes()) else {
-        return Fault(env, OutOfMemory)
+    v := t.Load(&*env.vs, val_slot)
+    if !word.IsSentinel(v) && !word.IsInternalSpecial(v) {
+        body := [u64(0), v, word.BoxBool(done)]
+        if fresh := TryFreshObject(env.s.c, &*env.s.bt, mut *env.s.nursery, mut *env.s.agent_cx, sid, &body) {
+            if !word.IsSentinel(fresh) { t.Store(mut *env.vs, obj_slot, fresh) }
+            return fresh
+        }
     }
-    done_atom := env.s.InternBytes(env.atoms, "done".AsBytes()) else {
-        return Fault(env, OutOfMemory)
+    rec := env.ss.GetShape(sid)
+    var h := HeapOf(mut *env.s)
+    slots := [t.Load(&*env.vs, val_slot), word.BoxBool(done)]
+    result := closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &slots) else err {
+        return Fault(env, err)
     }
-    r1 := GenericDefineNamed(env, t.Load(&*env.vs, 1), val_atom, t.Load(&*env.vs, 0))
-    if word.IsSentinel(r1) {
-        return r1
-    }
-    r2 := GenericDefineNamed(env, t.Load(&*env.vs, 1), done_atom, word.BoxBool(done))
-    if word.IsSentinel(r2) {
-        return r2
-    }
-    return t.Load(&*env.vs, 1)
+    obj := word.EncodeObjectUnchecked(result.idx)
+    t.Store(mut *env.vs, obj_slot, obj)
+    return obj
 }
 
 /// Freezes an Array or Object in place (ECMA-262 7.3.15 SetIntegrityLevel(O, frozen)): marks every own
@@ -344,16 +362,21 @@ NewRegExpAt(env: mut Env, fp: u64, const_idx: u32): word.Value {
     entry := CopyConstEntryFromFrame(&*env, fp, const_idx, lumen.ConstTag.RegExp, &sc) else {
         return InternalIn(env)
     }
-    flags_mask := (u64(entry.a) & 0xFF) | ReFlagInitialized
-    t := ReserveTop(env, 1) else {
+    // A compiled constant is reusable. Its canonical atom and a one-off
+    // dynamic pattern both feed the same fresh, mutable RegExp allocation.
+    src := env.s.InternBytes(env.atoms, entry.blob) else {
+        return Fault(env, OutOfMemory)
+    }
+    return RegExpFromLiteral(env, src, entry.a)
+}
+
+RegExpFromLiteral(env: mut Env, src: u32, flags: u32): word.Value {
+    flags_mask := (u64(flags) & 0xFF) | ReFlagInitialized
+    init := [word.EncodeStringUnchecked(src)]
+    t := ReserveTopWith(env, &init) else {
         return word.Exc
     }
     defer Release(env, t)
-    // Materialize [[OriginalSource]] string cell (empty pattern stays "", escaped to "(?:)" by .source getter).
-    src_atom := env.s.InternBytes(env.atoms, entry.blob) else {
-        return Fault(env, OutOfMemory)
-    }
-    t.Store(mut *env.vs, 0, word.EncodeStringUnchecked(src_atom))
     last_index_atom := env.s.InternBytes(env.atoms, "lastIndex".AsBytes()) else {
         return Fault(env, OutOfMemory)
     }
@@ -554,228 +577,6 @@ SpreadIntoAt(env: mut Env, fp: u64, d_reg: u32, s_reg: u32): word.Value {
             }
         }
     }
-}
-
-// ECMA-262 7.3.23 CopyDataProperties (`Op.CopyDataProps d, s, excl`).
-/// Copies own enumerable properties of `source` into `target`, skipping keys in `excl` (`RegRun`), and returns `target`.
-CopyDataPropsAt(env: mut Env, fp: u64, x: &Exited): word.Value {
-    target := In(&*env, fp, x, 0)
-    if !word.IsObject(target) {
-        return InternalIn(env)
-    }
-    source := In(&*env, fp, x, 1)
-    if word.IsUndefinedOrNull(source) {
-        return target
-    }
-    excl_op := x.ins.operands[2]
-    excl_first := Trunc[u32](excl_op.val)
-    excl_count := Cast[int](excl_op.count)
-    // Temps: 0=target, 1=from, 2=excl_arr, 3=keys_arr, 4=cur_key, 5=cur_val.
-    t := ReserveTopWith(env, &[target, source, word.Undefined, word.Undefined, word.Undefined, word.Undefined]) else {
-        return word.Exc
-    }
-    defer Release(env, t)
-    // Build rooted array of excluded property keys (already converted via ToPropertyKey or converted here).
-    if excl_count > 0 {
-        earr := NewArrayIn(env)
-        if word.IsSentinel(earr) {
-            return earr
-        }
-        t.Store(mut *env.vs, 2, earr)
-        for ei in 0..excl_count {
-            raw_k := env.vs.ReadReg(fp, excl_first +% Trunc[u32](Cast[u64](ei)))
-            pk := ToPropertyKey(env, raw_k)
-            if word.IsSentinel(pk) {
-                return pk
-            }
-            t.Store(mut *env.vs, 4, pk)
-            _ = exotic.ArraySetIndex(mut HeapOf(mut *env.s), word.RefIndex(t.Load(&*env.vs, 2)), Trunc[u32](Cast[u64](ei)), t.Load(&*env.vs, 4), true) else err {
-                return Fault(env, err)
-            }
-        }
-    }
-    from := ToObject(env, t.Load(&*env.vs, 1))
-    if word.IsSentinel(from) {
-        return from
-    }
-    t.Store(mut *env.vs, 1, from)
-    // Collect own property keys and root string/symbol keys before calling GetOwnProperty / Get.
-    var sc := env.scratch.Sub() else {
-        return InternalIn(env)
-    }
-    defer sc.Free()
-    var idxs := List[u32].New(&sc)
-    var names := List[word.Value].New(&sc)
-    defer {
-        _ = idxs.Done()
-        _ = names.Done()
-    }
-    ks := OwnPropertyKeysStatus(env, word.RefIndex(t.Load(&*env.vs, 1)), mut idxs, mut names)
-    if word.IsSentinel(ks) {
-        return ks
-    }
-    karr := NewArrayIn(env)
-    if word.IsSentinel(karr) {
-        return karr
-    }
-    t.Store(mut *env.vs, 3, karr)
-    var ncount: u32 = 0
-    for kw in names.Items() {
-        _ = exotic.ArraySetIndex(mut HeapOf(mut *env.s), word.RefIndex(t.Load(&*env.vs, 3)), ncount, kw, true) else err {
-            return Fault(env, err)
-        }
-        ncount = ncount +% 1
-    }
-    // Copy array-index own enumerable properties.
-    for idx in idxs.Items() {
-        idx_str := IndexToStringWord(env, idx)
-        if word.IsSentinel(idx_str) {
-            return idx_str
-        }
-        t.Store(mut *env.vs, 4, idx_str)
-        if IsExcludedKey(env, &t, 2, excl_count, 4) {
-            continue
-        }
-        own := GetOwnPropertyStatus(env, word.RefIndex(t.Load(&*env.vs, 1)), prop.PropertyKey.Index(i: idx))
-        if own.outcome == ProxyOwnOutcome.Exc {
-            return word.Exc
-        }
-        if own.outcome == ProxyOwnOutcome.Term {
-            return word.Term
-        }
-        if own.outcome != ProxyOwnOutcome.Found || (own.desc.attrs & shape.AttrEnumerable) == 0 {
-            continue
-        }
-        pv := GetProperty(env, word.RefIndex(t.Load(&*env.vs, 1)), prop.PropertyKey.Index(i: idx), t.Load(&*env.vs, 1))
-        if word.IsSentinel(pv) {
-            return pv
-        }
-        t.Store(mut *env.vs, 5, pv)
-        def := GenericDefineKeyed(env, t.Load(&*env.vs, 0), t.Load(&*env.vs, 4), t.Load(&*env.vs, 5))
-        if word.IsSentinel(def) {
-            return def
-        }
-    }
-    // Copy string and symbol own enumerable properties.
-    var ni: u32 = 0
-    for ni < ncount {
-        var h_el := HeapOf(mut *env.s)
-        kw := elements.GetElement(&h_el, word.RefIndex(t.Load(&*env.vs, 3)), ni) else {
-            word.Undefined
-        }
-        t.Store(mut *env.vs, 4, kw)
-        if IsExcludedKey(env, &t, 2, excl_count, 4) {
-            ni = ni +% 1
-            continue
-        }
-        k1 := KeyOf(env, t.Load(&*env.vs, 4)) else err {
-            return Fault(env, err)
-        }
-        own := GetOwnPropertyStatus(env, word.RefIndex(t.Load(&*env.vs, 1)), k1)
-        if own.outcome == ProxyOwnOutcome.Exc {
-            return word.Exc
-        }
-        if own.outcome == ProxyOwnOutcome.Term {
-            return word.Term
-        }
-        if own.outcome != ProxyOwnOutcome.Found || (own.desc.attrs & shape.AttrEnumerable) == 0 {
-            ni = ni +% 1
-            continue
-        }
-        k2 := KeyOf(env, t.Load(&*env.vs, 4)) else err {
-            return Fault(env, err)
-        }
-        pv := GetProperty(env, word.RefIndex(t.Load(&*env.vs, 1)), k2, t.Load(&*env.vs, 1))
-        if word.IsSentinel(pv) {
-            return pv
-        }
-        t.Store(mut *env.vs, 5, pv)
-        def := GenericDefineKeyed(env, t.Load(&*env.vs, 0), t.Load(&*env.vs, 4), t.Load(&*env.vs, 5))
-        if word.IsSentinel(def) {
-            return def
-        }
-        ni = ni +% 1
-    }
-    return t.Load(&*env.vs, 0)
-}
-
-IndexToStringWord(env: mut Env, idx: u32): word.Value {
-    var sc := env.scratch.Sub() else {
-        return InternalIn(env)
-    }
-    defer sc.Free()
-    var buf := List[u8].New(&sc)
-    defer {
-        _ = buf.Done()
-    }
-    AppendDecimalU64(mut buf, u64(idx)) else {
-        return Fault(env, OutOfMemory)
-    }
-    atom := env.s.InternBytes(env.atoms, buf.Items()) else {
-        return Fault(env, OutOfMemory)
-    }
-    return word.EncodeStringUnchecked(atom)
-}
-
-IsExcludedKey(env: mut Env, t: &Temps, excl_slot: u64, excl_count: int, key_slot: u64): bool {
-    if excl_count <= 0 {
-        return false
-    }
-    for i in 0..excl_count {
-        var h_el := HeapOf(mut *env.s)
-        ek := elements.GetElement(&h_el, word.RefIndex(t.Load(&*env.vs, excl_slot)), Trunc[u32](Cast[u64](i))) else {
-            word.Undefined
-        }
-        kv := t.Load(&*env.vs, key_slot)
-        if ek == kv {
-            return true
-        }
-        if word.IsString(ek) && word.IsString(kv) {
-            eq := SameValue(mut *env.s, ek, kv) else {
-                false
-            }
-            if eq {
-                return true
-            }
-        }
-    }
-    return false
-}
-
-// ECMA-262 15.4.5 MethodDefinitionEvaluation (`Op.DefineMethod o, key, fn, flags`).
-/// Sets `[[HomeObject]]` on `fn` to `o` and defines `fn` as a writable configurable data property on `o[key]`.
-DefineMethodAt(env: mut Env, fp: u64, x: &Exited): word.Value {
-    o := In(&*env, fp, x, 0)
-    if !word.IsObject(o) {
-        return InternalIn(env)
-    }
-    key := ToPropertyKey(env, In(&*env, fp, x, 1))
-    if word.IsSentinel(key) {
-        return key
-    }
-    init_k := [key]
-    tk := ReserveTopWith(env, &init_k) else {
-        return word.Exc
-    }
-    defer Release(env, tk)
-    SetClosureHomeObject(env, In(&*env, fp, x, 2), In(&*env, fp, x, 0))
-    k := KeyOf(env, tk.Load(&*env.vs, 0)) else err {
-        return Fault(env, err)
-    }
-    enumerable := (x.ins.operands[3].val & Cast[i64](lumen.DefineEnumerable)) != 0
-    shown: u8 = if enumerable { shape.AttrEnumerable } else { 0 }
-    d := PropertyDescriptor(
-        present: DescValue | DescWritable | DescEnumerable | DescConfigurable,
-        attrs: shape.AttrWritable | shape.AttrConfigurable | shown,
-        value: In(&*env, fp, x, 2),
-        get: word.Undefined,
-        set: word.Undefined,
-    )
-    r := DefineOwnProperty(env, word.RefIndex(In(&*env, fp, x, 0)), k, &d)
-    if word.IsSentinel(r) {
-        return r
-    }
-    return word.Undefined
 }
 
 /// Reads all elements of a spread-argument Array `arr_val` into `out` (fast path for dense `InstanceArray`,

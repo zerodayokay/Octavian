@@ -4,6 +4,7 @@
 
 import builtins.object
 import oct_heap.word
+import oct_object.realm
 import runtime
 
 /// Temporaries for `DisposableStack` constructor.
@@ -26,7 +27,7 @@ export DisposableStack(env: mut runtime.Env, fp: u64): word.Value {
 
 DisposableStackIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     // 2. Let disposableStack be ? OrdinaryCreateFromConstructor(NewTarget, "%DisposableStack.prototype%", « [[DisposableState]], [[DisposableResourceStack]] »).
-    if proto := object.PrototypeFrom(env, runtime.NewTargetArg(&*env, fp)) {
+    if proto := object.PrototypeFrom(env, runtime.NewTargetArg(&*env, fp), realm.IntrinsicId.DisposableStackProto) {
         if word.IsSentinel(proto) {
             return proto
         }

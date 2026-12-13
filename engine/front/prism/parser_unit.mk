@@ -30,16 +30,42 @@ ParseSourceInternal[R: VxTypeResolver](
     resolver: mut R,
     skip_schema_lowering: bool,
 ): ParseResultError!ParseUnit from a, src {
+    empty: [0]EvalPrivateName = []
+    return try ParseWithPrivates(a, src, opts, resolver, skip_schema_lowering, &empty)
+}
+
+// ECMA-262 19.2.1.1 PerformEval (sec-performeval)
+/// Parse a direct eval source in its caller's private environment.
+export ParseDirectEval(a: &Arena, src: Source into a, opts: ParseOptions, names: []EvalPrivateName): ParseResultError!ParseUnit from a, src {
+    var no_res := VxNoTypeResolver(unused: 0)
+    return try ParseWithPrivates(a, src, opts, mut no_res, false, names)
+}
+
+ParseWithPrivates[R: VxTypeResolver](
+    a: &Arena,
+    src: Source into a,
+    opts: ParseOptions,
+    resolver: mut R,
+    skip_schema_lowering: bool,
+    names: []EvalPrivateName,
+): ParseResultError!ParseUnit from a, src {
     var p := try Parser.New(a, src, opts)
+    var outer := List[EvalPrivateBinding].New(a)
+    if p.CurBody().kind == FunctionKind.Eval {
+        for name in names {
+            atom := try p.out.atoms.Intern(name.name)
+            try outer.Push(EvalPrivateBinding(atom: atom, capture: name.capture))
+        }
+    }
     is_mod := p.CurBody().is_module
 
     // The root statement list and its directive prologue.
     span_idx := try p.ParseBodyStatements(true, is_mod, true)
-    // Phase A body analysis of the root body.
+    // The root closes last and runs Phase A over all the finished bodies.
     try p.EndBody(0, span_idx, src.Len())
 
     // Phase B cross-body early errors (AllPrivateIdentifiersValid, module exports).
-    try p.CheckCrossBodyEarlyErrors()
+    try p.CheckCrossBodyEarlyErrors(outer.Items())
     if is_mod {
         try p.CheckModuleEarlyErrors()
     }
@@ -79,11 +105,13 @@ ParseSourceInternal[R: VxTypeResolver](
     // Scope analysis, closure conversion, capture-by-value, `arguments`/`this` modes, and `ScopeDescriptor`s.
     scopes := try AnalyzeScopes(a, &atoms, bodies, guard)
     return ParseUnit(
+        source_bytes: src.bytes,
         atoms: atoms,
         lits: lits,
         line_table: line_table,
         bodies: bodies,
         classes: classes,
+        eval_privates: outer.Done()[..],
         scopes: scopes,
         diagnostics: diags,
         canonical_error: SelectCanonicalError(diags),

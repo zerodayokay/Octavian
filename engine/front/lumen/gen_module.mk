@@ -215,7 +215,7 @@ BuildModulePlan(a: &Arena, unit: &prism.ParseUnit, map: &AtomMap, default_prism_
     var default_slot: i32 = -1
     mapped_default := map.ResolveKnown(default_prism_atom, "default")
 
-    stmts := ProgramItems(br)
+    stmts := br.ProgramItems()
     for st in stmts {
         n := br.nodes[int(st)]
         match n.kind {
@@ -518,7 +518,7 @@ FnGen.ExportDefaultStmt(mut self, n: prism.AstNode): GenError!void {
         if mp.default_slot < 0 {
             fail GenInternal(pos: n.pos)
         }
-        cls := try self.EmitClass(n.a, inner, none)
+        cls := try self.EmitClass(n.a, inner, none, NoReg)
         try self.E2(ops.Op.StModuleVar, OpReg(cls.reg), OpIndex(Trunc[u32](mp.default_slot)))
         self.Release(cls)
         return

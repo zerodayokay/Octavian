@@ -90,6 +90,7 @@ ReadDebugFrameSlot(
     cap_kind: lumen.CaptureKind,
 ): ?word.Value {
     match place {
+        lumen.NamePlace.Private { return none }
         lumen.NamePlace.Reg {
             v := vs.ReadReg(fp, index)
             if word.IsSentinel(v) || closure.IsTdz(v) {
@@ -119,7 +120,7 @@ ReadDebugFrameSlot(
             if !word.IsObject(callee) {
                 return none
             }
-            cw := closure.LoadCaptureAny(&h, word.RefIndex(callee), index)
+            cw := closure.LoadCaptureAny(h.Cage(), h.Blocks(), word.RefIndex(callee), index)
             match cap_kind {
                 lumen.CaptureKind.Value {
                     if word.IsSentinel(cw) || closure.IsTdz(cw) {
@@ -165,6 +166,7 @@ WriteDebugFrameSlotRooted(
         return
     }
     match b.place {
+        lumen.NamePlace.Private { return }
         lumen.NamePlace.Reg {
             env.vs.WriteReg(fp, b.index, t.Load(&*env.vs, val_slot))
         }
@@ -188,7 +190,7 @@ WriteDebugFrameSlotRooted(
             if !word.IsObject(callee) {
                 return
             }
-            cw := closure.LoadCaptureAny(&h, word.RefIndex(callee), b.index)
+            cw := closure.LoadCaptureAny(h.Cage(), h.Blocks(), word.RefIndex(callee), b.index)
             if !word.IsObject(cw) {
                 return
             }

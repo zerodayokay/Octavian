@@ -304,7 +304,7 @@ LargeSpan.CageIdx(&self): u32 {
     return Trunc[u32](((u64(self.chunk_idx) *% cage.ChunkSize) +% (u64(self.start_page) *% LargePageBytes)) >> 3)
 }
 
-/// Allocates a large object (`> 8192` bytes, multiple of 8) backed by a page run inside a 4 MiB large chunk
+/// Allocates a large object (above `MediumMaxBytes`, multiple of 8) backed by a page run inside a 4 MiB large chunk
 /// or a contiguous multi-chunk span (`> 4 MiB`), committing pages and initializing its header and descriptors (AL6).
 export LargeAllocator.AllocLarge(
     mut self,

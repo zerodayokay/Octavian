@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 648" width="840" height="648" role="img" aria-labelledby="title description">
+  <title id="title">Two agents in one cluster</title>
+  <desc id="description">Agent A serializes an object and sends a message to the inbox of agent B. Each has its own stack, jobs and heap. Both may hold views on the same shared backing store. A realm belongs to one agent.</desc>
+  <style>
+    svg { --paper: #f4f0e6; --ink: #22221e; --muted: #56554c; --rule: #c6c1b1; --red: #b63417; --soft: #f2ded0; }
+    @media (prefers-color-scheme: dark) {
+      svg { --paper: #242421; --ink: #fff5df; --muted: #c9c6b9; --rule: #57554e; --red: #ff8664; --soft: #482e24; }
+    }
+    text { font: 21px "Helvetica Neue", Arial, sans-serif; fill: var(--ink); }
+    .serif { font: 36px Georgia, "Times New Roman", serif; letter-spacing: -.8px; }
+    .caption { font: bold 17px "Courier New", monospace; letter-spacing: 2px; }
+    .mono { font: 20px "Courier New", monospace; }
+    .note { font-size: 19px; fill: var(--muted); }
+    .red { fill: var(--red); }
+    .paper { fill: var(--paper); }
+    .rule { fill: none; stroke: var(--rule); stroke-width: 1.5; }
+    .ink { fill: none; stroke: var(--ink); stroke-width: 2; }
+    .signal { fill: none; stroke: var(--red); stroke-width: 2.6; }
+    .flow { marker-end: url(#arrow); }
+    .accent { marker-end: url(#tip); }
+  </style>
+  <defs>
+    <marker id="arrow" orient="auto" markerWidth="7" markerHeight="7" refX="6" refY="3.5">
+      <path d="M0 0 7 3.5 0 7 1.6 3.5Z" fill="var(--ink)"/>
+    </marker>
+    <marker id="tip" orient="auto" markerWidth="6" markerHeight="6" refX="5" refY="3">
+      <path d="M0 0 6 3 0 6 1.35 3Z" fill="var(--red)"/>
+    </marker>
+    <pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse">
+      <path d="M-1 1 1 -1 M0 6 6 0 M5 7 7 5" class="rule"/>
+    </pattern>
+  </defs>
+  <rect width="840" height="648" class="paper"/>
+  <g aria-hidden="true">
+    <circle cx="51" cy="44" r="22" class="signal"/>
+    <text x="51" y="51" text-anchor="middle" class="red" style="font: bold 21px Georgia, serif">III</text>
+    <text x="92" y="50" class="caption">CONCURRENCY</text>
+    <text x="802" y="50" text-anchor="end" class="caption red">ONE CLUSTER</text>
+    <path d="M36 80 H804" class="rule"/>
+  </g>
+  <rect x="36" y="114" width="305" height="326" class="ink"/>
+  <rect x="499" y="114" width="305" height="326" class="ink"/>
+  <g text-anchor="middle">
+    <text x="188" y="165" class="serif">Agent A</text>
+    <text x="652" y="165" class="serif">Agent B</text>
+    <path class="rule" d="M62 188 H315 M525 188 H778"/>
+    <text class="note" x="188" y="223">Own stack and job queue</text>
+    <text class="note" x="652" y="223">Own stack and job queue</text>
+    <rect x="62" y="247" width="115" height="46" fill="url(#hatch)" stroke="var(--rule)"/>
+    <rect x="197" y="247" width="118" height="46" fill="url(#hatch)" stroke="var(--rule)"/>
+    <rect x="525" y="247" width="253" height="46" fill="url(#hatch)" stroke="var(--rule)"/>
+    <text class="mono" x="120" y="277">Realm 1</text>
+    <text class="mono" x="256" y="277">Realm 2</text>
+    <text class="mono" x="652" y="277">Realm 3</text>
+
+    <text class="caption" x="188" y="337">PRIVATE HEAP</text>
+    <text class="caption" x="652" y="337">PRIVATE HEAP</text>
+    <text x="188" y="390" class="mono">{ qty: 3 }</text>
+    <text x="652" y="390" class="mono">{ qty: 3 }</text>
+    <path class="signal accent" d="M260 383 H581"/>
+    <path class="signal" style="fill:var(--paper)" d="M392 364 H448 V401 H392Z M392 364 420 385 448 364"/>
+    <text class="mono red" x="420" y="344">message</text>
+    <text x="420" y="248" class="note">Separate</text>
+    <text x="420" y="272" class="note">objects</text>
+    <path class="rule" stroke-dasharray="3 5" d="M420 288 V316"/>
+
+    <path class="ink" d="M188 440 V530 M652 440 V530"/>
+    <text class="mono" x="420" y="494">SharedArrayBuffer</text>
+    <g fill="var(--soft)" stroke="var(--red)" stroke-width="2">
+      <rect x="128" y="530" width="584" height="50"/>
+      <path d="M201 530 V580 M274 530 V580 M347 530 V580 M420 530 V580 M493 530 V580 M566 530 V580 M639 530 V580"/>
+    </g>
+    <text x="420" y="622" class="note">Two views can address the same bytes.</text>
+  </g>
+</svg>

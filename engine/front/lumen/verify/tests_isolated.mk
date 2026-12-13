@@ -81,7 +81,7 @@ view struct MemSink {
 }
 
 impl lumen.RecordSink for MemSink {
-    Make(mut self, rec: &lumen.CodeRecord): lumen.LumenError!u32 {
+    Make(mut self, rec: &lumen.CodeRecord, body_id: u32): lumen.LumenError!u32 {
         idx := Trunc[u32](self.recs.Len())
         bytes := try rec.Encode(self.a)
         copy := try lumen.DecodeCodeRecord(self.a, bytes.Items())

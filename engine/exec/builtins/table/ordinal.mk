@@ -1,4 +1,5 @@
 import oct_object.realm
+import oct_sym = oct_object.symbol
 
 // The native ordinal of a builtin: its index in the generated `install.Natives` (gens.EmitInstaller), which the
 // cluster registers first, so a builtin function object made by `Install` names function entry
@@ -51,16 +52,61 @@ export NativeOrdinalOfIntrinsic(id: realm.IntrinsicId): ?u32 {
 /// The native ordinal of the string-keyed method `name` of intrinsic `holder` (e.g. `%Math%.floor`), or none when the
 /// table has no such method row.
 export NativeOrdinalOfMethod(holder: realm.IntrinsicId, name: str): ?u32 {
+    return PropertyOrdinal(holder, name, false)
+}
+
+/// Return the installed getter ordinal. A setter, when present, follows it.
+export NativeOrdinalOfGetter(holder: realm.IntrinsicId, name: str): ?u32 {
+    return PropertyOrdinal(holder, name, true)
+}
+
+/// The native getter for Map.prototype.size, used by property caches and Helios.
+export const MapSizeOrdinal = NativeOrdinalOfGetter(realm.IntrinsicId.MapProto, "size").Must() fuel 4_000_000
+/// The corresponding getter for Set.prototype.size.
+export const SetSizeOrdinal = NativeOrdinalOfGetter(realm.IntrinsicId.SetProto, "size").Must() fuel 4_000_000
+
+PropertyOrdinal(holder: realm.IntrinsicId, name: str, getter: bool): ?u32 {
     var n := FunctionIntrinsicCount()
     for row in Props {
         if row.holder == holder {
             if key := row.prop.key.NameStr() {
                 if key == name {
                     return match row.prop.value {
-                        .Method(call: _, length: _, polls: _) { some(n) }
+                        .Method(call: _, length: _, polls: _) { if getter { none } else { some(n) } }
+                        .Accessor(get, set: _) { if getter && get.IsSome() { some(n) } else { none } }
                         _ { none }
                     }
                 }
+            }
+        }
+        n = n +% PropNativeCount(row.prop.value)
+    }
+    return none
+}
+
+/// The getter of a symbol-keyed accessor, using the installer's row order.
+export NativeOrdinalOfSymbolGetter(holder: realm.IntrinsicId, symbol: oct_sym.WellKnownId): ?u32 {
+    return SymbolOrdinal(holder, symbol, true)
+}
+
+/// Location of the unbound, self-returning iterator method in the native table.
+export const IteratorSelfOrdinal: u32 = SymbolOrdinal(realm.IntrinsicId.IteratorProto, oct_sym.WellKnownId.Iterator, false).Must() fuel 4_000_000
+
+SymbolOrdinal(holder: realm.IntrinsicId, symbol: oct_sym.WellKnownId, getter: bool): ?u32 {
+    var n := FunctionIntrinsicCount()
+    for row in Props {
+        if row.holder == holder {
+            match row.prop.key {
+                .Symbol(id) {
+                    if id == symbol {
+                        return match row.prop.value {
+                            .Method(call: _, length: _, polls: _) { if getter { none } else { some(n) } }
+                            .Accessor(get, set: _) { if getter && get.IsSome() { some(n) } else { none } }
+                            _ { none }
+                        }
+                    }
+                }
+                _ {}
             }
         }
         n = n +% PropNativeCount(row.prop.value)

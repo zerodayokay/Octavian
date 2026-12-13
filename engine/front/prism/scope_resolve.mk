@@ -31,22 +31,33 @@ struct BodyModes {
 // Runs scope analysis, closure conversion, capture-by-value analysis, `arguments`
 // and `this` mode selection, Annex B.3.2 hoisting, and `with` / direct `eval` descriptors.
 AnalyzeScopes(a: &Arena, atoms: &AtomTable, bodies: []BodyRecord, guard: StackGuard): ParseResultError![]BodyScope from a {
-    var sbs := List[BodyScopeBuilder].New(a)
+    // Only the frozen descriptors and resolutions survive parsing. Return
+    // the scope builders and name lookup tables before emitting bytecode.
+    if bodies.Len() == 1 {
+        return try AnalyzeWithScratch(a, a, atoms, bodies, guard)
+    }
+    var scratch := try a.Sub()
+    defer scratch.Free()
+    return try AnalyzeWithScratch(a, &scratch, atoms, bodies, guard)
+}
+
+AnalyzeWithScratch(dest: &Arena, a: &Arena, atoms: &AtomTable, bodies: []BodyRecord, guard: StackGuard): ParseResultError![]BodyScope from dest {
+    var sbs := try List[BodyScopeBuilder].WithCapacity(a, bodies.Len())
     arguments_atom := atoms.Lookup("arguments")
     for bi in 0..bodies.Len() {
         try sbs.Push(try BodyScopeBuilder.New(a, &bodies[bi], guard, arguments_atom))
         try BuildBodyScope(a, mut sbs.ItemsMut()[bi], &bodies[bi])
     }
-    try DeclareFunctionNames(a, mut sbs, bodies, arguments_atom)
     sites := try IndexCreationSites(a, sbs.Items())
     PropagateDynamicScopes(mut sbs, bodies, sites)
+    try DeclareFunctionNames(a, mut sbs, bodies, arguments_atom)
     res := try ResolveUses(a, mut sbs, sites)
     MarkCapturesNotByValue(mut sbs, res, sites)
     modes := try ComputeBodyModes(a, bodies, mut sbs, atoms)
     for bi in 0..sbs.Len() {
-        sbs.ItemsMut()[bi].AssignStorage()
+        sbs.ItemsMut()[bi].AssignStorage(bodies[bi].kind == FunctionKind.Eval && !bodies[bi].strict)
     }
-    return try BuildBodyScopes(a, bodies, sbs.Items(), res, modes)
+    return try BuildBodyScopes(dest, a, bodies, sbs.Items(), res, modes)
 }
 
 // Pass 1 for one body: parameters, hoisted declarations, then the statements in order.
@@ -168,6 +179,11 @@ ResolveName(sbs: []BodyScopeBuilder, sites: []CreationSite, body: int, start_sco
         for sc >= 0 && int(sc) < sb.scopes.Len() {
             did := sb.FindDeclInScope(Trunc[u32](sc), atom)
             if did >= 0 {
+                // A function expression's own name encloses the function
+                // environment. An eval var in that environment shadows it.
+                if sb.needs_eval_vars && sb.decls.Items()[int(did)].kind == DeclKind.FunctionName {
+                    crossed = true
+                }
                 return UseRes(body: Trunc[i32](b), decl: did, via: via, crossed_dyn: crossed)
             }
             // A sloppy direct `eval` may add a `var` of this name to the body's
@@ -183,7 +199,9 @@ ResolveName(sbs: []BodyScopeBuilder, sites: []CreationSite, body: int, start_sco
         if sb.needs_eval_vars {
             crossed = true
         }
-        if sites[b].parent < 0 {
+        // FunctionDeclarationInstantiation supplies an implicit arguments
+        // binding before any search reaches a declaration in an outer body.
+        if sites[b].parent < 0 || (atom == sb.arguments_atom && HasOwnArguments(sb.kind)) {
             return UseRes(body: -1, decl: -1, via: via, crossed_dyn: crossed)
         }
         sc = CreationScope(sbs, sites, b)
@@ -195,7 +213,7 @@ ResolveName(sbs: []BodyScopeBuilder, sites: []CreationSite, body: int, start_sco
 // Pass 3: binds each use once and marks the writes, captures and TDZ reads it implies.
 // A write inside an inner body counts as a write of the binding.
 ResolveUses(a: &Arena, sbs: mut List[BodyScopeBuilder], sites: []CreationSite): OutOfMemory![][]UseRes from a {
-    var out := List[[]UseRes].New(a)
+    var out := try List[[]UseRes].WithCapacity(a, sbs.Len())
     for bi in 0..sbs.Len() {
         n_uses := sbs.Items()[bi].uses.Len()
         rs := try a.Slice[UseRes](n_uses)
@@ -353,7 +371,7 @@ ComputeBodyModes(a: &Arena, bodies: []BodyRecord, sbs: mut List[BodyScopeBuilder
     arguments_atom := atoms.Lookup("arguments")
     for k in 0..n {
         br := &bodies[k]
-        if br.kind.IsArrow() || br.kind == FunctionKind.Script || br.kind == FunctionKind.Module {
+        if br.kind.IsArrow() || br.kind == FunctionKind.Script || br.kind == FunctionKind.Module || br.kind == FunctionKind.Eval || br.kind == FunctionKind.ClassFieldInit || br.kind == FunctionKind.StaticBlock {
             continue
         }
         // In a derived constructor `this` is a cell with a hole until `super()` returns.
@@ -376,10 +394,10 @@ PropagateArrowCaptures(bodies: []BodyRecord, modes: mut []BodyModes, owner_this:
     br := &bodies[bi]
     modes[bi].this = ThisMode.Lexical
     modes[bi].args = ArgumentsMode.Lexical
-    need_this := br.uses_this || br.has_direct_eval
+    need_this := br.uses_this || br.has_direct_eval || br.uses_super_prop || br.uses_super_call
     need_args := br.uses_arguments || br.has_direct_eval
-    need_nt := br.uses_new_target
-    need_sup := br.uses_super_prop || br.uses_super_call
+    need_nt := br.uses_new_target || br.uses_super_call || (br.has_direct_eval && br.allow_new_target)
+    need_sup := br.uses_super_prop || br.uses_super_call || (br.has_direct_eval && br.allow_super_prop)
     if !(need_this || need_args || need_nt || need_sup) {
         return
     }
@@ -390,7 +408,7 @@ PropagateArrowCaptures(bodies: []BodyRecord, modes: mut []BodyModes, owner_this:
     if owner < 0 {
         return
     }
-    derived := bodies[int(owner)].kind == FunctionKind.DerivedConstructor
+    derived := bodies[int(owner)].allow_super_call
     var cur := Trunc[i32](bi)
     for cur != owner {
         m := mut modes[int(cur)]
@@ -407,7 +425,9 @@ PropagateArrowCaptures(bodies: []BodyRecord, modes: mut []BodyModes, owner_this:
 // FunctionDeclarationInstantiation step 15-18 (ECMA-262 10.2.11): a parameter or
 // a lexically declared function, class or binding named `arguments` shadows the object.
 BodyScopeBuilder.DeclaresArguments(&self, arguments_atom: u32): bool {
-    return self.DeclaresNonVar(0, arguments_atom) || self.DeclaresNonVar(self.var_scope_id, arguments_atom)
+    // A body declaration in the separate variable scope cannot shadow
+    // the arguments object during parameter initialization.
+    return self.DeclaresNonVar(0, arguments_atom)
 }
 
 BodyScopeBuilder.DeclaresNonVar(&self, scope_id: u32, atom: u32): bool {
@@ -430,7 +450,7 @@ BodyScopeBuilder.ArgumentsObjectMode(mut self, br: &BodyRecord): OutOfMemory!Arg
 }
 
 // Pass 5: assigns storage (`Register`, `CapturedValue`, `Cell`, `ModuleBinding`, `Global`) and slot index to every declaration.
-BodyScopeBuilder.AssignStorage(mut self) {
+BodyScopeBuilder.AssignStorage(mut self, sloppy_eval: bool) {
     var regs: u32 = 0
     var cells: u32 = 0
     ordered_params := self.OrderedParams()
@@ -444,9 +464,14 @@ BodyScopeBuilder.AssignStorage(mut self) {
         if sc.has_direct_eval && BindsInOrder(d.kind, ordered_params) {
             d.has_tdz = true
         }
+        // ECMA-262 19.2.1.3. Sloppy eval shares the caller's var bindings.
+        // Give them name-based storage like globals. Lumen resolves those
+        // names against the caller chain in eval code. A local cell here
+        // would shadow the actual variable when an inner eval escapes.
+        eval_var := sloppy_eval && d.scope_id == self.var_scope_id && (d.kind == DeclKind.Var || d.kind == DeclKind.Function)
         d.storage = if sc.kind == ScopeKind.Module {
             BindingStorage.ModuleBinding
-        } else if sc.kind == ScopeKind.Global {
+        } else if sc.kind == ScopeKind.Global || eval_var {
             BindingStorage.Global
         } else if d.exposed_to_dyn || (d.is_captured && d.not_by_value) {
             BindingStorage.Cell
@@ -474,22 +499,23 @@ BodyScopeBuilder.AssignStorage(mut self) {
 // Pass 6: each body's resolutions, flat-closure captures, scope records and descriptors.
 BuildBodyScopes(
     a: &Arena,
+    scratch: &Arena,
     bodies: []BodyRecord,
     sbs: []BodyScopeBuilder,
     res: [][]UseRes,
     modes: []BodyModes,
 ): OutOfMemory![]BodyScope from a {
     n := sbs.Len()
-    var captures := List[CaptureList].New(a)
+    var captures := try List[CaptureList].WithCapacity(scratch, n)
     for _ in 0..n {
-        try captures.Push(CaptureList(entries: List[CaptureEntry].New(a), index: Map[u64, u32].New(a)))
+        try captures.Push(CaptureList(entries: List[CaptureEntry].New(scratch), index: Map[u64, u32].New(scratch)))
     }
     // Every body's resolutions first: a use deep inside adds captures to each body between.
-    var all_res := List[[]NameResolution].New(a)
+    var all_res := try List[[]NameResolution].WithCapacity(a, n)
     for bi in 0..n {
         try all_res.Push(try BuildResolutions(a, bodies, sbs, mut captures, bi, res[bi]))
     }
-    var out := List[BodyScope].New(a)
+    var out := try List[BodyScope].WithCapacity(a, n)
     for bi in 0..n {
         sb := &sbs[bi]
         resolutions := all_res.Items()[bi]
@@ -524,7 +550,9 @@ BuildBodyScopes(
             opened: try BuildScopeOpenings(a, sb),
             args_mode: m.args,
             this_mode: m.this,
-            uses_dynenv: sb.uses_dynenv,
+            // Strict eval and an eval in a descendant can both read these
+            // cells without introducing any additional variable bindings.
+            uses_dynenv: sb.uses_dynenv || sb.has_direct_eval || recs.descriptors.Len() > 0,
             needs_eval_vars: sb.needs_eval_vars,
             captures_derived_this: m.cap_derived_this,
             captures_arguments: m.cap_args,

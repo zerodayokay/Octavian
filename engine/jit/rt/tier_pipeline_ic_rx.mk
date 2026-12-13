@@ -375,11 +375,26 @@ export TierRxSession.New(
     step_limit: u64,
     slice_budget: i64,
 ): layout.CompileError!TierRxSession from a {
-    if slice_budget <= 0 || compiled.bytes.Len() == 0 || compiled.code_len <= 0 || compiled.code_len > compiled.bytes.Len() ||
-        compiled.nslots == 0 || (compiled.nslots & 1) != 0 || compiled.nslots > rx.MaxJitSlots || compiled.nregs > rx.MaxJitRegs {
+    if compiled.code_len <= 0 || compiled.code_len > compiled.bytes.Len() {
         fail layout.CompileError.Verify()
     }
-    nvals := Cast[int](u64(compiled.nslots) + u64(compiled.nregs))
+    regs := LiveRxRegisters(nslots: compiled.nslots, nregs: compiled.nregs)
+    return try TierRxSession.FromRegisters(a, &regs, start_loc, sticky, step_limit, slice_budget)
+}
+
+// The caller validated the code extent before installation.
+TierRxSession.FromRegisters(
+    a: &Arena,
+    regs: &LiveRxRegisters,
+    start_loc: u64,
+    sticky: bool,
+    step_limit: u64,
+    slice_budget: i64,
+): layout.CompileError!TierRxSession from a {
+    if slice_budget <= 0 || regs.nslots == 0 || (regs.nslots & 1) != 0 || regs.nslots > rx.MaxJitSlots || regs.nregs > rx.MaxJitRegs {
+        fail layout.CompileError.Verify()
+    }
+    nvals := Cast[int](u64(regs.nslots) + u64(regs.nregs))
     var vals := List[u64].New(a)
     vals.Resize(nvals, regex.NoLoc) else { fail layout.CompileError(kind: layout.CompileErrorKind.Limit) }
     var stack := List[rx.StackEntry].New(a)

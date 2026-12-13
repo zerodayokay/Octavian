@@ -44,6 +44,9 @@ view struct TestHeap {
 
 /// The cage blocks the installer tests commit: three realms' intrinsics and method objects.
 const TestBlocks: u64 = 12
+// Four independent subspaces install the full property table, including
+// transitions for every RegExp constructor accessor and its aliases.
+const MultiRealmShapes: u32 = 8192
 
 /// Test cage index for well-known symbol `id` (distinct from TestAtom, which sets bit 31).
 TestWellKnownSymIdx(id: symbol.WellKnownId): u32 {
@@ -334,7 +337,7 @@ test "L1-70 BI1: realms installed from the table hold its intrinsics, laid out a
     defer {
         _ = ss_store.Release()
     }
-    var ss := try shape.ShapeSpace.New(&pool, &ss_store, 4096, 32, cx.NoChecksHooks)
+    var ss := try shape.ShapeSpace.New(&pool, &ss_store, MultiRealmShapes, 32, cx.NoChecksHooks)
     defer {
         _ = ss.Release()
     }

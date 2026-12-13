@@ -1,6 +1,6 @@
 // Lane x86-64 codegen tests (`engine/jit/helios_x64`):
-// 1. `PipeEmitStringConcatFast`: zero RIP-relative constant-pool loads (`bytes.Len == code_len`) +
-// inline 32B/40B `FormFlat` nursery bump (`cmova`, masked word shifts) and `FormRope` fast path
+// 1. `PipeTryEmitStringConcatCall`: zero RIP-relative constant-pool loads (`bytes.Len == code_len`) +
+// inline word-aligned flat nursery allocation (rounded size, masked word shifts) and `FormRope` fast path
 // 2. O2 PEA loop-carried virtual object phi WITH live `Poll` & `Guard` FrameStates compiles end-to-end
 // with valid stack maps and exit descriptors
 // 3. O2 `before_term_test` `exc_block` sentinel merge (`prop-get-mega` pattern) compiles cleanly
@@ -21,7 +21,7 @@ W3dFindRtIndex(name: str): layout.CompileError!u64 {
     fail layout.CompileError.Internal()
 }
 
-test "W3D x64 StringConcat: zero constant-pool RIP loads plus inline 32B/40B FormFlat and FormRope fast paths" (sys: &System) {
+test "W3D x64 StringConcat: zero constant-pool RIP loads plus variable-sized FormFlat and FormRope fast paths" (sys: &System) {
     var arena := try Arena.New(sys.heap)
     defer arena.Free()
     a := &arena
@@ -47,7 +47,7 @@ test "W3D x64 StringConcat: zero constant-pool RIP loads plus inline 32B/40B For
         art := try CompileGraphPipeline(a, mut g, &empty, opts)
         try PipeVerifyArtifact(sys, a, &art, false)
         // Zero `Const64` constant-pool entries: the trailing literal pool holds ONLY `Abs64` call-target relocations
-        // (all 7 RIP-relative `Const64` loads were eliminated from `PipeEmitStringConcatFast`!).
+        // (all 7 RIP-relative `Const64` loads were eliminated from `PipeTryEmitStringConcatCall`!).
         Assert(art.code_len > 0)
         pool_start := (art.code_len + 31) & ~31
         pool_bytes := if art.bytes.Len() > pool_start { art.bytes.Len() - pool_start } else { 0 }
@@ -58,9 +58,10 @@ test "W3D x64 StringConcat: zero constant-pool RIP loads plus inline 32B/40B For
             }
         }
         Assert(pool_bytes == pool_relocs * 8)
-        // Immediate 64-bit word0/tag templates (`movabs`), branchless 32B/40B `cmova`, and masked word shifts present.
+        // Immediate 64-bit word0/tag templates (`movabs`), word-aligned allocation, and masked word shifts present.
         Assert(O12bHasMnemonic(sys, art.Text(), "movabs"))
-        Assert(O12bHasMnemonic(sys, art.Text(), "cmova"))
+        Assert(O12bHasMnemonic(sys, art.Text(), "lea"))
+        Assert(O12bHasMnemonic(sys, art.Text(), "and"))
         Assert(O12bHasMnemonic(sys, art.Text(), "shl"))
         Assert(O12bHasMnemonic(sys, art.Text(), "shr"))
     }

@@ -177,7 +177,7 @@ struct RegexParser {
     active_names: mut List[NameSpan]
     pending_num_refs: mut List[PendingNumRef]
     pending_named_refs: mut List[PendingNamedRef]
-    bare_k_positions: mut List[u32]
+    named_syntax: ?bool
     nodes: mut List[RegNode]
     children: mut List[u32]
     // Character class members (classes.mk).
@@ -661,7 +661,6 @@ export ParseBytesWithFlags(a: &Arena, pattern: []u8, flags: RegexFlags): ParseEr
     var active_names := List[NameSpan].New(a)
     var pending_num_refs := List[PendingNumRef].New(a)
     var pending_named_refs := List[PendingNamedRef].New(a)
-    var bare_k_positions := List[u32].New(a)
     var nodes := List[RegNode].New(a)
     var children := List[u32].New(a)
     var class_items := List[ClassItem].New(a)
@@ -677,7 +676,7 @@ export ParseBytesWithFlags(a: &Arena, pattern: []u8, flags: RegexFlags): ParseEr
         active_names: mut active_names,
         pending_num_refs: mut pending_num_refs,
         pending_named_refs: mut pending_named_refs,
-        bare_k_positions: mut bare_k_positions,
+        named_syntax: none,
         nodes: mut nodes,
         children: mut children,
         class_items: mut class_items,
@@ -701,20 +700,12 @@ export ParseBytesWithFlags(a: &Arena, pattern: []u8, flags: RegexFlags): ParseEr
         }
     }
 
-    // Validate `\k` without `<GroupName>` in Annex B when named capturing groups exist.
-    has_named := p.named_groups.Len() > 0
-    if has_named && p.bare_k_positions.Len() > 0 {
-        fail RegexParseError(kind: RegexErrorKind.InvalidEscape, pos: p.bare_k_positions.Items()[0])
-    }
-
-    // Validate `\k<name>` references.
+    // A named backreference may precede the group that declares it.
     for nr in p.pending_named_refs.Items() {
-        if has_named || flags.IsUnicode() {
-            if idx := p.HasNamedGroup(nr.span) {
-                p.nodes.ItemsMut()[nr.node_idx].val = idx
-            } else {
-                fail RegexParseError(kind: RegexErrorKind.InvalidBackreference, pos: nr.pos)
-            }
+        if idx := p.HasNamedGroup(nr.span) {
+            p.nodes.ItemsMut()[nr.node_idx].val = idx
+        } else {
+            fail RegexParseError(kind: RegexErrorKind.InvalidBackreference, pos: nr.pos)
         }
     }
 

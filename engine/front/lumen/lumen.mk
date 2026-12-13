@@ -21,9 +21,10 @@ export Layer(): int {
     return 1 + bits.Layer() + trusted.Layer() + realm.Layer() + value.Layer() + ops.Layer() + sem.Layer()
 }
 
-/// Binary encoding format version for a serialized Lumen CodeRecord (03-execution.md 2.1, 2.9). Version 3 adds
-/// ConstBindingFlag to the `names` place byte.
-export const LumenFormatVersion: u32 = 3
+/// Binary encoding format version for a serialized Lumen CodeRecord (03-execution.md 2.1, 2.9). Version 4
+/// carries the selected super base and constructor across reentrant code
+/// and records lexical eval bindings in the name table.
+export const LumenFormatVersion: u32 = 4
 
 /// Maximum base opcode byte in Lumen (0x00..0xBF).
 export const BaseOpcodeMax: u8 = 0xBF
@@ -148,6 +149,20 @@ export const FlagIsolated: u16 = 1 << 9
 
 /// CodeRecord flag: function is lexically nested inside an ES module and may access module bindings and `import.meta`.
 export const FlagInModule: u16 = 1 << 10
+
+/// A direct eval or lexical SuperCall can read the enclosing new.target.
+export const FlagEvalNewTarget: u16 = 1 << 11
+/// Direct eval can parse a super property here.
+export const FlagEvalSuperProperty: u16 = 1 << 12
+/// The function environment belongs to a derived constructor.
+export const FlagEvalSuperCall: u16 = 1 << 13
+/// A class field initializer or static block forbids arguments, including in eval.
+export const FlagFieldContext: u16 = 1 << 14
+/// The final name slot identifies a derived this cell or an arrow's lexical receiver.
+export const FlagLexicalThis: u16 = 1 << 15
+
+/// Internal parameter after the dynamic environment in a derived constructor's eval.
+export const EvalThisCell: u32 = 2
 
 /// Error raised when decoding an unknown or non-base opcode byte.
 export error BadOpcode

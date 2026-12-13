@@ -54,7 +54,7 @@ Vx27fRunMode(w: mut Inside, p: mut &Probe, mode: rt.TierMode, name: str) {
         return
     }
     p.That(TierSetMode(&w.env, mode))
-    _ = w.EvalModule(name, Vx27fModuleSrc) else {
+    _ = w.EvalModule(name, Vx27fModuleSrc, 0) else {
         p.That(false)
         return
     }

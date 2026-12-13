@@ -210,19 +210,43 @@ export ObjectIsExtensible(env: mut Env, obj: u32): bool {
     return IsExtensible(env, obj) == word.True
 }
 
+/// ArrayBuffer metadata bit indicating [[ArrayBufferMaxByteLength]].
+export const FlagBufferResizable: u64 = u64(1) << 63
+
+// ECMA-262 10.4.5.15 IsTypedArrayFixedLength (sec-istypedarrayfixedlength)
+/// A fixed view of a growable shared store cannot lose and regain keys.
+/// A fixed view of a resizable ArrayBuffer can, even at length zero.
+export FixedTypedArrayKeys(env: &Env, buf_idx: u32, raw_len: u64): bool {
+    if raw_len == AutoLength {
+        return false
+    }
+    if LookShape(env, buf_idx).instance_type == cell.InstanceSharedArrayBuffer {
+        return true
+    }
+    meta := env.s.bt.CellLoadValue(env.s.c, buf_idx, ArrayBufferCellBytes, OffBufferMeta)
+    return (meta & FlagBufferResizable) == 0
+}
+
+// ECMA-262 10.4.5.1 [[PreventExtensions]] (sec-typedarray-preventextensions)
 // ECMA-262 10.1.4 [[PreventExtensions]] (sec-ordinary-object-internal-methods-and-internal-slots-preventextensions)
 // ECMA-262 10.1.4.1 OrdinaryPreventExtensions (sec-ordinarypreventextensions)
 /// Makes object `obj` non-extensible: true, or EXC on a storage fault. One interned integrity edge (S10, S11).
 export PreventExtensions(env: mut Env, obj: u32): word.Value {
-    var h := HeapOf(mut *env.s)
-    rec := env.ss.GetShape(h.ShapeId(obj))
+    rec := LookShape(&*env, obj)
     if rec.instance_type == cell.InstanceProxy {
         pw := word.EncodeObject(obj) else {
             return InternalIn(env)
         }
         return ProxyPreventExtensionsHook(env, pw)
     }
+    if (rec.flags & shape.ShapeFlagIntegerIndexed) != 0 {
+        w := MakeTypedArrayWitness(&*env, obj, rec.instance_type)
+        if !FixedTypedArrayKeys(&*env, w.buf_idx, w.raw_array_len) {
+            return word.False
+        }
+    }
     // 1. Set O.[[Extensible]] to false. 2. Return true.
+    var h := HeapOf(mut *env.s)
     prop.SetIntegrity(mut h, env.ss, env.agent, obj, shape.EdgePreventExtensions) else err {
         return Fault(env, err)
     }

@@ -36,6 +36,42 @@ export struct BrandSlotInfo {
     export member_off: u32
 }
 
+// Read the callable object in the current accessor pair. A shape guard
+// alone cannot detect a replacement getter with unchanged attributes.
+PrototypeAccessor(
+    cells: string.Cells, p_idx: u32, p_rec: &trusted.ShapeRecord, acc_slot: u32, is_store: bool,
+): ?trusted.CellReader {
+    pair_val := ReadNamedSlot(cells, p_idx, p_rec, acc_slot) else { return none }
+    return AccessorHeader(cells, pair_val, is_store)
+}
+
+// Read the pair and the current function header once. Both are checked
+// cell readers and neither can survive a user call or collection.
+AccessorHeader(cells: string.Cells, pair_val: word.Value, is_store: bool): ?trusted.CellReader {
+    if !word.IsObject(pair_val) {
+        return none
+    }
+    pair_idx := word.RefIndex(pair_val)
+    pair := cells.bt.ReadCell(cells.c, pair_idx, prop.AccessorPairBytes) else { return none }
+    if pair.U32(cage.OffShapeId) != u32(cell.InstanceInternalAccessorPair) {
+        return none
+    }
+    acc_off := if is_store { prop.OffSetter } else { prop.OffGetter }
+    fn_val := pair.Value(acc_off)
+    if !word.IsObject(fn_val) {
+        return none
+    }
+    fn_idx := word.RefIndex(fn_val)
+    if fn_idx == 0 { return none }
+    return cells.bt.ReadCell(cells.c, fn_idx, cage.ObjectHeaderBytes)
+}
+
+// Only the numeric capture is needed after each read.
+BrandCapture(getter: &trusted.CellReader, slot: u32): ?i32 {
+    value := getter.Value(closure.CaptureOffset(slot))
+    return if word.IsInt32(value) { some(word.UnboxInt32(value)) } else { none }
+}
+
 /// Inspects own accessor slot `acc_slot` on prototype cell `p_idx` (`p_rec`) and returns `BrandSlotInfo` iff
 /// its getter (`!is_store`) or setter (`is_store`) is the cluster's registered non-weak `HostBrandSlotGet`/`Set`.
 export ReadBrandSlotAccessor(
@@ -51,72 +87,21 @@ export ReadBrandSlotAccessor(
     if want_fn == 0 {
         return none
     }
-    loc := shape.ResolveSlot(p_rec, acc_slot)
-    var pair_val := word.Undefined
-    if loc.is_inline {
-        p_size := cell.ObjectCellSize(u32(p_rec.internal_words), u32(p_rec.inline_cap))
-        pair_val = cells.bt.CellLoadValue(cells.c, p_idx, p_size, loc.inline_byte_offset)
-    } else {
-        ov := cells.bt.CellLoadRef32(cells.c, p_idx, cage.ObjectHeaderBytes, cage.OffOverflow)
-        if ov == 0 || !HasValidRayHeader(cells.bt, ov) {
-            return none
-        }
-        ov_cap := cells.bt.CellLoadRef32(cells.c, ov, cell.OverflowHeaderBytes, cell.OffOverflowCap)
-        if loc.overflow_slot_index >= ov_cap {
-            return none
-        }
-        pair_val = cells.bt.CellLoadValue(
-            cells.c,
-            ov,
-            cell.OverflowCellSize(ov_cap),
-            cell.OverflowSlotOffset(loc.overflow_slot_index),
-        )
-    }
-    if !word.IsObject(pair_val) {
-        return none
-    }
-    pair_idx := word.RefIndex(pair_val)
-    if cells.bt.CheckCellAccess(pair_idx, cage.OffShapeId, 4, prop.AccessorPairBytes) != cage.Hv4Status.Ok {
-        return none
-    }
-    if cells.bt.CellLoadShapeId(cells.c, pair_idx, prop.AccessorPairBytes) != u32(cell.InstanceInternalAccessorPair) {
-        return none
-    }
-    acc_off := if is_store { prop.OffSetter } else { prop.OffGetter }
-    fn_val := cells.bt.CellLoadValue(cells.c, pair_idx, prop.AccessorPairBytes, acc_off)
-    if !word.IsObject(fn_val) {
-        return none
-    }
-    fn_idx := word.RefIndex(fn_val)
-    if !HasValidRayHeader(cells.bt, fn_idx) {
-        return none
-    }
-    fn_sid := cells.bt.CellLoadShapeId(cells.c, fn_idx, cage.ObjectHeaderBytes)
-    fn_rec := ss.GetShape(fn_sid)
+    header := PrototypeAccessor(cells, p_idx, p_rec, acc_slot, is_store) else { return none }
+    fn_sid := header.U32(cage.OffShapeId)
+    fn_rec := ss.Table().Ref(fn_sid).Header()
     if !fn_rec.IsValid() ||
         fn_rec.instance_type != cell.InstanceMethodFunction ||
         fn_rec.internal_words != Trunc[u8](closure.FunctionInternalWords(BrandSlotCaptureCount)) {
         return none
     }
     fn_size := closure.FunctionCellSize(BrandSlotCaptureCount, u32(fn_rec.inline_cap))
-    if cells.bt.CheckCellAccess(fn_idx, cage.OffShapeId, 4, fn_size) != cage.Hv4Status.Ok {
-        return none
-    }
-    fn_code_idx := cells.bt.CellLoadRef32(cells.c, fn_idx, fn_size, closure.OffFunctionIndex)
-    if fn_code_idx != want_fn {
-        return none
-    }
-    bmin_w := cells.bt.CellLoadValue(cells.c, fn_idx, fn_size, closure.CaptureOffset(0))
-    bmax_w := cells.bt.CellLoadValue(cells.c, fn_idx, fn_size, closure.CaptureOffset(1))
-    moff_w := cells.bt.CellLoadValue(cells.c, fn_idx, fn_size, closure.CaptureOffset(2))
-    weak_w := cells.bt.CellLoadValue(cells.c, fn_idx, fn_size, closure.CaptureOffset(3))
-    if !word.IsInt32(bmin_w) || !word.IsInt32(bmax_w) || !word.IsInt32(moff_w) || !word.IsInt32(weak_w) {
-        return none
-    }
-    bmin := word.UnboxInt32(bmin_w)
-    bmax := word.UnboxInt32(bmax_w)
-    moff := word.UnboxInt32(moff_w)
-    is_weak := word.UnboxInt32(weak_w)
+    getter := header.Resize(fn_size) else { return none }
+    if getter.U32(closure.OffFunctionIndex) != want_fn { return none }
+    bmin := BrandCapture(&getter, 0) else { return none }
+    bmax := BrandCapture(&getter, 1) else { return none }
+    moff := BrandCapture(&getter, 2) else { return none }
+    is_weak := BrandCapture(&getter, 3) else { return none }
     if is_weak != 0 || bmin < 0 || bmax < bmin || moff < 0 {
         return none
     }
@@ -270,4 +255,26 @@ FastBrandSlotSetHit(env: mut Env, obj: u32, e: &ic.PropIcEntry, val: word.Value)
     }
     env.jobs.ray_ic.prop_hits = env.jobs.ray_ic.prop_hits +% 1
     return true
+}
+
+// Read an existing property from a checked non-dictionary shape.
+ReadNamedSlot(cells: string.Cells, p_idx: u32, p_rec: &trusted.ShapeRecord, slot: u32): ?word.Value {
+    header := cells.bt.ReadCell(cells.c, p_idx, cage.ObjectHeaderBytes) else { return none }
+    return ReadSlotFromHeader(cells, &header, p_rec.internal_words, p_rec.inline_cap, slot)
+}
+
+ReadSlotFromHeader(cells: string.Cells, header: &trusted.CellReader, internal_words: u8, inline_cap: u8, slot: u32): ?word.Value {
+    loc := shape.ResolveLayoutSlot(u32(internal_words), u32(inline_cap), slot)
+    if loc.is_inline {
+        size := cell.ObjectCellSize(u32(internal_words), u32(inline_cap))
+        data := header.Resize(size) else { return none }
+        return some(data.Value(loc.inline_byte_offset))
+    }
+    ov := header.U32(cage.OffOverflow)
+    if ov == 0 { return none }
+    hdr := cells.bt.ReadCell(cells.c, ov, cell.OverflowHeaderBytes) else { return none }
+    cap := hdr.U32(cell.OffOverflowCap)
+    if loc.overflow_slot_index >= cap { return none }
+    data := hdr.Resize(cell.OverflowCellSize(cap)) else { return none }
+    return some(data.Value(cell.OverflowSlotOffset(loc.overflow_slot_index)))
 }

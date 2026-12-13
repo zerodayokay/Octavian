@@ -5,11 +5,14 @@
 // How: stores state/handled flags in raw word 0 and links pending reactions through
 // words 1-2, rooting values in Temps across user script and host hook calls.
 
+import oct_heap.barrier
 import oct_heap.cage
+import oct_heap.cx
+import oct_heap.trusted
 import oct_heap.word
 import oct_object.cell
-import oct_object.closure
 import oct_object.elements
+import oct_object.realm
 import oct_object.shape
 import oct_platform.vm
 
@@ -43,6 +46,7 @@ const OffPromiseTailRef: u64 = cage.ObjectHeaderBytes +% 20
 
 /// A promise cell's internal words (cell.mk's Promise row).
 const PromiseWords: u32 = 3
+const PendingBody: [4]u64 = [0, u64(PromisePending), word.Undefined, 0]
 
 /// The byte size of every promise cell: three internal words, no inline slots (an expando goes to the overflow store).
 PromiseCellBytes(): u64 {
@@ -71,20 +75,27 @@ NewPromiseCell(env: mut Env, proto: word.Value): vm.Error!u32 {
 
 // The promise layout is independent of its root shape's prototype.
 NewPromiseWithPrototype(env: mut Env, key: u64, owner: u32): vm.Error!u32 {
-    sid := try env.ss.GetOrCreateRootShape(env.agent, shape.MakeRootShapeKey(cell.InstancePromise, key, 0, Trunc[u8](PromiseWords), env.realm.Subspace(), owner))
-    rec := env.ss.GetShape(sid)
+    cache := owner == 0 && key == realm.EncodeIntrinsicProto(realm.IntrinsicId.PromiseProto) &&
+        env.jobs.builtin_shapes.Prepare(env.realm.Id(), env.realm.Subspace(), env.cycle.PublicShapeEpoch())
+    var sid := if cache { env.jobs.builtin_shapes.promise } else { u32(0) }
+    if sid == 0 {
+        sid = try env.ss.GetOrCreateRootShape(env.agent, shape.MakeRootShapeKey(cell.InstancePromise, key, 0, Trunc[u8](PromiseWords), env.realm.Subspace(), owner))
+        if cache {
+            guards := PromiseLocationsFor(&*env)
+            env.jobs.builtin_shapes.promise = sid
+            env.jobs.builtin_shapes.promise_locations = guards
+        }
+    }
+    // The fixed layout has no inline properties. Initialize word 1,
+    // the pending state, undefined result and empty list in a single
+    // checked span. None of these fields points into the heap yet.
+    size := PromiseCellBytes()
     var h := HeapOf(mut *env.s)
-    o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots)
-    // 4. [[PromiseState]] pending. 5-6. Both reaction lists empty. 7. [[PromiseIsHandled]] false.
-    if !h.StoreRaw64(o.idx, o.size, OffPromiseState, u64(PromisePending)) {
+    idx := try h.Alloc(size, sid, elements.KindPackedInt32)
+    if !h.Blocks().CellInitWords(h.Cage(), idx, size, cage.CellHeaderBytes, &PendingBody) {
         fail vm.RangeError
     }
-    if !h.InitValue(o.idx, o.size, OffPromiseResult, word.Undefined) ||
-        !h.InitRef32(o.idx, o.size, OffPromiseHeadRef, 0) ||
-        !h.InitRef32(o.idx, o.size, OffPromiseTailRef, 0) {
-        fail vm.RangeError
-    }
-    return o.idx
+    return idx
 }
 
 /// NewPromiseCell as a value word, or EXC with an internal error pending (G1).
@@ -100,10 +111,9 @@ NewPromiseValue(env: mut Env, proto: word.Value): word.Value {
 /// OrdinaryCreateFromConstructor(NewTarget, "%Promise.prototype%", ...) with NewTarget in temporary `at` of `t`: a new
 /// pending promise whose prototype is NewTarget's `prototype` when that is an object, else the realm's
 /// %Promise.prototype%. The promise, or EXC or TERM (the getter's).
-/// OCT: GetFunctionRealm(NewTarget) is the current realm until functions name their realm (CT12.1).
 export NewPromiseFrom(env: mut Env, t: &Temps, at: u64): word.Value {
     // 10.1.14 GetPrototypeFromConstructor 3. Let proto be ? Get(constructor, "prototype").
-    proto := GenericGetNamed(env, t.Load(&*env.vs, at), env.names.prototype)
+    proto := ConstructorPrototype(env, t.Load(&*env.vs, at), realm.IntrinsicId.PromiseProto)
     if word.IsSentinel(proto) {
         return proto
     }
@@ -121,7 +131,7 @@ export IsPromise(env: mut Env, x: word.Value): bool {
     // 2. If x does not have a [[PromiseState]] internal slot, return false. 3. Return true.
     xi := word.RefIndex(x)
     var h := HeapOf(mut *env.s)
-    return env.ss.GetShape(h.ShapeId(xi)).instance_type == cell.InstancePromise
+    return env.ss.Table().Ref(h.ShapeId(xi)).Header().instance_type == cell.InstancePromise
 }
 
 // Word `off` of promise `p`.
@@ -184,21 +194,21 @@ TempIndex(env: &Env, t: &Temps, i: u64): u32 {
     return word.RefIndex(t.Load(&*env.vs, i))
 }
 
-// Settles pending promise `p` with `state` and `result` (27.5.1.4 and 27.5.1.7, steps 2 to 6): head reactions stay
-// in OffPromiseHeadRef for TriggerPromiseReactions to drain, OffPromiseTailRef clears to 0, and OffPromiseResult
-// takes the settled JS result.
-Settle(env: mut Env, p: u32, state: u32, result: word.Value): bool {
-    return SettleIn(mut HeapOf(mut *env.s), p, state, result)
-}
-
-// Settle over the heap view `h`.
-SettleIn(h: mut elements.ObjectHeap, p: u32, state: u32, result: word.Value): bool {
+// Publish state last. The head keeps every reaction alive until it has a
+// queue root. No collector or callback can run between reading the pending
+// promise and finishing these stores. A pending result starts undefined.
+StoreSettled(
+    c: &cage.Cage, bt: mut trusted.BlockTable, bctx: mut barrier.BarrierContext, agent: mut cx.Cx,
+    p: u32, bits: u32, result: word.Value, has_tail: bool,
+): bool {
     size := PromiseCellBytes()
-    if !h.StoreRef32(p, size, OffPromiseTailRef, 0) || !h.StoreValue(p, size, OffPromiseResult, result) {
+    if has_tail && !barrier.WriteBarrierRef32(c, bt, bctx, agent, p, size, OffPromiseTailRef, 0) {
         return false
     }
-    handled := h.LoadU32(p, size, OffPromiseState) & PromiseHandledBit
-    return h.StoreRaw32(p, size, OffPromiseState, handled | state)
+    if result != word.Undefined && !barrier.WriteBarrierValue(c, bt, bctx, agent, p, size, OffPromiseResult, result) {
+        return false
+    }
+    return bt.CellStoreRef32(c, p, size, OffPromiseState, bits)
 }
 
 // ECMA-262 27.5.1.4 FulfillPromise ( promise, value ) (sec-fulfillpromise)
@@ -224,27 +234,42 @@ RejectPromise(env: mut Env, p: u32, reason: word.Value): word.Value {
 }
 
 SettlePromise(env: mut Env, p: u32, state: u32, result: word.Value): word.Value {
-    // The hot path has no jobs. Its host callback, if any, is the last use of the promise.
-    if env.s.bt.CellLoadRef32(env.s.c, p, PromiseCellBytes(), OffPromiseHeadRef) == 0 {
-        if !Settle(env, p, state, result) {
+    promise := env.s.bt.ReadCell(env.s.c, p, PromiseCellBytes()) else {
+        return InternalIn(env)
+    }
+    head := promise.U32(OffPromiseHeadRef)
+    bits := (promise.U32(OffPromiseState) & PromiseHandledBit) | state
+    if head == 0 {
+        if !StoreSettled(env.s.c, mut *env.s.bt, mut *env.s.bctx, mut *env.s.agent_cx, p, bits, result, false) {
             return InternalIn(env)
         }
         TrackSettled(env, p, state)
         return word.Undefined
+    }
+    if state == PromiseFulfilled && head == promise.U32(OffPromiseTailRef) {
+        if generator := SingleAwait(&*env, head) {
+            if !StoreSettled(env.s.c, mut *env.s.bt, mut *env.s.bctx, mut *env.s.agent_cx, p, bits, result, true) {
+                return InternalIn(env)
+            }
+            return FulfillAwait(env, p, generator, result)
+        }
     }
     pw := word.EncodeObjectUnchecked(p)
     t := ReserveTopWith(env, &[pw, result]) else {
         return word.Exc
     }
     defer Release(env, t)
-    return SettlePromiseIn(env, &t, state)
+    return SettleReactions(env, &t, state, bits)
 }
 
-SettlePromiseIn(env: mut Env, t: &Temps, state: u32): word.Value {
-    if !Settle(env, TempIndex(&*env, t, 0), state, t.Load(&*env.vs, 1)) {
+// The rejection tracker can run host code. Keep the promise and result
+// in VM roots for that call and reload both when draining the list.
+SettleReactions(env: mut Env, t: &Temps, state: u32, bits: u32): word.Value {
+    idx := TempIndex(&*env, t, 0)
+    if !StoreSettled(env.s.c, mut *env.s.bt, mut *env.s.bctx, mut *env.s.agent_cx, idx, bits, t.Load(&*env.vs, 1), true) {
         return InternalIn(env)
     }
-    TrackSettled(env, TempIndex(&*env, t, 0), state)
+    TrackSettled(env, idx, state)
     return TriggerPromiseReactions(env, t)
 }
 
@@ -270,7 +295,7 @@ TriggerPromiseReactions(env: mut Env, t: &Temps): word.Value {
             return word.Undefined
         }
         // b. Perform HostEnqueuePromiseJob(job.[[Job]], job.[[Realm]]).
-        done := EnqueuePromiseJob(env, job)
+        done := QueueMicrotask(env, job, true)
         if word.IsSentinel(done) {
             return done
         }
@@ -307,6 +332,10 @@ ResolvePromise(env: mut Env, p: u32, resolution: word.Value): word.Value {
     if !word.IsObject(resolution) {
         return FulfillPromise(env, p, resolution)
     }
+    if proof := NoThenForObject(&*env, resolution) {
+        env.jobs.builtin_shapes.no_then = proof
+        return FulfillPromise(env, p, resolution)
+    }
     // Steps 9 to 16 run script (Get may call a getter): the promise, the resolution and `then` go in temporaries.
     pw := word.EncodeObjectUnchecked(p)
     t := ReserveTopWith(env, &[pw, resolution, word.Undefined]) else {
@@ -319,9 +348,7 @@ ResolvePromise(env: mut Env, p: u32, resolution: word.Value): word.Value {
 // ResolvePromise's steps 9 to 16 with the promise in temporary 0 of `t`, the resolution (an object) in 1, and room for
 // `then` in 2: NewThenableJob's layout.
 ResolveThenable(env: mut Env, t: &Temps): word.Value {
-    then_atom := PromiseAtom(env, "then") else {
-        return InternalIn(env)
-    }
+    then_atom := env.names.promise_then
     // 9. Let then be Completion(Get(resolution, "then")).
     then := GenericGetNamed(env, t.Load(&*env.vs, 1), then_atom)
     if then == word.Term {

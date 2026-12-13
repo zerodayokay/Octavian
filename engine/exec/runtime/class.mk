@@ -7,12 +7,10 @@
 import oct_base.bits
 import oct_front.lumen
 import oct_heap.cage
-import oct_heap.stack
 import oct_heap.word
 import oct_object.cell
 import oct_object.closure
 import oct_object.elements
-import oct_object.exotic
 import oct_object.prop
 import oct_object.realm
 import oct_object.shape
@@ -45,29 +43,12 @@ AllocPrivateName(env: mut Env, desc_atom: u32): ?u32 {
     return some(idx)
 }
 
-// Returns the single agent-private hidden PrivateName used to attach class metadata (`[[Fields]]`,
-// `[[PrivateMethods]]`) onto class constructors invisibly to JS reflection.
-GetClassMetaPrivateName(env: mut Env): word.Value {
-    cached := InternalRegGetBytes(env, "__cls_meta_pn".AsBytes())
-    if word.IsSentinel(cached) {
-        return cached
-    }
-    if word.IsSymbol(cached) {
-        return cached
-    }
-    pn := AllocPrivateName(env, env.names.empty) else {
+// Each execution of ClassDefinitionEvaluation gets an independent brand.
+NewPrivateNameAt(env: mut Env, atom: u32): word.Value {
+    pn := AllocPrivateName(env, atom) else {
         return word.Exc
     }
-    pn_w := word.EncodeSymbolUnchecked(pn)
-    t := ReserveTopWith(env, &[pn_w]) else {
-        return word.Exc
-    }
-    defer Release(env, t)
-    r := InternalRegSetBytes(env, "__cls_meta_pn".AsBytes(), t.Load(&*env.vs, 0))
-    if word.IsSentinel(r) {
-        return r
-    }
-    return t.Load(&*env.vs, 0)
+    return word.EncodeSymbolUnchecked(pn)
 }
 
 // Reads private element keyed by PrivateName `pn_idx` on object `obj_idx`.
@@ -79,10 +60,11 @@ FindPrivateOnObj(env: mut Env, obj_idx: u32, pn_idx: u32): ?elements.Property {
 }
 
 // Adds a new private element (field or brand/method/accessor) keyed by PrivateName `pn_idx` onto `t[obj_slot]`
-// with value `t[val_slot]` and `attrs` (`AttrPrivateField` or `AttrPrivateBrand`).
+// with value `t[val_slot]` and a descriptor matching its private element kind.
 // Throws TypeError if already present on `obj` (ECMA-262 7.3.27 / 7.3.28).
-AddPrivateOnRooted(env: mut Env, t: &Temps, obj_slot: u64, pn_idx: u32, val_slot: u64, is_brand: bool): word.Value {
-    attrs := if is_brand { shape.AttrPrivateBrand } else { shape.AttrPrivateField }
+AddPrivateOnRooted(env: mut Env, t: &Temps, obj_slot: u64, pn_idx: u32, val_slot: u64, kind: shape.PrivateKind): word.Value {
+    if hit := AddInlinePrivate(env, t, obj_slot, pn_idx, val_slot, kind) { return hit }
+    attrs := shape.PrivateAttrs(kind)
     // Check existing & grow overflow store while obj + val stay rooted.
     res_check := CheckPrivateLayout(env, word.RefIndex(t.Load(&*env.vs, obj_slot)), pn_idx)
     if res_check.present {
@@ -127,7 +109,7 @@ AddPrivateOnRooted(env: mut Env, t: &Temps, obj_slot: u64, pn_idx: u32, val_slot
     }
     var h := HeapOf(mut *env.s)
     sid := h.ShapeId(word.RefIndex(t.Load(&*env.vs, obj_slot)))
-    added := env.ss.AddPrivate(ag, sid, pn_idx, pn_hash, is_brand, false) else err {
+    added := env.ss.AddPrivate(ag, sid, pn_idx, pn_hash, kind, false) else err {
         return Fault(env, err)
     }
     if added.fault == shape.PrivateFault.Present {
@@ -181,14 +163,6 @@ CheckPrivateLayout(env: mut Env, obj_idx: u32, pn_idx: u32): PrivateLayoutCheck 
     return PrivateLayoutCheck(present: present, is_dict: is_dict, grow_cap: grow_cap, pn_hash: key.hash)
 }
 
-// True when `val` is an internal 2-element CaptureList representing a private `[getter, setter]` pair.
-IsPrivateAccessorPair(env: &Env, val: word.Value): bool {
-    if !word.IsObject(val) {
-        return false
-    }
-    return env.s.bt.CellLoadShapeId(env.s.c, word.RefIndex(val), cage.ObjectHeaderBytes) == closure.CaptureListLayout
-}
-
 // ECMA-262 15.7.14 ClassDefinitionEvaluation (`Op.CreateClass d, ctor, parent, k`).
 CreateClassAt(env: mut Env, fp: u64, x: &Exited): word.Value {
     ctor_k := Trunc[u32](x.ins.operands[1].val)
@@ -209,7 +183,7 @@ CreateClassAt(env: mut Env, fp: u64, x: &Exited): word.Value {
         return InternalIn(env)
     }
     blob := bp_entry.blob
-    if blob.Len() < 13 {
+    if blob.Len() < ClassHeaderBytes {
         return InternalIn(env)
     }
     name_atom := bits.ReadU32LE(blob, 0) else {
@@ -224,12 +198,13 @@ CreateClassAt(env: mut Env, fp: u64, x: &Exited): word.Value {
         return InternalIn(env)
     }
     field_cnt := Cast[int](fc_u)
-    if 13 + priv_cnt * 7 + field_cnt * 11 > blob.Len() {
+    if ClassHeaderBytes + priv_cnt * ClassNameBytes + field_cnt * ClassFieldBytes > blob.Len() {
         return InternalIn(env)
     }
 
-    // Temps: 0=parent, 1=ctor_proto, 2=proto_parent, 3=proto, 4=cls, 5=priv_arr, 6=fields_arr, 7=pm_arr, 8=scratch, 9=scratch2, 10=pn.
-    init_cc := [In(&*env, fp, x, 2), word.Undefined, word.Undefined, word.Undefined, word.Undefined, word.Undefined, word.Undefined, word.Undefined, word.Undefined, word.Undefined, word.Undefined]
+    // 0=parent, 1=ctor parent, 2=prototype parent, 3=prototype, 4=class,
+    // 5=plan, 6=key, 7=method or initializer, 8=second accessor.
+    init_cc := [In(&*env, fp, x, 2), word.Undefined, word.Undefined, word.Undefined, word.Undefined, word.Undefined, word.Undefined, word.Undefined, word.Undefined]
     t := ReserveTopWith(env, &init_cc) else {
         return word.Exc
     }
@@ -265,36 +240,6 @@ CreateClassAt(env: mut Env, fp: u64, x: &Exited): word.Value {
         return Fault(env, err)
     }
     t.Store(mut *env.vs, 3, proto)
-
-    // Step 6.a: Allocate all PrivateName cells and write them into the owner frame's `owner_reg`s BEFORE creating
-    // constructor / field-init / private-method closures so every closure captures the live PrivateName values!
-    if priv_cnt > 0 {
-        parr := NewArrayIn(env)
-        if word.IsSentinel(parr) {
-            return parr
-        }
-        t.Store(mut *env.vs, 5, parr)
-        for pi in 0..priv_cnt {
-            at := 13 + pi * 7
-            patom := bits.ReadU32LE(blob, at) else {
-                return InternalIn(env)
-            }
-            owner_reg := ReadU16LE(blob, at + 5) else {
-                return InternalIn(env)
-            }
-            pn := AllocPrivateName(env, patom) else {
-                return word.Exc
-            }
-            pn_w := word.EncodeSymbolUnchecked(pn)
-            t.Store(mut *env.vs, 8, pn_w)
-            if owner_reg != 0xFFFF {
-                env.vs.WriteReg(fp, u32(owner_reg), t.Load(&*env.vs, 8))
-            }
-            _ = exotic.ArraySetIndex(mut HeapOf(mut *env.s), word.RefIndex(t.Load(&*env.vs, 5)), Trunc[u32](Cast[u64](pi)), t.Load(&*env.vs, 8), true) else err {
-                return Fault(env, err)
-            }
-        }
-    }
 
     // Step 11-16: Instantiate constructor closure with [[HomeObject]] = proto, [[Prototype]] = ctor_proto,
     // non-writable non-configurable .prototype = proto, and proto.constructor = cls.
@@ -338,157 +283,7 @@ CreateClassAt(env: mut Env, fp: u64, x: &Exited): word.Value {
         }
     }
 
-    // Build instance field descriptors array (`t[6]`) in declaration order.
-    fbase := 13 + priv_cnt * 7
-    if field_cnt > 0 {
-        farr := NewArrayIn(env)
-        if word.IsSentinel(farr) {
-            return farr
-        }
-        t.Store(mut *env.vs, 6, farr)
-        for fi in 0..field_cnt {
-            at := fbase + fi * 11
-            fflags := blob[at]
-            fatom := bits.ReadU32LE(blob, at + 1) else {
-                return InternalIn(env)
-            }
-            fkreg := ReadU16LE(blob, at + 5) else {
-                return InternalIn(env)
-            }
-            init_fn := bits.ReadU32LE(blob, at + 7) else {
-                return InternalIn(env)
-            }
-            // Resolve field key: PrivateName (for private field), frame register (for computed), or static atom.
-            var key_w := word.Undefined
-            if (fflags & lumen.ClassElemPrivate) != 0 {
-                // Match `fatom` against `privates` to obtain the exact PrivateName cell.
-                for pi in 0..priv_cnt {
-                    pa := bits.ReadU32LE(blob, 13 + pi * 7) else {
-                        return InternalIn(env)
-                    }
-                    if pa == fatom {
-                        var h_p := HeapOf(mut *env.s)
-                        key_w = elements.GetElement(&h_p, word.RefIndex(t.Load(&*env.vs, 5)), Trunc[u32](Cast[u64](pi))) else {
-                            word.Undefined
-                        }
-                        break
-                    }
-                }
-            } else if (fflags & lumen.ClassElemComputed) != 0 && fkreg != 0xFFFF {
-                key_w = env.vs.ReadReg(fp, u32(fkreg))
-            } else if fatom != 0 && fatom != NoAtom {
-                key_w = word.EncodeStringUnchecked(fatom)
-            }
-            t.Store(mut *env.vs, 8, key_w)
-            // Instantiate initializer closure from parent frame `fp` with [[HomeObject]] = proto.
-            t.Store(mut *env.vs, 9, word.Undefined)
-            if init_fn != 0xFFFF_FFFF {
-                ic := CreateClosureWithHome(env, fp, Reg(x, 0), init_fn, t.Load(&*env.vs, 3))
-                if word.IsSentinel(ic) {
-                    return ic
-                }
-                t.Store(mut *env.vs, 9, ic)
-            }
-            var h_fe := HeapOf(mut *env.s)
-            var f_entry: [3]word.Value = [word.BoxInt32(i32(fflags)), t.Load(&*env.vs, 8), t.Load(&*env.vs, 9)]
-            fe_cl := closure.NewCaptureList(mut h_fe, &f_entry) else err {
-                return Fault(env, err)
-            }
-            t.Store(mut *env.vs, 8, word.EncodeObjectUnchecked(fe_cl))
-            _ = exotic.ArraySetIndex(mut HeapOf(mut *env.s), word.RefIndex(t.Load(&*env.vs, 6)), Trunc[u32](Cast[u64](fi)), t.Load(&*env.vs, 8), true) else err {
-                return Fault(env, err)
-            }
-        }
-    }
-
-    // Process optional private methods/accessors & uninitialized static private fields trailer.
-    tbase := fbase + field_cnt * 11
-    if tbase + 4 <= blob.Len() {
-        pm_cnt := Cast[int](bits.ReadU32LE(blob, tbase) else { return InternalIn(env) })
-        if tbase + 4 + pm_cnt * 9 <= blob.Len() && pm_cnt > 0 {
-            pm_arr := NewArrayIn(env)
-            if word.IsSentinel(pm_arr) {
-                return pm_arr
-            }
-            t.Store(mut *env.vs, 7, pm_arr)
-            var inst_pm_len: u32 = 0
-            for mi in 0..pm_cnt {
-                at := tbase + 4 + mi * 9
-                pidx := bits.ReadU32LE(blob, at) else {
-                    return InternalIn(env)
-                }
-                mflags := blob[at + 4]
-                mfn := bits.ReadU32LE(blob, at + 5) else {
-                    return InternalIn(env)
-                }
-                if Cast[int](pidx) >= priv_cnt || !word.IsObject(t.Load(&*env.vs, 5)) {
-                    continue
-                }
-                pn_w := ReadArrayElemIn(env, word.RefIndex(t.Load(&*env.vs, 5)), pidx)
-                if !word.IsSymbol(pn_w) {
-                    continue
-                }
-                t.Store(mut *env.vs, 10, pn_w)
-                is_static := (mflags & lumen.ClassElemStatic) != 0
-                // Uninitialized static private field (`static #x;`): define directly on `cls` with `undefined`.
-                if is_static && (mflags & lumen.ClassElemField) != 0 {
-                    t.Store(mut *env.vs, 8, word.Undefined)
-                    r := AddPrivateOnRooted(env, &t, 4, word.RefIndex(t.Load(&*env.vs, 10)), 8, false)
-                    if word.IsSentinel(r) {
-                        return r
-                    }
-                    continue
-                }
-                home := if is_static { t.Load(&*env.vs, 4) } else { t.Load(&*env.vs, 3) }
-                mc := CreateClosureWithHome(env, fp, Reg(x, 0), mfn, home)
-                if word.IsSentinel(mc) {
-                    return mc
-                }
-                t.Store(mut *env.vs, 8, mc)
-                if is_static {
-                    r := InstallPrivateMethodOrAccessor(env, &t, 4, word.RefIndex(t.Load(&*env.vs, 10)), mflags, 8)
-                    if word.IsSentinel(r) {
-                        return r
-                    }
-                } else {
-                    // Record instance private method/accessor in `t[7]` (`[pn_w, mflags, closure]`) for instance init.
-                    var h_pm := HeapOf(mut *env.s)
-                    var pm_e: [3]word.Value = [t.Load(&*env.vs, 10), word.BoxInt32(i32(mflags)), t.Load(&*env.vs, 8)]
-                    pm_cl := closure.NewCaptureList(mut h_pm, &pm_e) else err {
-                        return Fault(env, err)
-                    }
-                    t.Store(mut *env.vs, 9, word.EncodeObjectUnchecked(pm_cl))
-                    _ = exotic.ArraySetIndex(mut HeapOf(mut *env.s), word.RefIndex(t.Load(&*env.vs, 7)), inst_pm_len, t.Load(&*env.vs, 9), true) else err {
-                        return Fault(env, err)
-                    }
-                    inst_pm_len = inst_pm_len +% 1
-                }
-            }
-            if inst_pm_len == 0 {
-                t.Store(mut *env.vs, 7, word.Undefined)
-            }
-        }
-    }
-
-    // Attach `[inst_fields_arr, inst_priv_methods_arr]` metadata onto `cls` via hidden PrivateName if non-empty.
-    if word.IsObject(t.Load(&*env.vs, 6)) || word.IsObject(t.Load(&*env.vs, 7)) {
-        meta_pn := GetClassMetaPrivateName(env)
-        if word.IsSentinel(meta_pn) {
-            return meta_pn
-        }
-        t.Store(mut *env.vs, 9, meta_pn)
-        var h_m := HeapOf(mut *env.s)
-        var meta_pair: [2]word.Value = [t.Load(&*env.vs, 6), t.Load(&*env.vs, 7)]
-        mcl := closure.NewCaptureList(mut h_m, &meta_pair) else err {
-            return Fault(env, err)
-        }
-        t.Store(mut *env.vs, 8, word.EncodeObjectUnchecked(mcl))
-        ar := AddPrivateOnRooted(env, &t, 4, word.RefIndex(t.Load(&*env.vs, 9)), 8, true)
-        if word.IsSentinel(ar) {
-            return ar
-        }
-    }
-    return t.Load(&*env.vs, 4)
+    return BuildClassElements(env, &t, fp, Reg(x, 0), &sc, blob, priv_cnt, field_cnt)
 }
 
 ReadArrayElemIn(env: mut Env, arr_idx: u32, i: u32): word.Value {
@@ -498,148 +293,78 @@ ReadArrayElemIn(env: mut Env, arr_idx: u32, i: u32): word.Value {
     }
 }
 
-// Installs a private method or getter/setter half onto `t[obj_slot]` at `pn_idx`, merging getter + setter
-// into a single 2-element `CaptureList` `[getter, setter]` when both halves exist.
-InstallPrivateMethodOrAccessor(env: mut Env, t: &Temps, obj_slot: u64, pn_idx: u32, mflags: u8, fn_slot: u64): word.Value {
-    is_get := (mflags & lumen.ClassElemGetter) != 0
-    is_set := (mflags & lumen.ClassElemSetter) != 0
-    if !is_get && !is_set {
-        return AddPrivateOnRooted(env, t, obj_slot, pn_idx, fn_slot, true)
-    }
-    // Check if the other accessor half is already installed as a CaptureList pair.
-    if existing := FindPrivateOnObj(env, word.RefIndex(t.Load(&*env.vs, obj_slot)), pn_idx) {
-        if IsPrivateAccessorPair(&*env, existing.value) {
-            pair_idx := word.RefIndex(existing.value)
-            var h := HeapOf(mut *env.s)
-            old_g := closure.LoadCaptureListAt(&h, pair_idx, 2, 0)
-            old_s := closure.LoadCaptureListAt(&h, pair_idx, 2, 1)
-            var next_pair: [2]word.Value = [
-                if is_get { t.Load(&*env.vs, fn_slot) } else { old_g },
-                if is_set { t.Load(&*env.vs, fn_slot) } else { old_s },
-            ]
-            new_cl := closure.NewCaptureList(mut h, &next_pair) else err {
-                return Fault(env, err)
-            }
-            key := prop.SymbolPropertyKey(prop.CellsOf(&h), pn_idx)
-            keys := KeysOf(&h)
-            _ = prop.SetOwnValue[prop.CellKeys](mut h, env.ss, &keys, word.RefIndex(t.Load(&*env.vs, obj_slot)), key, word.EncodeObjectUnchecked(new_cl)) else err {
-                return Fault(env, err)
-            }
-            return word.Undefined
-        }
-        return ThrowIn(env, ErrorKind.TypeError, "Cannot initialize private element twice on the same object")
-    }
-    var h2 := HeapOf(mut *env.s)
-    var pair: [2]word.Value = [
-        if is_get { t.Load(&*env.vs, fn_slot) } else { word.Undefined },
-        if is_set { t.Load(&*env.vs, fn_slot) } else { word.Undefined },
-    ]
-    cl := closure.NewCaptureList(mut h2, &pair) else err {
-        return Fault(env, err)
-    }
-    init_pt := [word.EncodeObjectUnchecked(cl)]
-    pt := ReserveTopWith(env, &init_pt) else {
-        return word.Exc
-    }
-    defer Release(env, pt)
-    // Add pair under `pn_idx` using a temporary slot holding the CaptureList.
-    t.Store(mut *env.vs, fn_slot, pt.Load(&*env.vs, 0))
-    return AddPrivateOnRooted(env, t, obj_slot, pn_idx, fn_slot, true)
-}
-
 // ECMA-262 7.3.33 InitializeInstanceElements (sec-initializeinstanceelements)
-/// Installs private methods/accessors and runs instance field initializers (public & private) on `t[obj_slot]` for
-/// class constructor `t[ctor_slot]`.
+/// Install the private methods, then run field initializers in declaration
+/// order. Re-read the list from its traced slot after every call.
 export InitializeInstanceElements(env: mut Env, t: &Temps, obj_slot: u64, ctor_slot: u64): word.Value {
     ctor_w := t.Load(&*env.vs, ctor_slot)
     if !word.IsObject(ctor_w) {
         return word.Undefined
     }
-    meta_pn := GetClassMetaPrivateName(env)
-    if word.IsSentinel(meta_pn) {
-        return meta_pn
-    }
-    mp := FindPrivateOnObj(env, word.RefIndex(t.Load(&*env.vs, ctor_slot)), word.RefIndex(meta_pn)) else {
+    ctor := word.RefIndex(ctor_w)
+    h := HeapOf(mut *env.s)
+    if env.ss.GetShape(h.ShapeId(ctor)).instance_type != cell.InstanceClassConstructor {
         return word.Undefined
     }
-    if !IsPrivateAccessorPair(&*env, mp.value) {
+    k := closure.CaptureCount(&h, ctor)
+    if k == 0 {
+        return InternalIn(env)
+    }
+    plan := closure.LoadCapture(&h, ctor, k, k -% 1)
+    if word.IsUndefined(plan) {
         return word.Undefined
     }
-    meta_idx := word.RefIndex(mp.value)
-    // Temps: 0=fields_arr, 1=pm_arr, 2=entry, 3=key_or_fn, 4=val_or_pn, 5=obj_copy.
-    it := ReserveTop(env, 6) else {
+    if !word.IsObject(plan) || h.ShapeId(word.RefIndex(plan)) != closure.CaptureListLayout {
+        return InternalIn(env)
+    }
+    n := closure.CaptureListLen(&h, word.RefIndex(plan))
+    // 0=plan, 1=receiver, 2=key or private name, 3=initializer or method.
+    inputs := [plan, t.Load(&*env.vs, obj_slot), word.Undefined, word.Undefined]
+    it := ReserveTopWith(env, &inputs) else {
         return word.Exc
     }
     defer Release(env, it)
-    it.Store(mut *env.vs, 0, CaptureListAtIn(&*env, meta_idx, 2, 0))
-    it.Store(mut *env.vs, 1, CaptureListAtIn(&*env, meta_idx, 2, 1))
-    // 1. Install instance private methods & accessors first (7.3.34 step 2).
-    if word.IsObject(it.Load(&*env.vs, 1)) {
-        pm_len := ArrayLenIn(env, word.RefIndex(it.Load(&*env.vs, 1)))
-        var i: u32 = 0
-        for i < pm_len {
-            ent := ReadArrayElemIn(env, word.RefIndex(it.Load(&*env.vs, 1)), i)
-            if word.IsObject(ent) {
-                it.Store(mut *env.vs, 2, ent)
-                it.Store(mut *env.vs, 4, CaptureListAtIn(&*env, word.RefIndex(it.Load(&*env.vs, 2)), 3, 0))
-                mf_w := CaptureListAtIn(&*env, word.RefIndex(it.Load(&*env.vs, 2)), 3, 1)
-                mflags := Trunc[u8](Cast[u32](word.UnboxInt32(mf_w)))
-                it.Store(mut *env.vs, 3, CaptureListAtIn(&*env, word.RefIndex(it.Load(&*env.vs, 2)), 3, 2))
-                it.Store(mut *env.vs, 5, t.Load(&*env.vs, obj_slot))
-                ir := InstallPrivateMethodOrAccessor(env, &it, 5, word.RefIndex(it.Load(&*env.vs, 4)), mflags, 3)
-                if word.IsSentinel(ir) {
-                    return ir
-                }
+    var i: u32 = 0
+    for i < n {
+        list := word.RefIndex(it.Load(&*env.vs, 0))
+        flag_word := CaptureListAtIn(&*env, list, n, i)
+        flags := Trunc[u8](Cast[u32](word.UnboxInt32(flag_word)))
+        it.Store(mut *env.vs, 2, CaptureListAtIn(&*env, list, n, i +% 1))
+        it.Store(mut *env.vs, 3, CaptureListAtIn(&*env, list, n, i +% 2))
+        if (flags & lumen.ClassElemField) == 0 {
+            // 2. PrivateMethodOrAccessorAdd for each method and accessor.
+            r := AddPrivateOnRooted(env, &it, 1, word.RefIndex(it.Load(&*env.vs, 2)), 3, ClassPrivateKind(flags))
+            if word.IsSentinel(r) {
+                return r
             }
-            i = i +% 1
-        }
-    }
-    // 2. Define instance fields in declaration order (7.3.34 step 3 -> DefineField).
-    if word.IsObject(it.Load(&*env.vs, 0)) {
-        f_len := ArrayLenIn(env, word.RefIndex(it.Load(&*env.vs, 0)))
-        var i: u32 = 0
-        for i < f_len {
-            ent := ReadArrayElemIn(env, word.RefIndex(it.Load(&*env.vs, 0)), i)
-            if word.IsObject(ent) {
-                it.Store(mut *env.vs, 2, ent)
-                ff_w := CaptureListAtIn(&*env, word.RefIndex(it.Load(&*env.vs, 2)), 3, 0)
-                fflags := Trunc[u8](Cast[u32](word.UnboxInt32(ff_w)))
-                it.Store(mut *env.vs, 3, CaptureListAtIn(&*env, word.RefIndex(it.Load(&*env.vs, 2)), 3, 1))
-                init_fn := CaptureListAtIn(&*env, word.RefIndex(it.Load(&*env.vs, 2)), 3, 2)
-                is_priv := (fflags & lumen.ClassElemPrivate) != 0
-                if word.IsObject(init_fn) {
-                    res := Call0(env, init_fn, t.Load(&*env.vs, obj_slot))
-                    if word.IsSentinel(res) {
-                        return res
-                    }
-                    it.Store(mut *env.vs, 4, res)
-                    // Private field initializers already emitted `DefinePrivate` inside their FieldInit closure!
-                    if !is_priv {
-                        def := GenericDefineKeyed(env, t.Load(&*env.vs, obj_slot), it.Load(&*env.vs, 3), it.Load(&*env.vs, 4))
-                        if word.IsSentinel(def) {
-                            return def
-                        }
-                    }
+        } else {
+            // 3. DefineField. A private initializer emits its own DefinePrivate.
+            initializer := it.Load(&*env.vs, 3)
+            init := word.IsObject(initializer)
+            if init {
+                result := if (flags & lumen.ClassElemComputed) != 0 {
+                    Call(env, it.Load(&*env.vs, 3), it.Load(&*env.vs, 1), &[it.Load(&*env.vs, 2)])
                 } else {
-                    it.Store(mut *env.vs, 4, word.Undefined)
-                    if is_priv {
-                        if word.IsSymbol(it.Load(&*env.vs, 3)) {
-                            it.Store(mut *env.vs, 5, t.Load(&*env.vs, obj_slot))
-                            ar := AddPrivateOnRooted(env, &it, 5, word.RefIndex(it.Load(&*env.vs, 3)), 4, false)
-                            if word.IsSentinel(ar) {
-                                return ar
-                            }
-                        }
-                    } else {
-                        def := GenericDefineKeyed(env, t.Load(&*env.vs, obj_slot), it.Load(&*env.vs, 3), word.Undefined)
-                        if word.IsSentinel(def) {
-                            return def
-                        }
-                    }
+                    Call0(env, it.Load(&*env.vs, 3), it.Load(&*env.vs, 1))
+                }
+                if word.IsSentinel(result) {
+                    return result
+                }
+                it.Store(mut *env.vs, 3, result)
+            }
+            if (flags & lumen.ClassElemPrivate) == 0 {
+                dr := GenericDefineKeyed(env, it.Load(&*env.vs, 1), it.Load(&*env.vs, 2), it.Load(&*env.vs, 3))
+                if word.IsSentinel(dr) {
+                    return dr
+                }
+            } else if !init {
+                pr := AddPrivateOnRooted(env, &it, 1, word.RefIndex(it.Load(&*env.vs, 2)), 3, shape.PrivateKind.Field)
+                if word.IsSentinel(pr) {
+                    return pr
                 }
             }
-            i = i +% 1
         }
+        i = i +% ClassEntryWords
     }
     return word.Undefined
 }
@@ -649,72 +374,59 @@ ArrayLenIn(env: mut Env, arr_idx: u32): u32 {
     return elements.ArrayLength(&h, arr_idx)
 }
 
-// ECMA-262 13.3.7.1 SuperCall (`Op.SuperCall d, args, f` and `Op.SuperCallSpread d, arr, f`).
-SuperCallAt(env: mut Env, fp: u64, pc: u32, x: &Exited, is_spread: bool): Resume {
-    callee := env.vs.ReadFrameCell(fp, stack.CellCallee)
-    new_target := env.vs.ReadFrameCell(fp, stack.CellNewTarget)
+// ECMA-262 13.3.7.2 GetSuperConstructor (sec-getsuperconstructor)
+// The caller evaluates argument expressions only after this lookup.
+SuperConstructor(env: mut Env, fp: u64): word.Value {
+    ctx := ContextOf(&*env, fp)
+    callee := LexicalCallee(&*env, fp, &ctx)
     if !word.IsObject(callee) {
-        return Resume(fp: fp, pc: pc, raise: InternalIn(env))
+        return InternalIn(env)
     }
+    return GetPrototypeOf(env, word.RefIndex(callee))
+}
+
+// ECMA-262 13.3.7.1 SuperCall. The constructor and all argument registers
+// stay live in the caller until Construct returns. Only spread uses a list.
+SuperCallAt(env: mut Env, fp: u64, pc: u32, x: &Exited, is_spread: bool): Resume {
+    ctx := ContextOf(&*env, fp)
     RayRt.Cov(&*env.s.agent_cx, CovConstruct)
-    var sc := env.scratch.Sub() else {
-        return Resume(fp: fp, pc: pc, raise: InternalIn(env))
-    }
-    defer sc.Free()
-    var args := List[word.Value].New(&sc)
-    defer {
-        _ = args.Done()
-    }
-    // Temps: 0=callee, 1=new_target, 2=super_ctor, 3=result.
-    t := ReserveTopWith(env, &[callee, new_target, word.Undefined, word.Undefined]) else {
+    init := [LexicalCallee(&*env, fp, &ctx), LexicalNewTarget(env, fp, &ctx), In(&*env, fp, x, 2), word.Undefined]
+    t := ReserveTopWith(env, &init) else {
         return Resume(fp: fp, pc: pc, raise: word.Exc)
     }
     defer Release(env, t)
-    // 1. Evaluate argument list first (spec order: arguments before GetSuperConstructor check? Actually 13.3.7.1
-    // evaluates args at step 3, then checks IsConstructor(func) at step 4!).
+    if !IsConstructor(env, t.Load(&*env.vs, 2)) {
+        return Resume(fp: fp, pc: pc, raise: ThrowIn(env, ErrorKind.TypeError, "Super constructor is not a constructor"))
+    }
+    var res := word.Undefined
     if is_spread {
+        var sc := env.scratch.Sub() else {
+            return Resume(fp: fp, pc: pc, raise: InternalIn(env))
+        }
+        defer sc.Free()
+        var args := List[word.Value].New(&sc)
+        defer {
+            _ = args.Done()
+        }
         rd := ReadSpreadArgs(env, In(&*env, fp, x, 1), mut args)
         if word.IsSentinel(rd) {
             return Resume(fp: fp, pc: pc, raise: rd)
         }
+        res = Invoke(env, t.Load(&*env.vs, 2), word.Undefined, t.Load(&*env.vs, 1), args.Items(), NoRun, true)
     } else {
         o := x.ins.operands[1]
-        first := Trunc[u32](o.val)
-        cnt := Cast[int](o.count)
-        for j in 0..cnt {
-            args.Push(env.vs.ReadReg(fp, first +% Trunc[u32](Cast[u64](j)))) else {
-                return Resume(fp: fp, pc: pc, raise: Fault(env, OutOfMemory))
-            }
-        }
+        run := ArgRun(fp: fp, first: Trunc[u32](o.val), count: o.count)
+        res = Invoke(env, t.Load(&*env.vs, 2), word.Undefined, t.Load(&*env.vs, 1), &NoArgs, run, true)
     }
-    // Root evaluated argument values across GetPrototypeOf (which may invoke a Proxy trap and GC!).
-    at := ReserveTopWith(env, args.Items()) else {
-        return Resume(fp: fp, pc: pc, raise: word.Exc)
-    }
-    defer Release(env, at)
-    super_ctor := GetPrototypeOf(env, word.RefIndex(t.Load(&*env.vs, 0)))
-    if word.IsSentinel(super_ctor) {
-        return Resume(fp: fp, pc: pc, raise: super_ctor)
-    }
-    t.Store(mut *env.vs, 2, super_ctor)
-    if !IsConstructor(env, t.Load(&*env.vs, 2)) {
-        return Resume(fp: fp, pc: pc, raise: ThrowIn(env, ErrorKind.TypeError, "Super constructor is not a constructor"))
-    }
-    var rargs := List[word.Value].New(&sc)
-    defer {
-        _ = rargs.Done()
-    }
-    for j in 0..args.Len() {
-        rargs.Push(at.Load(&*env.vs, Cast[u64](j))) else {
-            return Resume(fp: fp, pc: pc, raise: Fault(env, OutOfMemory))
-        }
-    }
-    res := Construct(env, t.Load(&*env.vs, 2), rargs.Items(), t.Load(&*env.vs, 1))
     if word.IsSentinel(res) {
         return Resume(fp: fp, pc: pc, raise: res)
     }
     t.Store(mut *env.vs, 3, res)
-    // 13.3.7.1 step 7: InitializeInstanceElements(result, activeFunction) after super() returns!
+    bound := BindSuperResult(env, fp, &ctx, &t, 3)
+    if word.IsSentinel(bound) {
+        return Resume(fp: fp, pc: pc, raise: bound)
+    }
+    // The new binding is visible to closures called by field initializers.
     if word.IsObject(t.Load(&*env.vs, 3)) {
         init_r := InitializeInstanceElements(env, &t, 3, 0)
         if word.IsSentinel(init_r) {
@@ -726,124 +438,69 @@ SuperCallAt(env: mut Env, fp: u64, pc: u32, x: &Exited, is_spread: bool): Resume
 
 // Resolves `[[HomeObject]].[[Prototype]]` for `super.prop` / `super[key]` (ECMA-262 13.3.7.3).
 SuperBaseObject(env: mut Env, fp: u64): word.Value {
-    this_v := env.vs.ReadReg(fp, 0)
-    if closure.IsTdz(this_v) {
-        return ThrowIn(env, ErrorKind.ReferenceError, "Must call super constructor in derived class before accessing 'this'")
+    ctx := ContextOf(&*env, fp)
+    this_v := ReceiverValue(env, fp, &ctx)
+    if word.IsSentinel(this_v) {
+        return this_v
     }
-    callee := env.vs.ReadFrameCell(fp, stack.CellCallee)
+    callee := LexicalCallee(&*env, fp, &ctx)
     if !word.IsObject(callee) {
         return InternalIn(env)
     }
     var home := ReadHomeObjectIn(&*env, word.RefIndex(callee))
-    if !word.IsObject(home) {
-        // Static initialization blocks and static field initializers have `[[HomeObject]] = C` (`this`).
-        if img := FrameImage(&*env.code, &*env.vs, fp) {
-            if info := lumen.ImageFunction(img.Bytes()) {
-                if info.kind == lumen.FunctionKind.StaticBlock || info.kind == lumen.FunctionKind.FieldInit {
-                    home = env.vs.ReadReg(fp, 0)
-                }
-            }
-        }
+    if !word.IsObject(home) && (ctx.flags & lumen.FlagFieldContext) != 0 {
+        // Static field initializers and blocks use the class itself.
+        home = this_v
     }
     if !word.IsObject(home) {
         return InternalIn(env)
     }
-    bv := GetPrototypeOf(env, word.RefIndex(home))
-    if word.IsSentinel(bv) {
-        return bv
-    }
-    if word.IsNull(bv) || word.IsUndefined(bv) {
-        return ThrowIn(env, ErrorKind.TypeError, "Cannot read properties of null (reading super property)")
-    }
-    return bv
+    // null is a valid base. Reject it only at GetValue or PutValue.
+    return GetPrototypeOf(env, word.RefIndex(home))
 }
 
 ReadHomeObjectIn(env: &Env, f_idx: u32): word.Value {
     return env.s.bt.CellLoadValue(env.s.c, f_idx, closure.OffFirstCapture, closure.OffHomeObject)
 }
 
-// `Op.GetSuper d, k, f`
-GetSuperAt(env: mut Env, fp: u64, x: &Exited): word.Value {
-    if x.k == NoAtom {
+// The reference base lives in operand 2. A key coercion or assignment
+// RHS may change the home object's prototype but cannot retarget this use.
+// GetValue caches a computed key for subsequent PutValue. Both operations
+// check a null base before key conversion, which may invoke arbitrary JS.
+SuperPropertyAt(env: mut Env, fp: u64, x: &Exited, keyed: bool, write: bool): word.Value {
+    if !word.IsObject(In(&*env, fp, x, 2)) {
+        return ThrowIn(env, ErrorKind.TypeError, "Cannot access property of null super base")
+    }
+    recv := SuperReceiver(env, fp)
+    if word.IsSentinel(recv) {
+        return recv
+    }
+    t := ReserveTopWith(env, &[recv, word.Undefined]) else {
+        return word.Exc
+    }
+    defer Release(env, t)
+    if keyed {
+        key_index := if write { 0 } else { 1 }
+        key := ToPropertyKey(env, In(&*env, fp, x, key_index))
+        if word.IsSentinel(key) {
+            return key
+        }
+        t.Store(mut *env.vs, 1, key)
+    } else if x.k == NoAtom {
         return InternalIn(env)
     }
-    bv := SuperBaseObject(env, fp)
-    if word.IsSentinel(bv) {
-        return bv
+    k := if keyed {
+        KeyOf(env, t.Load(&*env.vs, 1)) else err {
+            return Fault(env, err)
+        }
+    } else {
+        prop.AtomPropertyKey(env.s.Cells(), x.k)
     }
-    return GetProperty(env, word.RefIndex(bv), prop.AtomPropertyKey(env.s.Cells(), x.k), env.vs.ReadReg(fp, 0))
-}
-
-// `Op.SetSuper k, v, f`
-SetSuperAt(env: mut Env, fp: u64, x: &Exited): word.Value {
-    if x.k == NoAtom {
-        return InternalIn(env)
+    base := word.RefIndex(In(&*env, fp, x, 2))
+    if !write {
+        return GetProperty(env, base, k, t.Load(&*env.vs, 0))
     }
-    val := In(&*env, fp, x, 1)
-    t := ReserveTopWith(env, &[val, word.Undefined]) else {
-        return word.Exc
-    }
-    defer Release(env, t)
-    bv := SuperBaseObject(env, fp)
-    if word.IsSentinel(bv) {
-        return bv
-    }
-    t.Store(mut *env.vs, 1, bv)
-    r := SetProperty(env, word.RefIndex(t.Load(&*env.vs, 1)), prop.AtomPropertyKey(env.s.Cells(), x.k), t.Load(&*env.vs, 0), env.vs.ReadReg(fp, 0))
-    if word.IsSentinel(r) {
-        return r
-    }
-    if r == word.False && x.strict {
-        return ThrowIn(env, ErrorKind.TypeError, "Cannot assign to read only property of super")
-    }
-    return word.Undefined
-}
-
-// `Op.GetSuperKeyed d, key, f`
-GetSuperKeyedAt(env: mut Env, fp: u64, x: &Exited): word.Value {
-    key_v := In(&*env, fp, x, 1)
-    t := ReserveTopWith(env, &[key_v, word.Undefined]) else {
-        return word.Exc
-    }
-    defer Release(env, t)
-    pk := ToPropertyKey(env, t.Load(&*env.vs, 0))
-    if word.IsSentinel(pk) {
-        return pk
-    }
-    t.Store(mut *env.vs, 0, pk)
-    bv := SuperBaseObject(env, fp)
-    if word.IsSentinel(bv) {
-        return bv
-    }
-    t.Store(mut *env.vs, 1, bv)
-    k := KeyOf(env, t.Load(&*env.vs, 0)) else err {
-        return Fault(env, err)
-    }
-    return GetProperty(env, word.RefIndex(t.Load(&*env.vs, 1)), k, env.vs.ReadReg(fp, 0))
-}
-
-// `Op.SetSuperKeyed key, v, f`
-SetSuperKeyedAt(env: mut Env, fp: u64, x: &Exited): word.Value {
-    key_v := In(&*env, fp, x, 0)
-    val := In(&*env, fp, x, 1)
-    t := ReserveTopWith(env, &[key_v, val, word.Undefined]) else {
-        return word.Exc
-    }
-    defer Release(env, t)
-    pk := ToPropertyKey(env, t.Load(&*env.vs, 0))
-    if word.IsSentinel(pk) {
-        return pk
-    }
-    t.Store(mut *env.vs, 0, pk)
-    bv := SuperBaseObject(env, fp)
-    if word.IsSentinel(bv) {
-        return bv
-    }
-    t.Store(mut *env.vs, 2, bv)
-    k := KeyOf(env, t.Load(&*env.vs, 0)) else err {
-        return Fault(env, err)
-    }
-    r := SetProperty(env, word.RefIndex(t.Load(&*env.vs, 2)), k, t.Load(&*env.vs, 1), env.vs.ReadReg(fp, 0))
+    r := SetProperty(env, base, k, In(&*env, fp, x, 1), t.Load(&*env.vs, 0))
     if word.IsSentinel(r) {
         return r
     }
@@ -868,64 +525,86 @@ DefinePrivateAt(env: mut Env, fp: u64, x: &Exited): word.Value {
         return word.Exc
     }
     defer Release(env, t)
-    return AddPrivateOnRooted(env, &t, 0, word.RefIndex(t.Load(&*env.vs, 2)), 1, false)
+    return AddPrivateOnRooted(env, &t, 0, word.RefIndex(t.Load(&*env.vs, 2)), 1, shape.PrivateKind.Field)
 }
 
 // `Op.GetPrivate d, o, n, f` (ECMA-262 7.3.30 PrivateGet)
 GetPrivateAt(env: mut Env, fp: u64, x: &Exited): word.Value {
-    pn_w := LdCaptureAt(env, fp, Reg(x, 2))
-    o := In(&*env, fp, x, 1)
+    return ReadPrivate(env, In(&*env, fp, x, 1), In(&*env, fp, x, 2))
+}
+
+ReadPrivate(env: mut Env, o: word.Value, pn_w: word.Value): word.Value {
     if !word.IsObject(o) {
         return ThrowIn(env, ErrorKind.TypeError, "Cannot read private member from non-object")
     }
-    if !word.IsSymbol(pn_w) {
+    if !word.IsSymbol(pn_w) || !symbol.IsPrivateName(env.s.Cells(), word.RefIndex(pn_w)) {
         return InternalIn(env)
     }
-    t := ReserveTopWith(env, &[o, pn_w, word.Undefined]) else {
+    if slot := InlinePrivate(&*env, o, pn_w) {
+        if (slot.attrs & shape.AttrAccessor) == 0 { return slot.val }
+        return PrivateGetter(env, o, slot.val)
+    }
+    t := ReserveTopWith(env, &[o, pn_w]) else {
         return word.Exc
     }
     defer Release(env, t)
     p := FindPrivateOnObj(env, word.RefIndex(t.Load(&*env.vs, 0)), word.RefIndex(t.Load(&*env.vs, 1))) else {
         return ThrowIn(env, ErrorKind.TypeError, "Cannot read private member from an object whose class did not declare it")
     }
-    t.Store(mut *env.vs, 2, p.value)
-    if IsPrivateAccessorPair(&*env, t.Load(&*env.vs, 2)) {
-        getter := CaptureListAtIn(&*env, word.RefIndex(t.Load(&*env.vs, 2)), 2, 0)
-        if word.IsUndefined(getter) {
-            return ThrowIn(env, ErrorKind.TypeError, "Private accessor was defined without a getter")
-        }
-        return Call0(env, getter, t.Load(&*env.vs, 0))
+    if (p.attrs & shape.AttrAccessor) != 0 {
+        return PrivateGetter(env, t.Load(&*env.vs, 0), p.value)
     }
-    return t.Load(&*env.vs, 2)
+    return p.value
+}
+
+PrivateGetter(env: mut Env, receiver: word.Value, pair: word.Value): word.Value {
+    getter := env.s.bt.CellLoadValue(env.s.c, word.RefIndex(pair), prop.AccessorPairBytes, prop.OffGetter)
+    if word.IsUndefined(getter) {
+        return ThrowIn(env, ErrorKind.TypeError, "Private accessor was defined without a getter")
+    }
+    return Call0(env, getter, receiver)
+}
+
+PrivateSetter(env: mut Env, receiver: word.Value, pair: word.Value, val: word.Value): word.Value {
+    setter := env.s.bt.CellLoadValue(env.s.c, word.RefIndex(pair), prop.AccessorPairBytes, prop.OffSetter)
+    if word.IsUndefined(setter) {
+        return ThrowIn(env, ErrorKind.TypeError, "Private accessor was defined without a setter")
+    }
+    result := CallFunction(env, setter, receiver, &[val])
+    return if word.IsSentinel(result) { result } else { word.Undefined }
 }
 
 // `Op.SetPrivate o, n, v, f` (ECMA-262 7.3.31 PrivateSet)
 SetPrivateAt(env: mut Env, fp: u64, x: &Exited): word.Value {
-    pn_w := LdCaptureAt(env, fp, Reg(x, 1))
-    o := In(&*env, fp, x, 0)
-    v := In(&*env, fp, x, 2)
+    return WritePrivate(env, In(&*env, fp, x, 0), In(&*env, fp, x, 1), In(&*env, fp, x, 2))
+}
+
+WritePrivate(env: mut Env, o: word.Value, pn_w: word.Value, v: word.Value): word.Value {
     if !word.IsObject(o) {
         return ThrowIn(env, ErrorKind.TypeError, "Cannot write private member to non-object")
     }
-    if !word.IsSymbol(pn_w) {
+    if !word.IsSymbol(pn_w) || !symbol.IsPrivateName(env.s.Cells(), word.RefIndex(pn_w)) {
         return InternalIn(env)
     }
-    t := ReserveTopWith(env, &[o, pn_w, v, word.Undefined]) else {
+    if slot := InlinePrivate(&*env, o, pn_w) {
+        if (slot.attrs & shape.AttrAccessor) != 0 {
+            return PrivateSetter(env, o, slot.val, v)
+        }
+        if (slot.attrs & shape.AttrWritable) == 0 {
+            return ThrowIn(env, ErrorKind.TypeError, "Private method is not writable")
+        }
+        if !slot.StoreBrandedValue(mut HeapOf(mut *env.s), v) { return InternalIn(env) }
+        return word.Undefined
+    }
+    t := ReserveTopWith(env, &[o, pn_w, v]) else {
         return word.Exc
     }
     defer Release(env, t)
     p := FindPrivateOnObj(env, word.RefIndex(t.Load(&*env.vs, 0)), word.RefIndex(t.Load(&*env.vs, 1))) else {
         return ThrowIn(env, ErrorKind.TypeError, "Cannot write private member to an object whose class did not declare it")
     }
-    t.Store(mut *env.vs, 3, p.value)
-    if IsPrivateAccessorPair(&*env, t.Load(&*env.vs, 3)) {
-        setter := CaptureListAtIn(&*env, word.RefIndex(t.Load(&*env.vs, 3)), 2, 1)
-        if word.IsUndefined(setter) {
-            return ThrowIn(env, ErrorKind.TypeError, "Private accessor was defined without a setter")
-        }
-        args := [t.Load(&*env.vs, 2)]
-        res := CallFunction(env, setter, t.Load(&*env.vs, 0), &args)
-        return if word.IsSentinel(res) { res } else { word.Undefined }
+    if (p.attrs & shape.AttrAccessor) != 0 {
+        return PrivateSetter(env, t.Load(&*env.vs, 0), p.value, t.Load(&*env.vs, 2))
     }
     if (p.attrs & shape.AttrWritable) == 0 {
         return ThrowIn(env, ErrorKind.TypeError, "Private method is not writable")
@@ -941,12 +620,12 @@ SetPrivateAt(env: mut Env, fp: u64, x: &Exited): word.Value {
 
 // `Op.HasPrivate d, o, n, f` (ECMA-262 13.10.1 `#x in o`)
 HasPrivateAt(env: mut Env, fp: u64, x: &Exited): word.Value {
-    pn_w := LdCaptureAt(env, fp, Reg(x, 2))
+    pn_w := In(&*env, fp, x, 2)
     o := In(&*env, fp, x, 1)
     if !word.IsObject(o) {
         return ThrowIn(env, ErrorKind.TypeError, "Cannot use 'in' operator to search for private field in non-object")
     }
-    if !word.IsSymbol(pn_w) {
+    if !word.IsSymbol(pn_w) || !symbol.IsPrivateName(env.s.Cells(), word.RefIndex(pn_w)) {
         return InternalIn(env)
     }
     return word.BoxBool(FindPrivateOnObj(env, word.RefIndex(o), word.RefIndex(pn_w)).IsSome())

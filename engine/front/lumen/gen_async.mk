@@ -100,6 +100,7 @@ FnGen.EmitAsyncIterCloseCore(mut self, rec: u32): GenError!void {
     try self.JumpIfNullish(fn_r, scratch, done_close)
     try self.S4(ops.Op.Call, OpReg(scratch), OpReg(fn_r), OpReg(rec), OpRegRun(self.temp_base + self.temp_top, 0))
     try self.EmitAwaitReg(scratch, scratch)
+    try self.E1(ops.Op.CheckIterResult, OpReg(scratch))
     try self.Bind(done_close)
     self.Free(scratch)
     self.Free(fn_r)

@@ -5,7 +5,7 @@
 import std.fs
 
 test "oct_header parses api.mk and emits conditional mk_start macros (L-169, L-170)" (sys: &System) {
-    sample_api := "export const OctOk: i32 = 0\nexport const OctOutOfMemory: i32 = 4\n/// c: #define OCT_ABI_VERSION (1)\n/// c: typedef int32_t oct_status;\n/// c: typedef uint64_t oct_value;\nexport extern OctAbiVersion(): u32 {\n    return 1\n}\nexport extern MkPanicHook(info: &runtime.PanicInfo) {\n    _ = info\n}\nexport extern oct_engine_main(ctx: *u8): i32 {\n    return 0\n}\n"
+    sample_api := "export const OctOk: i32 = 0\nexport const OctOutOfMemory: i32 = 4\n/// c: #define OCT_ABI_VERSION (2)\n/// c: typedef int32_t oct_status;\n/// c: typedef uint64_t oct_value;\nexport extern OctAbiVersion(): u32 {\n    return 2\n}\nexport extern MkPanicHook(info: &runtime.PanicInfo) {\n    _ = info\n}\nexport extern oct_engine_main(ctx: *u8): i32 {\n    return 0\n}\n"
 
     model := ParseApiMk(sys.arena, sample_api).Must()
     Assert(model.consts.Len() == 2)
@@ -19,7 +19,7 @@ test "oct_header parses api.mk and emits conditional mk_start macros (L-169, L-1
 
     // With octavianjs_mk_start declared in octavianjs.h -> macros emitted.
     with_start := GenerateOctavianH(sys.arena, &model, true).Must()
-    Assert(Contains(with_start, "#define OCT_ABI_VERSION (1)"))
+    Assert(Contains(with_start, "#define OCT_ABI_VERSION (2)"))
     Assert(Contains(with_start, "#define OCT_OK (0)"))
     Assert(Contains(with_start, "#define OCT_OUT_OF_MEMORY (4)"))
     Assert(Contains(with_start, "typedef int32_t oct_status;"))
@@ -48,7 +48,7 @@ test "oct_header compares prototype argument widths bidirectionally against octa
     Assert(CTypeWidth("const uint32_t *ptr") == 8)
     Assert(CTypeWidth("UnknownStruct x") == -1)
 
-    sample_api := "export extern OctAbiVersion(): u32 {\n    return 1\n}\nexport extern oct_eval_stub(a: *u8, len: u64, flag: bool, ratio: f32): i32 {\n    return 0\n}\n"
+    sample_api := "export extern OctAbiVersion(): u32 {\n    return 2\n}\nexport extern oct_eval_stub(a: *u8, len: u64, flag: bool, ratio: f32): i32 {\n    return 0\n}\n"
     model := ParseApiMk(sys.arena, sample_api).Must()
 
     good_mk := "int32_t octavianjs_mk_start(const OctavianjsMkOptions *options);\nint32_t octavianjs_mk_stop(void);\nuint32_t OctAbiVersion(void);\nint32_t oct_eval_stub(const uint8_t *a, uint64_t len, bool flag, float ratio);\nvoid MkPanicHook(const PanicInfo *info);\n"
@@ -79,7 +79,7 @@ test "oct_header CheckHeaders runs clang -Wall -Werror on standalone octavian.h 
     mk_h_path := sys.arena.Fmt("{d}/octavianjs.h", (d: scratch)).Must()
     oct_h_path := sys.arena.Fmt("{d}/octavian.h", (d: scratch)).Must()
 
-    api_src := "export const OctOk: i32 = 0\n/// c: #define OCT_ABI_VERSION (1)\n/// c: typedef int32_t oct_status;\n/// c: typedef uint64_t oct_value;\nexport extern OctAbiVersion(): u32 {\n    return 1\n}\n"
+    api_src := "export const OctOk: i32 = 0\n/// c: #define OCT_ABI_VERSION (2)\n/// c: typedef int32_t oct_status;\n/// c: typedef uint64_t oct_value;\nexport extern OctAbiVersion(): u32 {\n    return 2\n}\n"
     mk_h_src := "#ifndef MK_OCTAVIAN_H\n#define MK_OCTAVIAN_H\n#include <stdint.h>\n#include <stddef.h>\n#include <stdbool.h>\ntypedef struct OctavianjsMkOptions { uint32_t carriers; uint64_t stack_reserve; } OctavianjsMkOptions;\nint32_t octavianjs_mk_start(const OctavianjsMkOptions *options);\nint32_t octavianjs_mk_stop(void);\nuint32_t OctAbiVersion(void);\n#endif\n"
 
     fs.WriteAll(sys.io, api_path, api_src.AsBytes()).Must()

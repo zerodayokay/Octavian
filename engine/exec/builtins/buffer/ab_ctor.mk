@@ -25,14 +25,6 @@ export ToIndexU64(env: mut runtime.Env, v: word.Value): ?u64 {
     return some(Cast[u64](value.NumberValue(w)))
 }
 
-/// Resolves prototype for `new_target` against `default_ctor` (`word.Undefined` when default).
-export GetProtoFromConstructor(env: mut runtime.Env, new_target: word.Value, default_ctor: realm.IntrinsicId): word.Value {
-    if new_target == env.realm.GetIntrinsic(default_ctor) {
-        return word.Undefined
-    }
-    return runtime.GenericGetNamed(env, new_target, env.names.prototype)
-}
-
 /// Allocates a new object cell of `instance_type` (`internal_words`) with prototype `t[proto_slot]` (or `default_proto`).
 export AllocWithProto(
     env: mut runtime.Env,
@@ -139,12 +131,8 @@ export AllocateArrayBuffer(
     if has_max && byte_len > max_byte_len {
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "ArrayBuffer byteLength exceeds maxByteLength")
     }
-    effective_max := if has_max { max_byte_len } else { byte_len }
-    if byte_len > MaxBufferBytes || effective_max > MaxBufferBytes {
-        return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "ArrayBuffer allocation failed: byte length exceeds limit")
-    }
     // 3. Let obj be ? OrdinaryCreateFromConstructor(constructor, "%ArrayBuffer.prototype%", slots).
-    proto := GetProtoFromConstructor(env, t.Load(&*env.vs, ctor_slot), realm.IntrinsicId.ArrayBuffer)
+    proto := runtime.IntrinsicConstructorPrototype(env, t.Load(&*env.vs, ctor_slot), realm.IntrinsicId.ArrayBuffer, realm.IntrinsicId.ArrayBufferProto)
     if word.IsSentinel(proto) {
         return proto
     }
@@ -153,6 +141,12 @@ export AllocateArrayBuffer(
         return runtime.FailSentinel(&*env)
     }
     // 4-8. Initialize [[ArrayBufferByteLength]], [[ArrayBufferMaxByteLength]], OffBufferExt = 0, and zeroed [[ArrayBufferData]].
+    // The implementation's storage limit is checked after the observable
+    // prototype lookup, unlike the explicit maxByteLength constraint.
+    effective_max := if has_max { max_byte_len } else { byte_len }
+    if effective_max > MaxBufferBytes {
+        return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "ArrayBuffer allocation failed: byte length exceeds limit")
+    }
     meta := PackBufferMeta(byte_len, effective_max, false, has_max)
     ab_idx := word.RefIndex(t.Load(&*env.vs, out_slot))
     if !WriteBufferMeta(&*env, ab_idx, meta) || !WriteBufferExt(&*env, ab_idx, 0) {

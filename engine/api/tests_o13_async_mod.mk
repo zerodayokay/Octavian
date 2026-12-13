@@ -142,8 +142,7 @@ O13HostLoad(
     ctx: u64,
     env: mut runtime.Env,
     module_id: u32,
-    out_source: mut List[u8],
-    out_kind: mut u8,
+    payload: mut HostModuleSource,
 ): HostModuleStatus {
     _ = host
     _ = ctx
@@ -151,18 +150,18 @@ O13HostLoad(
     var src: str = ""
     if module_id == 101 {
         src = "export const baseVal: number = 7; export function getTypedVal(): number { return baseVal; }"
-        *out_kind = HostModuleKindTs
+        payload.kind = HostModuleKind.Ts
     } else if module_id == 102 {
         src = "{\"factor\": 10, \"label\": \"oct\"}"
-        *out_kind = HostModuleKindJson
+        payload.kind = HostModuleKind.Json
     } else if module_id == 103 {
         src = "export const dynVal = 77;"
-        *out_kind = HostModuleKindJs
+        payload.kind = HostModuleKind.Js
     } else {
         return HostModuleStatus.Unsupported
     }
     for b in src.AsBytes() {
-        out_source.Push(b) else { return HostModuleStatus.Unsupported }
+        payload.bytes.Push(b) else { return HostModuleStatus.Unsupported }
     }
     return HostModuleStatus.Ok
 }
@@ -358,7 +357,7 @@ BodyPromisesEventLoopAsyncCtx(w: mut Inside, c_ref: mut &O13AsyncCase) {
     w.ReleasePromise(h1)
 
     c.host.current_ctx.Store(0, atomic.Release)
-    w.DrainMicrotasks() else {
+    w.MicrotaskCheckpoint() else {
         p.Check(false)
         return
     }
@@ -406,7 +405,7 @@ BodyPromisesEventLoopAsyncCtx(w: mut Inside, c_ref: mut &O13AsyncCase) {
         p.Check(false)
         return
     }
-    w.DrainMicrotasks() else {
+    w.MicrotaskCheckpoint() else {
         p.Check(false)
         return
     }
@@ -445,7 +444,7 @@ BodyModulesAndCsp(w: mut Inside, c_ref: mut &O13AsyncCase) {
     // 1. Evaluate an ESM entry importing a `.ts` module, a `.json` module, `import.meta.url`, and dynamic `import`.
     mod_src := "import { getTypedVal } from './math.ts';\nimport cfg from './config.json' with { type: 'json' };\nglobalThis.modRes = getTypedVal() * cfg.factor;\nglobalThis.metaUrl = import.meta.url;\nglobalThis.dynP = import('./dyn.js');\n"
 
-    _ = w.EvalModule("entry.mjs", mod_src) else {
+    _ = w.EvalModule("entry.mjs", mod_src, 0) else {
         p.Check(false)
         return
     }
@@ -453,7 +452,7 @@ BodyModulesAndCsp(w: mut Inside, c_ref: mut &O13AsyncCase) {
         p.Check(false)
         return
     }
-    w.DrainMicrotasks() else {
+    w.MicrotaskCheckpoint() else {
         p.Check(false)
         return
     }

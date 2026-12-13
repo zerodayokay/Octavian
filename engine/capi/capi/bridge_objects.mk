@@ -682,13 +682,12 @@ CapiHostNativeTrampoline(env: mut octavian.NativeEnv, fp: u64): octavian.Value {
 BridgeFunctionNewBody(ctx: mut InsideCtx, arg: InsideCallArg): i32 {
     if !ValidAlignedPtr(arg.ptr2, 8) || !ValidAlignedPtr(arg.ptr3, 8) { return StInvalidArgument }
     if arg.u64_arg == 0 { return StInvalidArgument }
-    sz := ReadAt[u32](arg.ptr2, 0)
-    if sz < 24 { return StInvalidArgument }
-    if sz > 32 { return StVersion }
+    layout := LayoutStatus(ReadAt[u32](arg.ptr2, 0), FunctionDescSize)
+    if layout != StOk { return layout }
     arity := ReadAt[u32](arg.ptr2, 4)
     name_ptr := ReadAt[*u8](arg.ptr2, 8)
     name_len := ReadAt[uint](arg.ptr2, 16)
-    flags := if sz >= 28 { ReadAt[u32](arg.ptr2, 24) } else { u32(0) }
+    flags := ReadAt[u32](arg.ptr2, 24)
     if name_len > 256 || (name_len > 0 && PtrAddr(name_ptr) == 0) { return StInvalidArgument }
     name_s := if name_len == 0 {
         ""

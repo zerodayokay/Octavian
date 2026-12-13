@@ -345,7 +345,7 @@ view struct RtCaptureSink {
 }
 
 impl lumen.RecordSink for RtCaptureSink {
-    Make(mut self, rec: &lumen.CodeRecord): lumen.LumenError!u32 {
+    Make(mut self, rec: &lumen.CodeRecord, body_id: u32): lumen.LumenError!u32 {
         img := try lumen.WriteImage(self.a, rec)
         self.imgs.Push(img) else {
             fail OutOfMemory
@@ -515,12 +515,12 @@ BodyRtConstImageAndEdgeCases(env: mut runtime.Env, a: &Arena, ck: mut string.Che
     ck.That(SharedGetKeyed(env, t.Load(&*env.vs, 4), word.BoxInt32(8_765_432)) == word.Undefined)
     ck.That(env.atoms.Find(env.s.Cells(), &miss_probe, miss_info.Key(env.s.secret)).IsNone())
 
-    // 4. GcLarge SharedArray (>8 KiB: 1200 elements), out-of-range / negative / float / NaN index handling, invalid NewSharedStructIn target.
-    large_sa := NewSharedArrayIn(env, 1200)
+    // 4. GcLarge SharedArray, out-of-range / negative / float / NaN index handling, invalid NewSharedStructIn target.
+    large_sa := NewSharedArrayIn(env, 2048)
     t.Store(mut *env.vs, 5, large_sa)
     ck.That((env.s.bt.CellLoadGc(env.s.c, word.RefIndex(large_sa), cage.CellHeaderBytes) & (cage.GcPublic | cage.GcLarge)) == (cage.GcPublic | cage.GcLarge))
-    ck.That(SharedSetKeyed(env, t.Load(&*env.vs, 5), word.BoxInt32(1199), word.Box(4.25), true) == word.Box(4.25))
-    ck.That(SharedGetKeyed(env, t.Load(&*env.vs, 5), word.BoxInt32(1199)) == word.Box(4.25))
+    ck.That(SharedSetKeyed(env, t.Load(&*env.vs, 5), word.BoxInt32(2047), word.Box(4.25), true) == word.Box(4.25))
+    ck.That(SharedGetKeyed(env, t.Load(&*env.vs, 5), word.BoxInt32(2047)) == word.Box(4.25))
     ck.That(SharedGetKeyed(env, t.Load(&*env.vs, 5), word.BoxInt32(-1)) == word.Undefined)
     ck.That(SharedGetKeyed(env, t.Load(&*env.vs, 5), word.Box(1.5)) == word.Undefined)
     ck.That(IsExcKind(&*env, SharedSetKeyed(env, t.Load(&*env.vs, 5), word.BoxInt32(-1), word.BoxInt32(1), true), runtime.ErrorKind.TypeError))

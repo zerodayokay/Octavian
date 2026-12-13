@@ -230,8 +230,7 @@ Copier.Evacuate(mut self, idx: u32, r: &trusted.CellReader, gc: u8): u32 {
     if self.pub_target.active && self.pub_target.listed.Has(&idx) {
         to = self.AllocPublishedCopy(bytes)
         if to != 0 && self.CopyCellToPublic(idx, to, r, bytes, gc) {
-            _ = self.bt.CellStoreShapeId(self.c, idx, bytes, to)
-            _ = self.bt.CellFetchOrGc(self.c, idx, bytes, cage.GcForwarded)
+            if !r.PublishForward(to) { self.Corrupt() }
             if self.lists.weak.eph_active {
                 self.lists.weak.eph.OnKeyLive(idx)
             }
@@ -269,8 +268,7 @@ Copier.Evacuate(mut self, idx: u32, r: &trusted.CellReader, gc: u8): u32 {
         return idx
     }
     // O6: the new index into the shape-id field, then `forwarded` (a fetch-or after the index store).
-    _ = self.bt.CellStoreShapeId(self.c, idx, bytes, to)
-    _ = self.bt.CellFetchOrGc(self.c, idx, bytes, cage.GcForwarded)
+    if !r.PublishForward(to) { self.Corrupt() }
     if self.lists.weak.eph_active {
         self.lists.weak.eph.OnKeyLive(idx)
     }
@@ -290,7 +288,7 @@ Copier.Evacuate(mut self, idx: u32, r: &trusted.CellReader, gc: u8): u32 {
 Copier.CopyCell(mut self, from: u32, to: u32, r: &trusted.CellReader, bytes: u64, gc: u8, promoted: bool): bool {
     kept := gc & (0xFF ^ (cage.GcForwarded | cage.GcRemembered | cage.GcAged))
     new_gc := if promoted { kept | cage.GcBarrier } else { kept | cage.GcAged }
-    return CopyCellBytes(self.c, &*self.bt, from, to, r, bytes, new_gc)
+    return self.bt.CopyEvacuated(self.c, from, to, r, bytes, new_gc)
 }
 
 /// Allocates a PC2 public pinned copy slot for a nursery cell listed in H7 Step 3.
@@ -307,7 +305,7 @@ Copier.CopyCellToPublic(mut self, from: u32, to: u32, r: &trusted.CellReader, by
     extra: u8 = if self.pub_target.pub_alloc.Backstop() || (self.agent_cx.stress & barrier.StressBarrierSlow) != 0 { cage.GcBarrier } else { 0 }
     kept := gc & (0xFF ^ (cage.GcForwarded | cage.GcRemembered | cage.GcAged | cage.GcBarrier))
     new_gc := kept | cage.GcPublic | cage.GcPinned | extra
-    return CopyCellBytes(self.c, &*self.bt, from, to, r, bytes, new_gc)
+    return self.bt.CopyEvacuated(self.c, from, to, r, bytes, new_gc)
 }
 
 /// A promotion target in old space (AL4), 0 when old space has none.
@@ -529,7 +527,12 @@ Copier.ScanRange(mut self, idx: u32, limit: u32, from: u64, to: u64, old: bool):
         return Trunc[u32](plan.bytes >> 3)
     }
     var fs := FieldForwarder(cp: mut *self, idx: idx, bytes: plan.bytes, old: old)
-    plan.Fields(from, to, mut fs)
+    if old && plan.slots == 0 && u64(plan.var_count) >= SlotsPerCard &&
+        (plan.var_kind == trusted.VarElements || plan.var_kind == trusted.VarRef32) {
+        fs.ScanStore(&r, &plan, from, to)
+    } else {
+        plan.Fields(from, to, mut fs)
+    }
     return Trunc[u32](plan.bytes >> 3)
 }
 

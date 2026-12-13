@@ -15,7 +15,7 @@ const DefaultScript = "tests/bench/empty.js"
 const DefaultSuites = "tools/bench/suites.txt"
 const DefaultMachine = "tools/bench/machine.txt"
 const DefaultPeers = "tools/bench/peers.txt"
-const DefaultResults = "tests/bench/RESULTS.md"
+const DefaultResults = "tests/bench/local-results.md"
 
 // The default mk command: the wrapper that enforces the pinned compiler version.
 const DefaultMk = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tools/mk.ps1"]

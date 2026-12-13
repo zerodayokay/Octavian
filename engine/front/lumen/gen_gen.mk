@@ -44,7 +44,7 @@ IsAsyncFnKind(kind: prism.FunctionKind): bool {
     }
 }
 
-// Emits a `Yield` or `Await` instruction with the next sequential suspend-table row index and
+// Emits a `Yield`, `YieldResult` or `Await` with the next sequential suspend-table row index and
 // records its instruction index and active register watermark for FinishSuspends.
 FnGen.EmitSuspend(mut self, op: ops.Op, dst: u32, src: u32): GenError!void {
     s_idx := Trunc[u32](self.suspend_instrs.Len())
@@ -91,17 +91,12 @@ FnGen.EmitResumeDispatch(mut self, dst: u32, is_async_gen: bool): GenError!void 
     mode := try self.Temp()
     rval := try self.Temp()
     try self.E2(ops.Op.GenResumeMode, OpReg(mode), OpReg(rval))
-    not_next := try self.Label()
-    after := try self.Label()
+    normal := try self.Label()
     k_reg := try self.Temp()
 
-    try self.E2(ops.Op.LdInt, OpReg(k_reg), OpImm(ResumeNext))
-    try self.S3(ops.Op.StrictEq, OpReg(k_reg), OpReg(mode), OpReg(k_reg))
-    try self.CondJump(ops.Op.JmpFalse, k_reg, not_next)
-    try self.Move(dst, rval)
-    try self.Jump(after)
-
-    try self.Bind(not_next)
+    // Next is the sole zero case. Both abrupt paths terminate, so Next
+    // can jump straight to the move without writing dst on an exception.
+    try self.CondJump(ops.Op.JmpFalse, mode, normal)
     is_ret := try self.Label()
     try self.E2(ops.Op.LdInt, OpReg(k_reg), OpImm(ResumeThrow))
     try self.S3(ops.Op.StrictEq, OpReg(k_reg), OpReg(mode), OpReg(k_reg))
@@ -115,7 +110,8 @@ FnGen.EmitResumeDispatch(mut self, dst: u32, is_async_gen: bool): GenError!void 
     }
     try self.ReturnFromReg(rval)
 
-    try self.Bind(after)
+    try self.Bind(normal)
+    try self.Move(dst, rval)
     self.Free(k_reg)
     self.Free(rval)
     self.Free(mode)
@@ -241,12 +237,10 @@ FnGen.EmitYieldStar(mut self, n: prism.AstNode, dst: ?u32): GenError!Val {
     if is_async_gen {
         try self.EmitAwaitReg(inner, inner)
     }
+    try self.E1(ops.Op.CheckIterResult, OpReg(inner))
     try self.S3(ops.Op.GetNamed, OpReg(flag), OpReg(inner), try self.KnownAtomK(self.atoms.done, "done"))
     try self.CondJump(ops.Op.JmpFalse, flag, do_yield)
     try self.S3(ops.Op.GetNamed, OpReg(arg_r), OpReg(inner), try self.KnownAtomK(self.atoms.value, "value"))
-    if is_async_gen {
-        try self.EmitAwaitReg(arg_r, arg_r)
-    }
     try self.ReturnFromReg(arg_r)
 
     // Missing `.return`: complete with sent value (step 7.c.iv).
@@ -258,17 +252,23 @@ FnGen.EmitYieldStar(mut self, n: prism.AstNode, dst: ?u32): GenError!Val {
 
     // Check inner.done; if true, yield* evaluates to inner.value.
     try self.Bind(check_res)
+    try self.E1(ops.Op.CheckIterResult, OpReg(inner))
     try self.S3(ops.Op.GetNamed, OpReg(flag), OpReg(inner), try self.KnownAtomK(self.atoms.done, "done"))
     try self.CondJump(ops.Op.JmpTrue, flag, finish)
 
-    // Yield inner.value, receive next (mode, sent) directly, and loop back to head.
+    // AsyncGeneratorYield receives IteratorValue without another Await.
+    // GeneratorYield forwards the object, leaving value access to its caller.
     try self.Bind(do_yield)
-    try self.S3(ops.Op.GetNamed, OpReg(arg_r), OpReg(inner), try self.KnownAtomK(self.atoms.value, "value"))
     if is_async_gen {
-        try self.EmitAwaitReg(arg_r, arg_r)
+        try self.S3(ops.Op.GetNamed, OpReg(arg_r), OpReg(inner), try self.KnownAtomK(self.atoms.value, "value"))
+        try self.EmitSuspend(ops.Op.Yield, sent, arg_r)
+    } else {
+        try self.EmitSuspend(ops.Op.YieldResult, sent, inner)
     }
-    try self.EmitSuspend(ops.Op.Yield, sent, arg_r)
     try self.E2(ops.Op.GenResumeMode, OpReg(mode), OpReg(sent))
+    if is_async_gen {
+        try self.UnwrapDelegateReturn(mode, sent, flag)
+    }
     try self.LoopTo(head)
 
     // Delegation complete: result is inner.value.
@@ -278,6 +278,28 @@ FnGen.EmitYieldStar(mut self, n: prism.AstNode, dst: ?u32): GenError!Val {
     self.FreeFrom(rec)
     self.Release(iter_obj)
     return res
+}
+
+// ECMA-262 AsyncGeneratorUnwrapYieldResumption (sec-asyncgeneratorunwrapyieldresumption)
+// Await a return completion before looking up the delegate's method.
+// A rejection resumes delegation as a throw, including its cleanup rules.
+FnGen.UnwrapDelegateReturn(mut self, mode: u32, sent: u32, flag: u32): GenError!void {
+    start := try self.Label()
+    end := try self.Label()
+    rejected := try self.Label()
+    after := try self.Label()
+    try self.E2(ops.Op.LdInt, OpReg(flag), OpImm(ResumeReturn))
+    try self.S3(ops.Op.StrictEq, OpReg(flag), OpReg(mode), OpReg(flag))
+    try self.CondJump(ops.Op.JmpFalse, flag, after)
+    try self.Bind(start)
+    try self.EmitAwaitReg(sent, sent)
+    try self.Bind(end)
+    try self.Jump(after)
+    try self.Bind(rejected)
+    try self.E2(ops.Op.GetPending, OpReg(flag), OpReg(sent))
+    try self.E2(ops.Op.LdInt, OpReg(mode), OpImm(ResumeThrow))
+    try self.cb.AddHandler(start, end, rejected, HandlerKind.Catch)
+    try self.Bind(after)
 }
 
 // Jumps to `target` when `val_reg` is strictly `undefined` or strictly `null` (using `scratch`).

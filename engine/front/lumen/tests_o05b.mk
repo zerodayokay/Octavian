@@ -17,6 +17,8 @@ test "O05B generators: function*, methods, initial suspend, yield, yield*, and s
     Assert(rec.kind == FunctionKind.Generator)
     Assert(try HasOp(&rec, ops.Op.GenStart))
     Assert(try HasOp(&rec, ops.Op.Yield))
+    Assert(try HasOp(&rec, ops.Op.CheckIterResult))
+    Assert(try HasOp(&rec, ops.Op.YieldResult))
     Assert(try HasOp(&rec, ops.Op.GenResumeMode))
     Assert(try HasOp(&rec, ops.Op.GetIterator))
     Assert(try HasOp(&rec, ops.Op.ThrowTypeError))
@@ -104,6 +106,7 @@ test "O05B ES modules: imports, exports, re-exports, import.meta, dynamic import
     Assert(try HasOp(&root, ops.Op.LdModuleVar))
     Assert(try HasOp(&root, ops.Op.StModuleVar))
     Assert(try HasOp(&root, ops.Op.DynamicImport))
+    Assert(try HasOp(&root, ops.Op.ModuleBody))
     Assert(try HasOp(&root, ops.Op.Await))
     Assert(root.suspends.Len() == 1)
 

@@ -18,6 +18,15 @@ import oct_object.realm
 import oct_object.shape
 import oct_object.string
 
+// Provide the same traced arguments as a bind frame for lower-level call tests.
+NewBoundFunction(env: mut Env, target: word.Value, bound_this: word.Value, args: []word.Value): word.Value {
+    t := ReserveTopWith2(env, &[target, bound_this, word.Undefined], args) else {
+        return word.Exc
+    }
+    defer Release(env, t)
+    return BindRooted(env, &t, t.fp, t.first +% 3, Trunc[u32](Cast[u64](args.Len())))
+}
+
 // The native functions of the runtime's test cluster (RegisterNatives in the fixture): function entry
 // `env.natives.Index(i)` calls TestNatives[i].
 

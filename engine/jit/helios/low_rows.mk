@@ -303,6 +303,8 @@ export interface LowSource {
     RayPropSite(&self, fn_index: u32, pc: u32, key_atom: u32): ?ic.PropIcSite
     /// Live Ray `KeyedIcSite` feedback for `(fn_index, pc)`, or none.
     RayKeyedSite(&self, fn_index: u32, pc: u32): ?ic.KeyedIcSite
+    /// A one-item packed push seen by the current agent, if available.
+    PackedPushSite(&self): ?ic.PackedPush
     /// Live EX8/VC7 global cell state for `(fn_index, pc, key_atom)`, or none.
     GlobalInfo(&self, fn_index: u32, pc: u32, key_atom: u32): ?LowGlobalInfo
     /// Live `ShapeSpace` classification of `shape_id`.
@@ -311,6 +313,8 @@ export interface LowSource {
     ObjectBoilerplateShape(&self, blueprint_shape: u32): ?u32
     /// Inline `BrandSlot` accessor feedback for `(fn_index, pc)`, or none.
     BrandAccessor(&self, fn_index: u32, pc: u32): ?LowBrandAccessor
+    /// The unshadowed intrinsic TypedArray length path, if observed.
+    ViewLength(&self, key_atom: u32, entry: &ic.PropIcEntry): ?LowViewLength
     /// Direct JS fast-entry descriptor for non-inlined target `target`, or none.
     JsFastTarget(&self, target: u32): ?LowJsFast
     /// Live `Atomics` call-site feedback for `(fn_index, pc)`, or none.
@@ -377,6 +381,10 @@ impl LowSource for LowStubSource {
         return none
     }
 
+    PackedPushSite(&self): ?ic.PackedPush {
+        return none
+    }
+
     GlobalInfo(&self, fn_index: u32, pc: u32, key_atom: u32): ?LowGlobalInfo {
         _ = fn_index
         _ = pc
@@ -391,6 +399,12 @@ impl LowSource for LowStubSource {
 
     ObjectBoilerplateShape(&self, blueprint_shape: u32): ?u32 {
         _ = blueprint_shape
+        return none
+    }
+
+    ViewLength(&self, key_atom: u32, entry: &ic.PropIcEntry): ?LowViewLength {
+        _ = key_atom
+        _ = entry
         return none
     }
 

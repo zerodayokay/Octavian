@@ -216,16 +216,16 @@ function makeChain(n) {
         return false
     }
     saved_stress := w.env.s.agent_cx.stress
-    w.env.s.agent_cx.stress = saved_stress | halo.StressNurseryEverySafepoint | halo.StressVerifyHeap
+    SetTestStress(w, saved_stress | halo.StressNurseryEverySafepoint | halo.StressVerifyHeap)
     w.env.s.agent_cx.collect_due = 1
     col_before := runtime.CollectionCount(&w.env)
     r1 := w.Eval("o12b-gc-stress.js", "makeChain(50) + makeChain(40);") else {
-        w.env.s.agent_cx.stress = saved_stress
+        SetTestStress(w, saved_stress)
         w.env.s.agent_cx.collect_due = 0
         _ = TierSetGcPolicy(&w.env, false, false)
         return false
     }
-    w.env.s.agent_cx.stress = saved_stress
+    SetTestStress(w, saved_stress)
     w.env.s.agent_cx.collect_due = 0
     _ = TierSetGcPolicy(&w.env, false, false)
     *stage = 4

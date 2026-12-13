@@ -4,6 +4,7 @@
 
 import cell
 import elements
+import oct_heap.cage
 import oct_heap.trusted
 import oct_heap.word
 import oct_platform.vm
@@ -41,6 +42,11 @@ export const OffFirstCapture: u64 = 40
 /// The most captures a function holds inline (CL1, section 3.1; a target): one with more holds them in a capture
 /// block named by its one capture word (CL7).
 export const MaxInlineCaptures: u32 = 64
+
+/// The class constructor appends one traced slot for its instance element
+/// definitions, after all inline lexical captures or the CL7 overflow word.
+/// Neither Lumen capture numbers nor native capture offsets change.
+export const MaxClassCaptures: u32 = MaxInlineCaptures + 1
 
 /// No initial slot values: `NewObjectCell` fills every inline slot with `undefined`.
 export const NoSlots: [0]word.Value = []
@@ -114,7 +120,8 @@ export NewFunction(
     captures: []word.Value,
 ): vm.Error!u32 {
     k := Trunc[u32](Cast[u64](captures.Len()))
-    if !cell.IsFunctionType(rec.instance_type) || k > MaxInlineCaptures || u32(rec.internal_words) != FunctionInternalWords(k) {
+    limit := if rec.instance_type == cell.InstanceClassConstructor { MaxClassCaptures } else { MaxInlineCaptures }
+    if !cell.IsFunctionType(rec.instance_type) || k > limit || u32(rec.internal_words) != FunctionInternalWords(k) {
         fail vm.RangeError
     }
     if home != word.Undefined && !word.IsObject(home) {
@@ -191,27 +198,33 @@ export LoadCapture(h: &elements.ObjectHeap, f: u32, k: u32, j: u32): word.Value 
 }
 
 /// Returns capture word `j` of function `f`, transparently handling both inline captures (`k <= MaxInlineCaptures`)
-/// and overflow capture blocks (`k == 1` holding an `InstanceInternalCaptureList` cell, CL7).
-export LoadCaptureAny(h: &elements.ObjectHeap, f: u32, j: u32): word.Value {
-    k := CaptureCount(h, f)
+/// and overflow capture blocks (CL7). An overflowing class also has its instance
+/// definitions at slot 1. A constructor with no lexical captures never reads slot 0 here.
+export LoadCaptureAny(c: &cage.Cage, bt: &trusted.BlockTable, f: u32, j: u32): word.Value {
+    k := bt.CellLoadRef32(c, f, OffHomeObject, OffCaptureCount)
     if k == 0 {
         return word.Undefined
     }
-    if k == 1 {
-        cap0 := LoadCapture(h, f, 1, 0)
-        if word.IsObject(cap0) && h.ShapeId(word.RefIndex(cap0)) == CaptureListLayout {
-            list := word.RefIndex(cap0)
-            n := CaptureListLen(h, list)
-            if j >= n {
-                return word.Undefined
+    if k <= 2 {
+        first := bt.CellLoadValue(c, f, CaptureOffset(k), OffFirstCapture)
+        if word.IsObject(first) {
+            list := word.RefIndex(first)
+            if bt.CellLoadShapeId(c, list, cage.CellHeaderBytes) == CaptureListLayout {
+                n := bt.CellLoadRef32(c, list, OffCaptureListWords, OffCaptureListCount)
+                if j >= n {
+                    return word.Undefined
+                }
+                return bt.CellLoadValue(c, list, CaptureListBytes(n), CaptureListBytes(j))
             }
-            return LoadCaptureListAt(h, list, n, j)
+        }
+        if j == 0 {
+            return first
         }
     }
     if j >= k {
         return word.Undefined
     }
-    return LoadCapture(h, f, k, j)
+    return bt.CellLoadValue(c, f, CaptureOffset(k), CaptureOffset(j))
 }
 
 /// Returns function `f`'s function state record: its code pointer and verified bit, read through the

@@ -1,0 +1,30 @@
+{
+  "name": "octavian-docs",
+  "private": true,
+  "description": "Octavian's reference manual and guides, built from doc/",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": "^22.12.0 || >=24"
+  },
+  "scripts": {
+    "dev": "vitepress dev --host 127.0.0.1",
+    "build": "vitepress build",
+    "preview": "vitepress preview --host 127.0.0.1",
+    "typecheck": "vue-tsc --noEmit",
+    "check:links": "node .vitepress/scripts/check-links.mjs",
+    "check": "npm run typecheck && npm run build && npm run check:links"
+  },
+  "devDependencies": {
+    "@fontsource-variable/ibm-plex-sans": "5.3.1",
+    "@fontsource-variable/newsreader": "5.3.1",
+    "@fontsource/ibm-plex-mono": "5.3.2",
+    "@types/node": "^22.19.0",
+    "parse5": "^8.0.0",
+    "shiki": "4.6.1",
+    "typescript": "~5.9.3",
+    "vitepress": "2.0.0-alpha.21",
+    "vue": "^3.5.13",
+    "vue-tsc": "^3.1.0"
+  }
+}

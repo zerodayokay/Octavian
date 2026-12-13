@@ -679,9 +679,9 @@ Parser.InjectJsxAutoImport(mut self, mark: int): OutOfMemory!u32 {
 
     // Patch every deferred JSX helper IdentExpr node across all parsed bodies with its hygienic local atom.
     // `TsDropBody` rewinds the list past every dropped body (`B-2`); a stale reference is skipped, never indexed (G1).
-    var bmut := self.bodies.ItemsMut()
+    bmut := mut self.bodies
     for r in self.jsx_auto_refs.Items() {
-        if r.body_idx < 0 || r.body_idx >= bmut.Len() || int(r.node_idx) >= bmut[r.body_idx].nodes.Len() {
+        if r.body_idx < 0 || r.body_idx >= bmut.Len() || int(r.node_idx) >= bmut.At(r.body_idx).nodes.Len() {
             continue
         }
         atom := if r.kind == JsxAutoKindJsxs {
@@ -693,7 +693,7 @@ Parser.InjectJsxAutoImport(mut self, mark: int): OutOfMemory!u32 {
         } else {
             jsx_loc
         }
-        bmut[r.body_idx].nodes.ItemsMut()[int(r.node_idx)].a = atom
+        bmut.AtMut(r.body_idx).nodes.ItemsMut()[int(r.node_idx)].a = atom
     }
 
     src_bytes := self.opts.jsx.import_source.AsBytes()

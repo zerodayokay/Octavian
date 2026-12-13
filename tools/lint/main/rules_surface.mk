@@ -643,7 +643,7 @@ IsCodecTargetStruct(code: str, targets: []str): bool {
     return ListHas(targets, rest[0..n])
 }
 
-// ParseLockTable reads doc/concurrency.md's Lock Hierarchy table and returns each row's Lock column text.
+// ParseLockTable reads doc/concurrency.md's Lock hierarchy table and returns each row's Lock column text.
 ParseLockTable(a: &Arena, text: str): OutOfMemory!List[str] from a {
     var rows := List[str].New(a)
     lines := try SplitLines(a, text)
@@ -651,7 +651,7 @@ ParseLockTable(a: &Arena, text: str): OutOfMemory!List[str] from a {
     var in_table := false
     for raw in lines.Items() {
         line := TrimSpace(raw)
-        if HasPrefix(line, "## Lock Hierarchy") || HasPrefix(line, "### 13.3") {
+        if line == "## Lock hierarchy" {
             in_sec = true
             continue
         }
@@ -724,27 +724,7 @@ IsGenericLockStopword(low: str): bool {
     return low == "lock" || low == "the" || low == "table" || low == "mutex" || low == "spin" || low == "stripe" || low == "bucket" || low == "cluster" || low == "writer" || low == "one" || low == "any" || low == "for" || low == "atomic"
 }
 
-// ContainsPhraseWordBoundary returns true if normalized phrase `pat` occurs in `hay` on word boundaries.
-ContainsPhraseWordBoundary(hay: str, pat: str): bool {
-    hb := hay.AsBytes()
-    pb := pat.AsBytes()
-    if pb.Len() == 0 || pb.Len() > hb.Len() {
-        return false
-    }
-    limit := hb.Len() - pb.Len() + 1
-    var i := 0
-    for i < limit {
-        prev_ok := i == 0 || !IsIdentByte(hb[i - 1])
-        next_ok := i + pb.Len() == hb.Len() || !IsIdentByte(hb[i + pb.Len()])
-        if prev_ok && next_ok && BytesMatchAt(hb, i, pb) {
-            return true
-        }
-        i += 1
-    }
-    return false
-}
-
-// LockNameInTable returns true if `name` unambiguously matches a row of doc/concurrency.md's Lock Hierarchy table.
+// LockNameInTable returns true if `name` unambiguously matches a row of doc/concurrency.md's Lock hierarchy table.
 LockNameInTable(a: &Arena, name: str, lock_rows: []str): OutOfMemory!bool {
     norm_name := TrimSpace(try NormalizeLockText(a, name))
     if norm_name.Len() < 3 || IsGenericLockStopword(norm_name) {
@@ -752,7 +732,7 @@ LockNameInTable(a: &Arena, name: str, lock_rows: []str): OutOfMemory!bool {
     }
     for row in lock_rows {
         norm_row := try NormalizeLockText(a, row)
-        if ContainsPhraseWordBoundary(norm_row, norm_name) {
+        if TrimSpace(norm_row) == norm_name {
             return true
         }
     }
@@ -785,7 +765,7 @@ CheckLockTableFile(a: &Arena into findings, sf: &SourceFile, lock_rows: []str, f
             if mark.Len() == 0 {
                 try AddFinding(a, findings, "lock-table", sf.rel_path, idx + 1, "CS18: lock declaration lacks `// lock <name>` mark")
             } else if !(try LockNameInTable(a, mark, lock_rows)) {
-                msg := try a.Fmt("CS18: lock `{n}` is not in doc/concurrency.md Lock Hierarchy table", (n: mark))
+                msg := try a.Fmt("CS18: lock `{n}` is not in doc/concurrency.md Lock hierarchy table", (n: mark))
                 try AddFinding(a, findings, "lock-table", sf.rel_path, idx + 1, msg)
             }
         }

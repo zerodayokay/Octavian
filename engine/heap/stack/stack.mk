@@ -32,8 +32,13 @@ export const CellCallerVmSp: u64 = 0
 /// Lumen frame cell 1: tagged function index carrying native-marker and args-only bits (untraced, CT1, CT1.1, CT1.2).
 export const CellCodeRecord: u64 = 1
 
-/// Lumen frame cell 2: return state (Ray call bytecode offset or native exit/entry record address; untraced, CT1).
+/// Lumen frame cell 2 holds the caller bytecode PC in the low word.
+/// A native marker alone uses this cell for the entry record (CT1).
 export const CellReturnState: u64 = 2
+
+/// An OSR continuation sits above a native marker and the suspended
+/// copy of its own Ray activation. Only one is a logical JS frame.
+export const ReturnOsrCopy: u64 = 1 << 32
 
 /// Lumen frame cell 3: actual argument count argc, untagged (untraced, CT1).
 export const CellArgc: u64 = 3

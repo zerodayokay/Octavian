@@ -1,5 +1,5 @@
 // Why: ECMA-262 private fields, methods, accessors, and class brands require shape transitions and lookups isolated from public property rules.
-// What: AttrPrivateField, AttrPrivateBrand, PrivateFault, PrivateFind, PrivateAdd, PrivateEdge, and ShapeSpace methods FindPrivate, CheckPrivateAdd, and AddPrivate.
+// What: PrivateKind, PrivateAttrs, PrivateFault, PrivateFind, PrivateAdd, PrivateEdge, and ShapeSpace methods FindPrivate, CheckPrivateAdd, and AddPrivate.
 // How: stores private entries as ordinary shape descriptors keyed by private-name cell indices, keeping them unaffected by seal/freeze and never walking prototypes.
 
 import oct_heap.trusted
@@ -17,8 +17,25 @@ import oct_platform.vm
 /// `EffectiveAttrs`).
 export const AttrPrivateField: u8 = AttrPrivate | AttrWritable
 
-/// Attributes of a brand (PN3): a key that the class's private methods and accessors check, whose slot holds nothing.
+/// A method is read-only. An accessor uses the same immutable pair as an
+/// ordinary descriptor, identifiable on both fast and dictionary objects.
 export const AttrPrivateBrand: u8 = AttrPrivate
+
+/// How the private descriptor stores and accesses its value.
+export enum PrivateKind {
+    Field
+    Method
+    Accessor
+}
+
+/// Attributes used by both the descriptor transition and the property table.
+export PrivateAttrs(kind: PrivateKind): u8 {
+    return match kind {
+        PrivateKind.Field { AttrPrivateField }
+        PrivateKind.Method { AttrPrivateBrand }
+        PrivateKind.Accessor { AttrPrivate | AttrAccessor }
+    }
+}
 
 /// Why a private-element step throws its TypeError (PN2, PN3): the status the runtime turns into the exception, as
 /// `exotic.GlobalWriteStatus` does for global bindings.
@@ -52,12 +69,9 @@ export struct PrivateAdd {
     export fault: PrivateFault
 }
 
-/// The edge that adds private name `name` (S11): a field, or a class's brand (PN3).
-/// OCT: PN3 gives a brand no slot ("location none"); here it takes slot n as every add does, because S13's verifier,
-/// DeriveChild and the property layer number a shape's slots by its descriptors (slot = descriptor index). The slot is
-/// never read or written directly.
-export PrivateEdge(name: u32, brand: bool): trusted.ShapeEdge {
-    return trusted.ShapeEdge(kind: EdgeAddPrivate, attrs: if brand { AttrPrivateBrand } else { AttrPrivateField }, key: u64(name))
+/// The private descriptor records whether the value is a field, method or accessor.
+export PrivateEdge(name: u32, kind: PrivateKind): trusted.ShapeEdge {
+    return trusted.ShapeEdge(kind: EdgeAddPrivate, attrs: PrivateAttrs(kind), key: u64(name))
 }
 
 // ECMA-262 7.3.26 PrivateElementFind (sec-privateelementfind)
@@ -101,18 +115,18 @@ export ShapeSpace.CheckPrivateAdd(&self, shape_id: u32, name: u32, name_hash: u3
 
 // ECMA-262 7.3.27 PrivateFieldAdd (sec-privatefieldadd)
 // ECMA-262 7.3.28 PrivateMethodOrAccessorAdd (sec-privatemethodoraccessoradd)
-/// PrivateFieldAdd (`brand` false) or PrivateMethodOrAccessorAdd's add of the class's brand (`brand` true, PN3) on
+/// PrivateFieldAdd or PrivateMethodOrAccessorAdd (PN3) on
 /// shape `shape_id` of a fast object, for `agent`, which owns the child (S12): the child shape and its slot, or the
 /// TypeError's fault with nothing changed. The child is interned (S11): from a cluster shape it is in the agent's
 /// overlay and copies the parent's descriptors, from an agent-local one in that shape's own table. The value's store
-/// into the slot (a field's initial value; nothing for a brand) and the shape-id write are the property layer's.
+/// into the slot (a field, method or accessor pair) and the shape-id write are the property layer's.
 export ShapeSpace.AddPrivate(
     &self,
     agent: &AgentShapes,
     shape_id: u32,
     name: u32,
     name_hash: u32,
-    brand: bool,
+    kind: PrivateKind,
     proposals: bool,
 ): vm.Error!PrivateAdd {
     // 1. If the host is a web browser, then a. Perform ? HostEnsureCanAddPrivateElement(O).
@@ -130,7 +144,7 @@ export ShapeSpace.AddPrivate(
         return PrivateAdd(shape: shape_id, slot: 0, fault: fault)
     }
     // 4. Append the PrivateElement to O.[[PrivateElements]]: the add-private edge, whose descriptor takes slot n (S13).
-    child := try self.Transition(some(agent), shape_id, PrivateEdge(name, brand), true)
+    child := try self.Transition(some(agent), shape_id, PrivateEdge(name, kind), true)
     // 5. Return unused.
     return PrivateAdd(shape: child, slot: u32(v.prop_count), fault: PrivateFault.None)
 }

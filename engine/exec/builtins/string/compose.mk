@@ -200,12 +200,51 @@ export StringProtoPadEnd(env: mut runtime.Env, fp: u64): word.Value {
 export StringFromCharCode(env: mut runtime.Env, fp: u64): word.Value {
     // The argument count, read before the builder's reservation counts its temporaries in cell 3.
     argc := runtime.ArgCount(&*env, fp)
+    // Integer primitives need no user coercions. Handle a character or
+    // surrogate pair without setting up an entire balanced rope builder.
+    if argc == 1 || argc == 2 {
+        a := runtime.Arg(&*env, fp, 0)
+        arg_b := runtime.Arg(&*env, fp, 1)
+        if word.IsInt32(a) && (argc == 1 || word.IsInt32(arg_b)) {
+            first := Trunc[u16](word.UnboxInt32(a))
+            second := if argc == 2 { Trunc[u16](word.UnboxInt32(arg_b)) } else { u16(0) }
+            return ShortCharCodes(env, first, second, argc == 2)
+        }
+    }
     // 1. Let result be the empty String.
     var b := NewBuilder(fp)
     defer b.ReleaseTemps(env)
     done := FromCharCodeInto(env, fp, argc, mut b)
     // 3. Return result.
     return b.End(env, done)
+}
+
+const ScalarBytes: int = 4
+const PairBytes: int = 2 * ScalarBytes
+
+/// Encode up to two units. Adjacent high and low halves must become a
+/// single four-byte sequence, all other units retain their own encoding.
+ShortCharCodes(env: mut runtime.Env, a: u16, b: u16, both: bool): word.Value {
+    var buf: [PairBytes]u8 = [0; PairBytes]
+    var part: [ScalarBytes]u8 = [0; ScalarBytes]
+    var n := EncodeWtf8(u32(a), mut part)
+    (mut buf[0..n]).CopyFrom(part[0..n])
+    if both {
+        m := EncodeWtf8(u32(b), mut part)
+        if string.EndsWithHigh(buf[0..n]) && string.StartsWithLow(part[0..m]) {
+            var joined: [ScalarBytes]u8 = [0; ScalarBytes]
+            string.JoinPair(buf[0..n], part[0..m], mut joined)
+            (mut buf[0..ScalarBytes]).CopyFrom(&joined)
+            n = ScalarBytes
+        } else {
+            (mut buf[n..n + m]).CopyFrom(part[0..m])
+            n += m
+        }
+    }
+    idx := env.s.NewFlatTrustedWtf8(buf[0..n]) else err {
+        return StrFault(env, err)
+    }
+    return StrWord(idx)
 }
 
 /// fromCharCode's step 2 over its `argc` arguments, into `b`: True, or a sentinel.
@@ -235,11 +274,53 @@ ToUint16(d: f64): u16 {
     return Trunc[u16](Cast[u32](m))
 }
 
+// The scratch buffer is bounded independently of the caller's argument
+// limit. Tiny calls stay on the stack and very long ones use the rope builder.
+const MinFlatPoints: u32 = 64
+const MaxFlatPoints: u32 = 64 * 1024
+
+// A run of integer scalar values needs neither user conversions nor
+// surrogate joining. Decline the entire run before any observable action.
+ScalarBytesInto(env: &runtime.Env, fp: u64, argc: u32, bytes: mut []u8): ?int {
+    var n := 0
+    var seq: [ScalarBytes]u8 = [0; ScalarBytes]
+    for i in 0..argc {
+        arg := runtime.Arg(env, fp, i)
+        if !word.IsInt32(arg) {
+            return none
+        }
+        cp := word.UnboxInt32(arg)
+        if cp < 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) {
+            return none
+        }
+        size := EncodeWtf8(Cast[u32](cp), mut seq)
+        (mut bytes[n..n + size]).CopyFrom(seq[..size])
+        n += size
+    }
+    return some(n)
+}
+
+TryFlatPoints(env: mut runtime.Env, fp: u64, argc: u32): ?word.Value {
+    var sc := env.scratch.Sub() else { return none }
+    defer sc.Free()
+    buf := sc.Slice[u8](Cast[int](argc) * ScalarBytes) else { return none }
+    n := ScalarBytesInto(&*env, fp, argc, buf) else { return none }
+    idx := env.s.NewFlatTrustedWtf8(buf[..n]) else err {
+        return some(StrFault(env, err))
+    }
+    return some(StrWord(idx))
+}
+
 // ECMA-262 22.1.2.2 String.fromCodePoint (sec-string.fromcodepoint)
 /// String.fromCodePoint as a native function over the frame at `fp`: its result, or a sentinel with `cx.pending` set.
 export StringFromCodePoint(env: mut runtime.Env, fp: u64): word.Value {
     // The argument count, read before the builder's reservation counts its temporaries in cell 3.
     argc := runtime.ArgCount(&*env, fp)
+    if argc >= MinFlatPoints && argc <= MaxFlatPoints {
+        if flat := TryFlatPoints(env, fp, argc) {
+            return flat
+        }
+    }
     // 1. Let result be the empty String.
     var b := NewBuilder(fp)
     defer b.ReleaseTemps(env)
@@ -347,7 +428,7 @@ WellFormedInto(env: mut runtime.Env, r: &Rooted, b: mut Builder): word.Value {
         if Cast[u64](n) < left {
             n = WholeSequences(win[0..n])
         }
-        ReplaceSurrogates(mut win[0..n])
+        string.ReplaceLoneSurrogates(mut win[0..n])
         p := b.Push(env, win[0..n])
         if word.IsSentinel(p) {
             return p
@@ -355,9 +436,6 @@ WellFormedInto(env: mut runtime.Env, r: &Rooted, b: mut Builder): word.Value {
         off += Cast[u64](n)
     }
 }
-
-/// U+FFFD REPLACEMENT CHARACTER's UTF-8 bytes.
-const Replacement: [3]u8 = [0xEF, 0xBF, 0xBD]
 
 /// The bytes toWellFormed copies at a time.
 const WindowBytes: int = 2048
@@ -375,19 +453,4 @@ WholeSequences(w: []u8): int {
         }
     }
     return w.Len()
-}
-
-/// Rewrites each lone surrogate of WTF-8 window `w` (whole sequences) as U+FFFD, in place.
-ReplaceSurrogates(w: mut []u8) {
-    var i := 0
-    for i + 2 < w.Len() {
-        if w[i] == 0xED && w[i + 1] >= 0xA0 {
-            w[i] = Replacement[0]
-            w[i + 1] = Replacement[1]
-            w[i + 2] = Replacement[2]
-            i += 3
-        } else {
-            i += 1
-        }
-    }
 }

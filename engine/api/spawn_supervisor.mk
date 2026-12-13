@@ -3,6 +3,7 @@ import oct_base.sync
 import oct_exec.agents
 import oct_exec.agents.watchdog
 import oct_exec.builtins.install
+import oct_exec.builtins.table
 import oct_exec.runtime
 import oct_heap.barrier
 import oct_heap.cage
@@ -160,7 +161,7 @@ RunClusterBootstrap(
     for f in HostNatives {
         _ = fns_b.Push(f) else {}
     }
-    natives_b := runtime.RegisterNatives(mut ct_b, fns_b.Items()) else {
+    natives_b := table.RegisterNatives(mut ct_b, fns_b.Items()) else {
         return none
     }
     var ih_b := InstallHeap(

@@ -53,9 +53,7 @@ FnGen.ChainInto(mut self, node: u32, dst: ?u32, nil: ?LabelId): GenError!Val {
         .OptChainExpr { try self.ChainInto(n.a, dst, nil) }
         .MemberExpr {
             if self.br.nodes[int(n.a)].kind == prism.NodeKind.SuperExpr {
-                v := try self.Dest(dst)
-                try self.S2(ops.Op.GetSuper, OpReg(v.reg), try self.AtomK(n.b))
-                v
+                try self.SuperRead(n, dst)
             } else {
                 o := try self.ChainBase(n.a, nil)
                 try self.NilCheck(n, o.reg, nil)
@@ -67,11 +65,7 @@ FnGen.ChainInto(mut self, node: u32, dst: ?u32, nil: ?LabelId): GenError!Val {
         }
         .KeyedMemberExpr {
             if self.br.nodes[int(n.a)].kind == prism.NodeKind.SuperExpr {
-                k := try self.Expr(n.b, none)
-                self.Release(k)
-                v := try self.Dest(dst)
-                try self.S2(ops.Op.GetSuperKeyed, OpReg(v.reg), OpReg(k.reg))
-                v
+                try self.SuperRead(n, dst)
             } else {
                 o := try self.ChainBaseBefore(n.a, n.b, nil)
                 try self.NilCheck(n, o.reg, nil)
@@ -86,10 +80,11 @@ FnGen.ChainInto(mut self, node: u32, dst: ?u32, nil: ?LabelId): GenError!Val {
         .PrivateMemberExpr {
             o := try self.ChainBase(n.a, nil)
             try self.NilCheck(n, o.reg, nil)
-            cap := try self.PrivateCapture(n.b, n.pos)
+            k := try self.PrivateKey(n.b, n.pos)
+            self.Release(k)
             self.Release(o)
             v := try self.Dest(dst)
-            try self.S3(ops.Op.GetPrivate, OpReg(v.reg), OpReg(o.reg), OpCapture(cap))
+            try self.S3(ops.Op.GetPrivate, OpReg(v.reg), OpReg(o.reg), OpReg(k.reg))
             v
         }
         .CallExpr { try self.Call(n, dst, nil) }
@@ -186,30 +181,21 @@ FnGen.CallDirectEval(mut self, n: prism.AstNode, dst: ?u32): GenError!Val {
 // Derived constructor `super(...)` call (ECMA-262 13.3.7.1): invokes SuperCall/SuperCallSpread and binds `this`.
 FnGen.CallSuper(mut self, n: prism.AstNode, dst: ?u32): GenError!Val {
     rv := try self.Dest(dst)
+    ctor := try self.Temp()
+    try self.E1(ops.Op.LdSuperConstructor, OpReg(ctor))
     args := self.br.extra[int(n.b) + 1..int(n.b) + 1 + int(self.br.extra[int(n.b)])]
     if HasSpread(self.br, args) {
         arr := try self.Temp()
         try self.ArrayFromItems(args, arr)
-        try self.S2(ops.Op.SuperCallSpread, OpReg(rv.reg), OpReg(arr))
+        try self.S3(ops.Op.SuperCallSpread, OpReg(rv.reg), OpReg(arr), OpReg(ctor))
         self.Free(arr)
     } else {
         run := try self.ArgRun(args)
-        try self.S2(ops.Op.SuperCall, OpReg(rv.reg), run)
+        try self.S3(ops.Op.SuperCall, OpReg(rv.reg), run, OpReg(ctor))
         try self.FreeRun(run)
     }
-    if self.br.kind.IsArrow() {
-        if self.lay.this_cap != NoCap {
-            cap_idx := Trunc[u32](self.lay.this_cap)
-            if int(cap_idx) < self.lay.caps.Len() && self.lay.caps[int(cap_idx)].kind == CaptureKind.Cell {
-                try self.E2(ops.Op.StCell, OpCapture(cap_idx), OpReg(rv.reg))
-            }
-        }
-    } else {
-        try self.E2(ops.Op.BindThis, OpReg(0), OpReg(rv.reg))
-        if self.lay.derived_this_cell != NoReg {
-            try self.E2(ops.Op.StLocalCell, OpReg(self.lay.derived_this_cell), OpReg(rv.reg))
-        }
-    }
+    self.Free(ctor)
+    // SuperCall performs BindThisValue before running field initializers.
     return rv
 }
 
@@ -230,14 +216,14 @@ FnGen.EndCall(mut self, rv: Val, fnr: u32): GenError!Val {
     return rv
 }
 
-// Whether a call of `callee` passes a `this` value: a member/private/super callee (unless
-// parentheses close an optional chain inside it), or a dynamic identifier inside `with` (WithBaseObject).
+// Member references retain their receiver through parentheses, even at
+// the end of a chain. A dynamic identifier may also have a WithBaseObject.
 FnGen.CalleeHasThis(mut self, callee: u32): GenError!bool {
     inner := UnwrapParens(self.br, callee)
     link := ChainLinkOf(self.br, inner)
     k := self.br.nodes[int(link)].kind
     if k == prism.NodeKind.MemberExpr || k == prism.NodeKind.KeyedMemberExpr || k == prism.NodeKind.PrivateMemberExpr {
-        return inner == callee || !HasOptionalLink(self.br, inner)
+        return true
     }
     if k == prism.NodeKind.IdentRef {
         p := try self.PlaceOfRef(link)
@@ -269,19 +255,22 @@ FnGen.Callee(mut self, callee: u32, fnr: u32, thisr: u32, nil: ?LabelId): GenErr
         return false
     }
     if !in_chain && HasOptionalLink(self.br, inner) {
-        _ = try self.Expr(callee, some(fnr))
-        return false
+        // ECMA-262 13.2.10.1 preserves the Reference Record. Short circuit
+        // the inner chain only, so (null?.f)(arg()) still evaluates arg().
+        inner_nil := try self.Label()
+        end := try self.Label()
+        _ = try self.Callee(inner, fnr, thisr, some(inner_nil))
+        try self.Jump(end)
+        try self.Bind(inner_nil)
+        try self.E1(ops.Op.LdUndef, OpReg(fnr))
+        try self.E1(ops.Op.LdUndef, OpReg(thisr))
+        try self.Bind(end)
+        return true
     }
     // `super.m(...)` and `super[k](...)`: receiver is current `this` (ECMA-262 13.3.7.1).
     if (cn.kind == prism.NodeKind.MemberExpr || cn.kind == prism.NodeKind.KeyedMemberExpr) && self.br.nodes[int(cn.a)].kind == prism.NodeKind.SuperExpr {
         _ = try self.This(some(thisr))
-        if cn.kind == prism.NodeKind.MemberExpr {
-            try self.S2(ops.Op.GetSuper, OpReg(fnr), try self.AtomK(cn.b))
-        } else {
-            k := try self.Expr(cn.b, none)
-            self.Release(k)
-            try self.S2(ops.Op.GetSuperKeyed, OpReg(fnr), OpReg(k.reg))
-        }
+        _ = try self.SuperRead(cn, some(fnr))
         return true
     }
     link_nil := if in_chain { nil } else { none }
@@ -294,8 +283,9 @@ FnGen.Callee(mut self, callee: u32, fnr: u32, thisr: u32, nil: ?LabelId): GenErr
     if cn.kind == prism.NodeKind.MemberExpr {
         try self.S3(ops.Op.GetNamed, OpReg(fnr), OpReg(thisr), try self.AtomK(cn.b))
     } else if cn.kind == prism.NodeKind.PrivateMemberExpr {
-        cap := try self.PrivateCapture(cn.b, cn.pos)
-        try self.S3(ops.Op.GetPrivate, OpReg(fnr), OpReg(thisr), OpCapture(cap))
+        k := try self.PrivateKey(cn.b, cn.pos)
+        try self.S3(ops.Op.GetPrivate, OpReg(fnr), OpReg(thisr), OpReg(k.reg))
+        self.Release(k)
     } else {
         k := try self.Expr(cn.b, none)
         self.Release(k)
@@ -425,12 +415,12 @@ FnGen.ChainDelete(mut self, node: u32, dst: ?u32): GenError!Val {
         try self.Discard(node)
         return try self.LoadSimple(ops.Op.LdTrue, dst)
     }
-    // ECMA-262 13.5.1.2 step 5.c: `delete super.x` and `delete super[k]` always throw ReferenceError
-    // after evaluating `k` (ToPropertyKey).
+    // ECMA-262 13.5.1.2 step 5.c: evaluate the key expression, then
+    // reject deletion of a Super Reference without coercing that key.
     if self.br.nodes[int(link.a)].kind == prism.NodeKind.SuperExpr {
+        try self.CheckSuperReceiver()
         if link.kind == prism.NodeKind.KeyedMemberExpr {
-            k := try self.KeyValue(link.b)
-            self.Free(k)
+            try self.Discard(link.b)
         }
         try self.E1(ops.Op.ThrowReferenceError, OpIndex(MsgDeleteSuper))
         return v
@@ -458,20 +448,36 @@ FnGen.ChainDelete(mut self, node: u32, dst: ?u32): GenError!Val {
 // Kind of property reference kept open across read/op/write.
 enum RefKind {
     Named
+    Dynamic
     Keyed
+    Computed
     Private
     SuperNamed
     SuperKeyed
 }
 
 // A property reference kept open for a read and a write (assign, update, compound/logical assignment):
-// its object and, for a keyed one, its ToPropertyKey-converted key, each evaluated once.
+// its object and the original key value, evaluated once in that order.
 struct Ref {
     kind: RefKind
     obj: Val
     key: Val
-    // Named/SuperNamed: atom id; Private: capture index.
+    // Named, Dynamic or SuperNamed: atom id. Private: capture index.
     atom: u32
+}
+
+// ECMA-262 9.1.2.1 GetIdentifierReference. Keep the selected environment
+// alive in a normal frame slot across GetValue, coercion and the RHS.
+FnGen.ResolveDynamic(mut self, p: &Place): GenError!Ref {
+    slot := try self.Temp()
+    var start := self.lay.dynenv_reg
+    if p.kind == PlaceKind.Global {
+        self.resolves_global = true
+        start = slot
+        try self.E1(ops.Op.LdUndef, OpReg(start))
+    }
+    try self.S3(ops.Op.ResolveName, OpReg(slot), OpReg(start), try self.AtomK(p.atom))
+    return Ref(kind: RefKind.Dynamic, obj: Val(reg: slot, temp: true), key: Val(reg: NoReg, temp: false), atom: p.atom)
 }
 
 // Whether `node` is already a string or numeric literal property key (ToPropertyKey is an unobservable no-op).
@@ -480,9 +486,8 @@ IsLiteralPropertyKey(br: &prism.BodyRecord, node: u32): bool {
     return k == prism.NodeKind.LiteralStr || k == prism.NodeKind.LiteralNum
 }
 
-// Evaluates the object and key of the member/private/super reference `node` once; for keyed references,
-// converts the key via ToPropertyKey once into a fresh temporary before any later RHS/read/write
-// (ECMA-262 13.3.2.1 step 4 / 6.2.5.5).
+// ECMA-262 13.3.2.1 EvaluatePropertyAccessWithExpressionKey. Evaluate
+// the key expression now. Its conversion belongs to GetValue or PutValue.
 FnGen.OpenRef(mut self, node: u32, later: ?u32): GenError!Ref {
     n := self.br.nodes[int(node)]
     self.pos = n.pos
@@ -490,24 +495,27 @@ FnGen.OpenRef(mut self, node: u32, later: ?u32): GenError!Ref {
     match n.kind {
         .MemberExpr {
             if self.br.nodes[int(n.a)].kind == prism.NodeKind.SuperExpr {
-                return Ref(kind: RefKind.SuperNamed, obj: no_val, key: no_val, atom: n.b)
+                return try self.OpenSuperRef(n)
             }
             o := try self.RefPart(n.a, later)
             return Ref(kind: RefKind.Named, obj: o, key: no_val, atom: n.b)
         }
         .KeyedMemberExpr {
             if self.br.nodes[int(n.a)].kind == prism.NodeKind.SuperExpr {
-                k := try self.RefKeyPart(n.b, later)
-                return Ref(kind: RefKind.SuperKeyed, obj: no_val, key: k, atom: 0)
+                return try self.OpenSuperRef(n)
             }
             o := try self.RefBaseBefore(n.a, n.b, later)
-            k := try self.RefKeyPart(n.b, later)
-            return Ref(kind: RefKind.Keyed, obj: o, key: k, atom: 0)
+            if IsLiteralPropertyKey(self.br, n.b) {
+                k := try self.RefPart(n.b, later)
+                return Ref(kind: RefKind.Keyed, obj: o, key: k, atom: 0)
+            }
+            k := try self.ExprTemp(n.b)
+            return Ref(kind: RefKind.Computed, obj: o, key: k, atom: 0)
         }
         .PrivateMemberExpr {
             o := try self.RefPart(n.a, later)
-            cap := try self.PrivateCapture(n.b, n.pos)
-            return Ref(kind: RefKind.Private, obj: o, key: no_val, atom: cap)
+            k := try self.PrivateKey(n.b, n.pos)
+            return Ref(kind: RefKind.Private, obj: o, key: k, atom: 0)
         }
         _ { fail GenInternal(pos: n.pos) }
     }
@@ -524,13 +532,27 @@ FnGen.RefBaseBefore(mut self, base_n: u32, key_n: u32, later: ?u32): GenError!Va
     return try self.Operand(base_n, key_n)
 }
 
-// Evaluates a keyed reference's key and runs ToPropertyKey once into a fresh temp when non-literal.
-FnGen.RefKeyPart(mut self, key_n: u32, later: ?u32): GenError!Val {
-    if IsLiteralPropertyKey(self.br, key_n) {
-        return try self.RefPart(key_n, later)
+// ECMA-262 13.3.7.3 MakeSuperPropertyReference (sec-makesuperpropertyreference)
+// Check the receiver before evaluating the key, then save the base in
+// a register across ToPropertyKey, getters, RHS evaluation and setters.
+FnGen.OpenSuperRef(mut self, n: prism.AstNode): GenError!Ref {
+    try self.CheckSuperReceiver()
+    base := Val(reg: try self.Temp(), temp: true)
+    if n.kind == prism.NodeKind.KeyedMemberExpr {
+        key := try self.ExprTemp(n.b)
+        try self.E1(ops.Op.LdSuperBase, OpReg(base.reg))
+        return Ref(kind: RefKind.SuperKeyed, obj: base, key: key, atom: 0)
     }
-    pk := try self.KeyValue(key_n)
-    return Val(reg: pk, temp: true)
+    try self.E1(ops.Op.LdSuperBase, OpReg(base.reg))
+    return Ref(kind: RefKind.SuperNamed, obj: base, key: Val(reg: NoReg, temp: false), atom: n.b)
+}
+
+FnGen.SuperRead(mut self, n: prism.AstNode, dst: ?u32): GenError!Val {
+    v := try self.Dest(dst)
+    r := try self.OpenSuperRef(n)
+    _ = try self.RefGet(&r, some(v.reg))
+    self.CloseRef(&r)
+    return v
 }
 
 // One part of a reference: stable across `later` when it is given.
@@ -545,11 +567,24 @@ FnGen.RefPart(mut self, node: u32, later: ?u32): GenError!Val {
 FnGen.RefGet(mut self, r: &Ref, dst: ?u32): GenError!Val {
     v := try self.Dest(dst)
     match r.kind {
+        .Dynamic { try self.S3(ops.Op.LdResolvedName, OpReg(v.reg), OpReg(r.obj.reg), try self.AtomK(r.atom)) }
         .Named { try self.S3(ops.Op.GetNamed, OpReg(v.reg), OpReg(r.obj.reg), try self.AtomK(r.atom)) }
         .Keyed { try self.S3(ops.Op.GetKeyed, OpReg(v.reg), OpReg(r.obj.reg), OpReg(r.key.reg)) }
-        .Private { try self.S3(ops.Op.GetPrivate, OpReg(v.reg), OpReg(r.obj.reg), OpCapture(r.atom)) }
-        .SuperNamed { try self.S2(ops.Op.GetSuper, OpReg(v.reg), try self.AtomK(r.atom)) }
-        .SuperKeyed { try self.S2(ops.Op.GetSuperKeyed, OpReg(v.reg), OpReg(r.key.reg)) }
+        .Computed | .SuperKeyed {
+            // 6.2.5.5 step 3. A nullish base throws before coercion. In
+            // other cases save the converted key for the matching PutValue.
+            read := try self.Label()
+            _ = try self.cb.EmitCondJump(ops.Op.JmpNullish, r.obj.reg, read)
+            try self.E2(ops.Op.ToPropertyKey, OpReg(r.key.reg), OpReg(r.key.reg))
+            try self.Bind(read)
+            if r.kind == RefKind.SuperKeyed {
+                try self.S3(ops.Op.GetSuperKeyed, OpReg(v.reg), OpReg(r.key.reg), OpReg(r.obj.reg))
+            } else {
+                try self.S3(ops.Op.GetKeyed, OpReg(v.reg), OpReg(r.obj.reg), OpReg(r.key.reg))
+            }
+        }
+        .Private { try self.S3(ops.Op.GetPrivate, OpReg(v.reg), OpReg(r.obj.reg), OpReg(r.key.reg)) }
+        .SuperNamed { try self.S3(ops.Op.GetSuper, OpReg(v.reg), try self.AtomK(r.atom), OpReg(r.obj.reg)) }
     }
     return v
 }
@@ -557,23 +592,22 @@ FnGen.RefGet(mut self, r: &Ref, dst: ?u32): GenError!Val {
 // Writes `v` through the reference (PutValue on a property/private/super reference).
 FnGen.RefSet(mut self, r: &Ref, v: u32): GenError!void {
     match r.kind {
+        .Dynamic { try self.S3(ops.Op.StResolvedName, OpReg(r.obj.reg), try self.AtomK(r.atom), OpReg(v)) }
         .Named { try self.S3(ops.Op.SetNamed, OpReg(r.obj.reg), try self.AtomK(r.atom), OpReg(v)) }
-        .Keyed { try self.S3(ops.Op.SetKeyed, OpReg(r.obj.reg), OpReg(r.key.reg), OpReg(v)) }
-        .Private { try self.S3(ops.Op.SetPrivate, OpReg(r.obj.reg), OpCapture(r.atom), OpReg(v)) }
-        .SuperNamed { try self.S2(ops.Op.SetSuper, try self.AtomK(r.atom), OpReg(v)) }
-        .SuperKeyed { try self.S2(ops.Op.SetSuperKeyed, OpReg(r.key.reg), OpReg(v)) }
+        .Keyed | .Computed { try self.S3(ops.Op.SetKeyed, OpReg(r.obj.reg), OpReg(r.key.reg), OpReg(v)) }
+        .Private { try self.S3(ops.Op.SetPrivate, OpReg(r.obj.reg), OpReg(r.key.reg), OpReg(v)) }
+        .SuperNamed { try self.S3(ops.Op.SetSuper, try self.AtomK(r.atom), OpReg(v), OpReg(r.obj.reg)) }
+        .SuperKeyed { try self.S3(ops.Op.SetSuperKeyed, OpReg(r.key.reg), OpReg(v), OpReg(r.obj.reg)) }
     }
 }
 
 // Releases the reference's temporaries, newest first.
 FnGen.CloseRef(mut self, r: &Ref) {
     match r.kind {
-        .Keyed {
+        .Keyed | .Computed | .SuperKeyed | .Private {
             self.Release(r.key)
             self.Release(r.obj)
         }
-        .SuperKeyed { self.Release(r.key) }
-        .Named | .Private { self.Release(r.obj) }
-        .SuperNamed {}
+        .Named | .Dynamic | .SuperNamed { self.Release(r.obj) }
     }
 }

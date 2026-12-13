@@ -70,8 +70,9 @@ export const ElementsMinGrowCap: u32 = 4
 /// T10: the longest string in UTF-16 units (2^30 - 25, a target), so its byte length stays below 2^32.
 export const StringMaxUnits: u64 = (1 << 30) - 25
 
-/// T11: a concatenation shorter than this many bytes copies into a flat string (a target).
-export const RopeMinBytes: u64 = 13
+/// T11: copy short results while the payload and header fit in 64 bytes.
+/// Keep the last full word as the crossover to constant-size ropes.
+export const RopeMinBytes: u64 = 40
 
 /// T11: the deepest rope (a target; 65534 leaves room for `MaxRopeDepth + 1` in `u16` and terminates `steps <= MaxRopeDepth`).
 export const MaxRopeDepth: u16 = 65534

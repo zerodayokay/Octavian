@@ -410,7 +410,7 @@ BodyCdpAllFourDomains(w: mut octavian.Inside, c_ref: mut &InspCase) {
     //    hit breakpoint -> emits Debugger.paused with callFrames -> evaluateOnCallFrame -> stepOver -> resume -> emits resumed!
     sess.HandleMessage(w, "{\"id\":20,\"method\":\"Debugger.enable\"}", mut sink)
     script_src := "globalThis.acc = 1;\nfunction bump(n) {\n  globalThis.acc = globalThis.acc + n;\n  globalThis.acc = globalThis.acc * 2;\n  return globalThis.acc;\n}\nbump(5);\n"
-    rec := sess.CompileScript(w, "app.js", script_src, mut sink) else {
+    rec := sess.CompileScript(w, "app.js", script_src, none, mut sink) else {
         p.Check(false)
         return
     }

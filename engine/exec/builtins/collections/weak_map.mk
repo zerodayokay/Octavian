@@ -27,7 +27,7 @@ export WeakMapConstructor(env: mut runtime.Env, fp: u64): word.Value {
     }
     defer runtime.Release(env, t)
     // 2. Let map be ? OrdinaryCreateFromConstructor(NewTarget, "%WeakMap.prototype%", « [[WeakMapData]] »).
-    proto := GetProtoFromConstructor(env, runtime.NewTargetArg(&*env, fp), realm.IntrinsicId.WeakMap)
+    proto := runtime.IntrinsicConstructorPrototype(env, runtime.NewTargetArg(&*env, fp), realm.IntrinsicId.WeakMap, realm.IntrinsicId.WeakMapProto)
     if word.IsSentinel(proto) {
         return proto
     }
@@ -89,10 +89,7 @@ export WeakMapProtoGet(env: mut runtime.Env, fp: u64): word.Value {
     t.Store(mut *env.vs, 0, runtime.ThisArg(&*env, fp))
     t.Store(mut *env.vs, 1, runtime.Arg(&*env, fp, 0))
     // 3-5. If !CanBeHeldWeakly(key) return undefined; else return value if present.
-    res := WeakFind(env, &t, 0, 1, WStrideMap)
-    if !res.ok {
-        return word.Exc
-    }
+    res := WeakFind(&*env, word.RefIndex(t.Load(&*env.vs, 0)), t.Load(&*env.vs, 1), WStrideMap)
     if !res.found {
         return word.Undefined
     }
@@ -163,10 +160,7 @@ export WeakMapProtoGetOrInsertComputed(env: mut runtime.Env, fp: u64): word.Valu
     t.Store(mut *env.vs, 1, runtime.Arg(&*env, fp, 0))
     t.Store(mut *env.vs, 2, runtime.Arg(&*env, fp, 1))
     // 5. If present, return existing value without invoking callback.
-    found := WeakFind(env, &t, 0, 1, WStrideMap)
-    if !found.ok {
-        return word.Exc
-    }
+    found := WeakFind(&*env, word.RefIndex(t.Load(&*env.vs, 0)), t.Load(&*env.vs, 1), WStrideMap)
     if found.found {
         if word.IsReference(found.val) {
             t.Store(mut *env.vs, 0, found.val)
@@ -195,20 +189,11 @@ export WeakMapProtoGetOrInsertComputed(env: mut runtime.Env, fp: u64): word.Valu
 /// `WeakMap.prototype.has(key)`.
 export WeakMapProtoHas(env: mut runtime.Env, fp: u64): word.Value {
     // 1. Let M be the this value. 2. Perform ? RequireInternalSlot(M, [[WeakMapData]]).
-    _ = RequireWeakReceiver(env, fp, cell.InstanceWeakMap, "Method WeakMap.prototype.has called on incompatible receiver") else {
+    idx := RequireWeakReceiver(env, fp, cell.InstanceWeakMap, "Method WeakMap.prototype.has called on incompatible receiver") else {
         return word.Exc
     }
-    t := runtime.Reserve(env, fp, 1, 2) else {
-        return word.Exc
-    }
-    defer runtime.Release(env, t)
-    t.Store(mut *env.vs, 0, runtime.ThisArg(&*env, fp))
-    t.Store(mut *env.vs, 1, runtime.Arg(&*env, fp, 0))
-    // 3-5. Return true iff key can be held weakly and is present.
-    res := WeakFind(env, &t, 0, 1, WStrideMap)
-    if !res.ok {
-        return word.Exc
-    }
+    key := runtime.Arg(&*env, fp, 0)
+    res := WeakFind(&*env, idx, key, WStrideMap)
     return word.BoxBool(res.found)
 }
 

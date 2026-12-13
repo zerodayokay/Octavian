@@ -1,3 +1,4 @@
+import ic
 import oct_heap.cage
 import oct_heap.trusted
 import oct_heap.word
@@ -17,14 +18,8 @@ import oct_object.symbol
 // `shape_id` (0 for slow-path objects), then the keys. Fast non-dictionary element-free ordinary objects with clean
 // prototypes reuse the agent-local shape-keyed `ForInEnumCache` and allocate a single packed `KindPackedAny`
 // state Array (or return `undefined` with zero allocations when empty). `ForInNext d, st, done` yields the next key
-// still present (skipping `GenericHasKeyed` when `obj`'s `shape_id` still equals `StateShape`), or jumps to `done`.
+// still present (skipping `GenericHasKeyed` when `obj`'s `shape_id` still equals `ic.ForInShape`), or jumps to `done`.
 // Every value word lives in a register or in the state while a call that may allocate runs (CS38).
-
-/// The state Array's slots: the object, the next key's position, the cached fast shape id (0 = slow), then the keys.
-const StateObject: i32 = 0
-const StatePos: i32 = 1
-const StateShape: i32 = 2
-const StateKeys: i32 = 3
 
 /// True when fast shape `rec` has zero own enumerable properties (ignoring private names).
 ForInShapeHasNoEnumerable(rec: &trusted.ShapeRecord): bool {
@@ -118,7 +113,7 @@ ForInInspectCleanIntrinsicProto(env: &Env, intr: realm.IntrinsicId): ?u32 {
     return some(psid)
 }
 
-/// Allocates a single packed `KindPackedAny` state Array `[obj, StateKeys, sid, k_0, ..., k_{key_count-1}]` .
+/// Allocates a single packed `KindPackedAny` state Array `[obj, ic.ForInKeys, sid, k_0, ..., k_{key_count-1}]` .
 /// Caller guarantees `Reg(x, 0) != Reg(x, 1)` so `In(&*env, fp, x, 1)` remains GC-rooted across both allocations.
 BuildFastForInState(env: mut Env, fp: u64, x: &Exited, sid: u32, atoms_base: u32, key_count: u16): word.Value {
     var arr_sid := env.jobs.json_parse_cache.forin_cache.arr_root
@@ -135,15 +130,15 @@ BuildFastForInState(env: mut Env, fp: u64, x: &Exited, sid: u32, atoms_base: u32
     }
     d := Reg(x, 0)
     env.vs.WriteReg(fp, d, word.EncodeObjectUnchecked(arr))
-    total := u32(StateKeys) +% u32(key_count)
+    total := u32(ic.ForInKeys) +% u32(key_count)
     var h2 := HeapOf(mut *env.s)
     sv := elements.NewLatticeStore(mut h2, elements.KindPackedAny, total, total, 0) else err {
         return Fault(env, err)
     }
     obj_now := env.vs.ReadReg(fp, Reg(x, 1))
-    if !elements.WriteSlot(mut h2, &sv, u32(StateObject), obj_now, true) ||
-        !elements.WriteSlot(mut h2, &sv, u32(StatePos), word.BoxInt32(StateKeys), true) ||
-        !elements.WriteSlot(mut h2, &sv, u32(StateShape), word.BoxInt32(Trunc[i32](sid)), true) {
+    if !elements.WriteSlot(mut h2, &sv, u32(ic.ForInObject), obj_now, true) ||
+        !elements.WriteSlot(mut h2, &sv, u32(ic.ForInPos), word.BoxInt32(ic.ForInKeys), true) ||
+        !elements.WriteSlot(mut h2, &sv, u32(ic.ForInShape), word.BoxInt32(Trunc[i32](sid)), true) {
         return InternalIn(env)
     }
     atoms := env.jobs.json_parse_cache.forin_cache.atoms.Items()
@@ -151,7 +146,7 @@ BuildFastForInState(env: mut Env, fp: u64, x: &Exited, sid: u32, atoms_base: u32
     cnt := Cast[int](key_count)
     for i in 0..cnt {
         kw := word.EncodeStringUnchecked(atoms[base + i])
-        if !elements.WriteSlot(mut h2, &sv, u32(StateKeys) +% Trunc[u32](Cast[u64](i)), kw, true) {
+        if !elements.WriteSlot(mut h2, &sv, u32(ic.ForInKeys) +% Trunc[u32](Cast[u64](i)), kw, true) {
             return InternalIn(env)
         }
     }
@@ -323,15 +318,15 @@ ForInPrepareAt(env: mut Env, fp: u64, x: &Exited): word.Value {
     }
     held := env.vs.ReadReg(fp, d)
     env.vs.WriteReg(fp, d, st)
-    r0 := GenericDefineKeyed(env, env.vs.ReadReg(fp, d), word.BoxInt32(StateObject), held)
+    r0 := GenericDefineKeyed(env, env.vs.ReadReg(fp, d), word.BoxInt32(ic.ForInObject), held)
     if word.IsSentinel(r0) {
         return r0
     }
-    r1 := GenericDefineKeyed(env, env.vs.ReadReg(fp, d), word.BoxInt32(StatePos), GenericGetKeyed(env, env.vs.ReadReg(fp, d), word.BoxInt32(StateObject)))
+    r1 := GenericDefineKeyed(env, env.vs.ReadReg(fp, d), word.BoxInt32(ic.ForInPos), GenericGetKeyed(env, env.vs.ReadReg(fp, d), word.BoxInt32(ic.ForInObject)))
     if word.IsSentinel(r1) {
         return r1
     }
-    r2 := GenericDefineKeyed(env, env.vs.ReadReg(fp, d), word.BoxInt32(StateShape), word.BoxInt32(0))
+    r2 := GenericDefineKeyed(env, env.vs.ReadReg(fp, d), word.BoxInt32(ic.ForInShape), word.BoxInt32(0))
     if word.IsSentinel(r2) {
         return r2
     }
@@ -355,10 +350,10 @@ CollectKeys(env: mut Env, a: &Arena, fp: u64, d: u32): word.Value {
     // Keys already seen: indexes by number, names by atom (named keys are atoms, PR1), so no check allocates.
     var seen_indexes := List[u64].New(a)
     var seen_names := List[word.Value].New(a)
-    var next: i32 = StateKeys
+    var next: i32 = ic.ForInKeys
     var depth := 0
     for {
-        cur := GenericGetKeyed(env, env.vs.ReadReg(fp, d), word.BoxInt32(StatePos))
+        cur := GenericGetKeyed(env, env.vs.ReadReg(fp, d), word.BoxInt32(ic.ForInPos))
         if !word.IsObject(cur) {
             break
         }
@@ -411,23 +406,23 @@ CollectKeys(env: mut Env, a: &Arena, fp: u64, d: u32): word.Value {
                 next += 1
             }
         }
-        proto := GetPrototypeOf(env, word.RefIndex(GenericGetKeyed(env, env.vs.ReadReg(fp, d), word.BoxInt32(StatePos))))
+        proto := GetPrototypeOf(env, word.RefIndex(GenericGetKeyed(env, env.vs.ReadReg(fp, d), word.BoxInt32(ic.ForInPos))))
         if word.IsSentinel(proto) {
             return proto
         }
-        r := GenericSetKeyed(env, env.vs.ReadReg(fp, d), word.BoxInt32(StatePos), proto, true)
+        r := GenericSetKeyed(env, env.vs.ReadReg(fp, d), word.BoxInt32(ic.ForInPos), proto, true)
         if word.IsSentinel(r) {
             return r
         }
         depth += 1
     }
-    return GenericSetKeyed(env, env.vs.ReadReg(fp, d), word.BoxInt32(StatePos), word.BoxInt32(StateKeys), true)
+    return GenericSetKeyed(env, env.vs.ReadReg(fp, d), word.BoxInt32(ic.ForInPos), word.BoxInt32(ic.ForInKeys), true)
 }
 
 /// Whether the object being walked (the state's cursor, in register `d`) has own property `key` and it is enumerable:
 /// True or False, or a sentinel.
 Enumerable(env: mut Env, fp: u64, d: u32, key: prop.PropertyKey): word.Value {
-    cur := GenericGetKeyed(env, env.vs.ReadReg(fp, d), word.BoxInt32(StatePos))
+    cur := GenericGetKeyed(env, env.vs.ReadReg(fp, d), word.BoxInt32(ic.ForInPos))
     if !word.IsObject(cur) {
         return InternalIn(env)
     }
@@ -459,10 +454,10 @@ Contains(items: []u64, v: u64): bool {
 ForInTryFastNext(env: mut Env, fp: u64, x: &Exited, st_idx: u32, done: Resume): ?Resume {
     var h := HeapOf(mut *env.s)
     sv := elements.ReadStore(&h, st_idx)
-    if sv.idx == 0 || sv.kind != elements.KindPackedAny || sv.len < u32(StateKeys) {
+    if sv.idx == 0 || sv.kind != elements.KindPackedAny || sv.len < u32(ic.ForInKeys) {
         return none
     }
-    pos_w := elements.ReadSlot(&h, &sv, u32(StatePos)) else {
+    pos_w := elements.ReadSlot(&h, &sv, u32(ic.ForInPos)) else {
         return none
     }
     if !word.IsInt32(pos_w) {
@@ -473,10 +468,10 @@ ForInTryFastNext(env: mut Env, fp: u64, x: &Exited, st_idx: u32, done: Resume): 
     if i >= n {
         return some(done)
     }
-    if i < StateKeys {
+    if i < ic.ForInKeys {
         return none
     }
-    sh_w := elements.ReadSlot(&h, &sv, u32(StateShape)) else {
+    sh_w := elements.ReadSlot(&h, &sv, u32(ic.ForInShape)) else {
         return none
     }
     if !word.IsInt32(sh_w) {
@@ -486,7 +481,7 @@ ForInTryFastNext(env: mut Env, fp: u64, x: &Exited, st_idx: u32, done: Resume): 
     if cached_sid == 0 {
         return none
     }
-    obj_w := elements.ReadSlot(&h, &sv, u32(StateObject)) else {
+    obj_w := elements.ReadSlot(&h, &sv, u32(ic.ForInObject)) else {
         return none
     }
     if !word.IsObject(obj_w) || h.ShapeId(word.RefIndex(obj_w)) != cached_sid {
@@ -496,7 +491,7 @@ ForInTryFastNext(env: mut Env, fp: u64, x: &Exited, st_idx: u32, done: Resume): 
         return none
     }
     env.vs.WriteReg(fp, Reg(x, 0), k)
-    if !elements.WriteSlot(mut h, &sv, u32(StatePos), word.BoxInt32(i + 1), false) {
+    if !elements.WriteSlot(mut h, &sv, u32(ic.ForInPos), word.BoxInt32(i + 1), false) {
         return none
     }
     return some(Resume(fp: fp, pc: x.next, raise: word.Undefined))
@@ -514,7 +509,7 @@ ForInNextAt(env: mut Env, fp: u64, x: &Exited): Resume {
     if fast := ForInTryFastNext(env, fp, x, word.RefIndex(st_w), done) {
         return fast
     }
-    pos := GenericGetKeyed(env, In(&*env, fp, x, 1), word.BoxInt32(StatePos))
+    pos := GenericGetKeyed(env, In(&*env, fp, x, 1), word.BoxInt32(ic.ForInPos))
     if !word.IsInt32(pos) {
         return Resume(fp: fp, pc: x.ins.pc, raise: InternalIn(env))
     }
@@ -532,12 +527,12 @@ ForInNextAt(env: mut Env, fp: u64, x: &Exited): Resume {
         // The key waits in `d` while the object is asked for it.
         env.vs.WriteReg(fp, Reg(x, 0), k)
         i += 1
-        has := GenericHasKeyed(env, GenericGetKeyed(env, In(&*env, fp, x, 1), word.BoxInt32(StateObject)), In(&*env, fp, x, 0))
+        has := GenericHasKeyed(env, GenericGetKeyed(env, In(&*env, fp, x, 1), word.BoxInt32(ic.ForInObject)), In(&*env, fp, x, 0))
         if word.IsSentinel(has) {
             return Resume(fp: fp, pc: x.ins.pc, raise: has)
         }
         if has == word.True {
-            r := GenericSetKeyed(env, In(&*env, fp, x, 1), word.BoxInt32(StatePos), word.BoxInt32(i), true)
+            r := GenericSetKeyed(env, In(&*env, fp, x, 1), word.BoxInt32(ic.ForInPos), word.BoxInt32(i), true)
             if word.IsSentinel(r) {
                 return Resume(fp: fp, pc: x.ins.pc, raise: r)
             }

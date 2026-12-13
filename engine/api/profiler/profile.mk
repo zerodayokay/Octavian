@@ -2,14 +2,10 @@
 // What: CallFrameInfo, ProfileNode, Profile, CodeSymbolEntry, CodeSymbolTable, EscapeWtf8JsonBytes, LineTableCache, ResolveLumenFrameInfo*, ResolveJitFrameInfo*, ProfileBuilder, and Profile.{ToJsonStr, ToFoldedStr, WriteJson, WriteFoldedStacks}.
 // How: caches prism.LineTable per script to resolve Lumen and JIT frames in O(log L) time and emits chunked JSON or folded stacks.
 
-import oct_base.bits
 import oct_exec.runtime
 import oct_front.lumen
-import oct_front.prism
 import oct_heap.trusted
 import oct_object.string
-
-const ImageSecPositions: int = 9
 
 /// Resolved call-frame metadata matching CDP `Runtime.CallFrame`.
 export struct CallFrameInfo {
@@ -350,90 +346,6 @@ ReadAtomText(a: &Arena, cells: &string.Cells, atom_id: u32): OutOfMemory!?str fr
     return some(try FormatWtf8DisplayStr(a, bs))
 }
 
-/// Per-script `prism.LineTable` cache eliminating repeated `O(S)` source scans per sample during profile
-/// resolution. Keyed by `JobQueue.FnBodyEntryOf(fn_index).span_idx` so all functions in the same script share one
-/// precomputed `LineTable` and resolve `(line, col)` in `O(log L)`.
-export view struct LineTableCache {
-    a: &Arena
-    by_span: Map[int, prism.LineTable]
-    by_fn: Map[u32, prism.LineTable]
-    builds: u64
-    hits: u64
-}
-
-/// Creates an empty `LineTableCache` backed by `a`.
-export LineTableCache.New(a: &Arena): LineTableCache from a {
-    return LineTableCache(
-        a: a,
-        by_span: Map[int, prism.LineTable].New(a),
-        by_fn: Map[u32, prism.LineTable].New(a),
-        builds: 0,
-        hits: 0,
-    )
-}
-
-/// Number of `prism.LineTable.FromBytes` builds performed (one per distinct script span).
-export LineTableCache.Builds(&self): u64 {
-    return self.builds
-}
-
-/// Number of cached `LineTable` hits.
-export LineTableCache.Hits(&self): u64 {
-    return self.hits
-}
-
-/// Resolves 1-based `(line, col)` for `src_off` in `fn_index`'s script source using cached `prism.LineTable` (`O(log L)`).
-export LineTableCache.Lookup(
-    mut self,
-    jobs: &runtime.JobQueue,
-    fn_index: u32,
-    src_off: u32,
-): OutOfMemory!?prism.LineCol {
-    body := jobs.LookupFnBody(fn_index) else {
-        return none
-    }
-    src_bytes := body.source.AsBytes()
-    if entry := jobs.FnBodyEntryOf(fn_index) {
-        span_idx := entry.span_idx
-        if existing := self.by_span.Get(&span_idx) {
-            self.hits = self.hits +% 1
-            return some(existing.Lookup(src_bytes, src_off))
-        }
-        lt := try prism.LineTable.FromBytes(self.a, src_bytes)
-        lc := lt.Lookup(src_bytes, src_off)
-        try self.by_span.Set(span_idx, lt)
-        self.builds = self.builds +% 1
-        return some(lc)
-    }
-    if existing := self.by_fn.Get(&fn_index) {
-        self.hits = self.hits +% 1
-        return some(existing.Lookup(src_bytes, src_off))
-    }
-    lt := try prism.LineTable.FromBytes(self.a, src_bytes)
-    lc := lt.Lookup(src_bytes, src_off)
-    try self.by_fn.Set(fn_index, lt)
-    self.builds = self.builds +% 1
-    return some(lc)
-}
-
-LookupLumenSourceOffset(img_bytes: []u8, pc: u32): ?u32 {
-    pos_off := bits.ReadU32LE(img_bytes, lumen.ImageDirOffset + 8 * ImageSecPositions) else {
-        return none
-    }
-    pos_len := bits.ReadU32LE(img_bytes, lumen.ImageDirOffset + 8 * ImageSecPositions + 4) else {
-        return none
-    }
-    end_u64 := u64(pos_off) +% u64(pos_len)
-    if end_u64 > Cast[u64](img_bytes.Len()) || pos_len == 0 {
-        return none
-    }
-    sec := img_bytes[Cast[int](pos_off)..Cast[int](end_u64)]
-    hit := (lumen.LookupSourcePosEncoded(sec, pc) else { none }) else {
-        return none
-    }
-    return some(hit.source_pos)
-}
-
 DefaultFnKindName(kind: lumen.FunctionKind): str {
     return match kind {
         .Script { "<script>" }
@@ -450,11 +362,21 @@ export ResolveLumenFrameInfoCached(
     cells: ?&string.Cells,
     jobs: ?&runtime.JobQueue,
     symbols: ?&CodeSymbolTable,
-    lt_cache: mut LineTableCache,
+    lt_cache: mut runtime.LineTableCache,
     fn_index: u32,
     pc: u32,
 ): OutOfMemory!CallFrameInfo from a {
-    url := if syms := symbols { try DupProfileStr(a, syms.UrlOf(fn_index)) } else { "<script>" }
+    var url := "<script>"
+    if syms := symbols {
+        url = try DupProfileStr(a, syms.UrlOf(fn_index))
+    }
+    if url == "<script>" {
+        if jq := jobs {
+            if name := jq.ScriptName(fn_index) {
+                url = try DupProfileStr(a, name)
+            }
+        }
+    }
     script_id := try a.Fmt("{n}", (n: fn_index))
     var fn_name := "<anonymous>"
     var line: u32 = 0
@@ -480,7 +402,7 @@ export ResolveLumenFrameInfoCached(
                         fn_name = DefaultFnKindName(info.kind)
                     }
                     if pc != runtime.NoPc {
-                        if src_off := LookupLumenSourceOffset(bytes, pc) {
+                        if src_off := lumen.ImageSourcePosition(bytes, pc) {
                             if jq := jobs {
                                 if lc := try lt_cache.Lookup(jq, fn_index, src_off) {
                                     line = lc.line
@@ -517,7 +439,7 @@ export ResolveLumenFrameInfo(
     fn_index: u32,
     pc: u32,
 ): OutOfMemory!CallFrameInfo from a {
-    var lt_cache := LineTableCache.New(a)
+    var lt_cache := runtime.LineTableCache.New(a)
     return try ResolveLumenFrameInfoCached(a, code, cells, jobs, symbols, mut lt_cache, fn_index, pc)
 }
 
@@ -528,7 +450,7 @@ export ResolveJitFrameInfoCached(
     cells: ?&string.Cells,
     jobs: ?&runtime.JobQueue,
     symbols: ?&CodeSymbolTable,
-    lt_cache: mut LineTableCache,
+    lt_cache: mut runtime.LineTableCache,
     code_index: u32,
     pc_off: u32,
 ): OutOfMemory!CallFrameInfo from a {
@@ -604,7 +526,7 @@ export ResolveJitFrameInfo(
     code_index: u32,
     pc_off: u32,
 ): OutOfMemory!CallFrameInfo from a {
-    var lt_cache := LineTableCache.New(a)
+    var lt_cache := runtime.LineTableCache.New(a)
     return try ResolveJitFrameInfoCached(a, code, cells, jobs, symbols, mut lt_cache, code_index, pc_off)
 }
 

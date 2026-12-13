@@ -1,137 +1,117 @@
-# Command-line interface
-
-The `octavian` binary (`cmd/octavian`) runs JavaScript, TypeScript, JSX, and ES modules from the command line, serves Chrome DevTools Protocol debugging sessions, and exposes diagnostic and hardening controls.
-
-## Basic usage
-
-```sh
-octavian [options] [file [args...]]
-octavian [options] -e <code> [-- [args...]]
-```
-
-Source kind is inferred automatically from the file extension:
-
-| Extension | Mode |
-|---|---|
-| `.js` | Classic JavaScript script (or ES module with `--module`). |
-| `.mjs` | ES module (JavaScript). |
-| `.ts` | TypeScript script (or ES module with `--module`). |
-| `.mts` | ES module (TypeScript). |
-| `.jsx`, `.tsx` | JSX / TSX source. |
-
-Scripts have access to `print(...args)` (writes space-separated strings followed by a newline to stdout) and `scriptArgs` (an array of arguments passed after the script path or after `--`).
-
-```sh
-octavian -e 'print(1 + 2)'
-octavian app.ts input.json --verbose
-octavian --module entry.mts
-octavian -e 'print(scriptArgs.join(","))' -- alpha beta
-```
-
-## Options
-
-### General
-
-| Flag | Description |
-|---|---|
-| `--version` | Print the Octavian version and Mk compiler build stamp, then exit. |
-| `-h`, `--help` | Print usage summary and exit. |
-| `-e <code>`, `--eval <code>`, `--eval=<code>` | Evaluate inline source text instead of reading a file. |
-| `--module` | Parse and evaluate the entry file or `-e` input as an ES module. |
-| `--` | End flag parsing; treat the next argument as the script path (or forward remaining arguments to `scriptArgs` when used with `-e`). |
-
-### Execution tiers and configurations
-
-| Flag | Description |
-|---|---|
-| `--config=<name>` | Select a preset configuration: `default`, `ray`, `lockdown`, `flags-on`, `glint-first`, `helios-o1-forced`, or `helios-o2-forced`. |
-| `--tiers=<list>` | Comma-separated list of active tiers from `ray`, `glint`, `helios-o1`, `helios-o2` (for example `--tiers=ray,glint`). |
-| `--lockdown` | Run permanently in `Ray`-only interpreter mode with zero executable JIT code memory allocated. |
-| `--spectre-index-mask` | Mask array element and typed-array indexes after JIT bounds checks against speculative bounds-check bypass. |
-
-### Language proposals and concurrency
-
-| Flag | Description |
-|---|---|
-| `--proposals=<list>` | Enable comma-separated opt-in TC39 proposals: `ShadowRealm`, `decorators`, `source-phase-imports`, `source-phase-imports-module-source`, `import-defer`, `import-text`, `nonextensible-applies-to-private`, `await-dictionary`. (`--config=flags-on` enables all eight.) |
-| `--experimental-structs` | Enable Stage 2 `shared struct`, `Atomics.Mutex`, and `Atomics.Condition`. |
-| `--mutex-policy=barging\|fifo` | Select `Atomics.Mutex` contended wakeup scheduling (`barging` default with 1 ms fairness handoff, or strict `fifo`). |
-
-### Limits, determinism, and heap tuning
-
-| Flag | Description |
-|---|---|
-| `--timeout=<ms>` | Enforce a watchdog-driven hard execution timeout in milliseconds (exits with status `4` on expiration). |
-| `--deadline=<ms>` | Enforce a hard execution deadline in milliseconds (when both `--timeout` and `--deadline` are set, the tighter positive limit applies). |
-| `--seed=<n>` | Fix the cluster hash secret and deterministic random seed (`u64`). |
-| `--nursery=<blocks>` | Fix the agent nursery size in 32 KiB blocks (`8` to `512`, i.e., `256 KiB` to `16 MiB`). Defaults to adaptive sizing. |
-
-### Diagnostics and crash recording
-
-| Flag | Description |
-|---|---|
-| `--dump=bytecode` | Disassemble and print compiled `Lumen` bytecode for each function before running. |
-| `--dump=tier-stats` | Print live tiering statistics to stderr on exit (`glint_fns`, `glint_entries`, `helios_fns`, `helios_entries`, `osr_entries`, `deopts`, `ic_stubs`, `rx_compiled`, `rx_jit_runs`, `budget_ticks`). |
-| `--crash-record=<file>` | Map a binary crash-record file to capture diagnostic headers on abnormal termination. |
-| `--test262` | Run the persistent Test262 worker protocol on stdin/stdout (used by `oct_test262`). |
-
-## Chrome DevTools Protocol (`--inspect`)
-
-Octavian includes a built-in HTTP discovery and WebSocket Chrome DevTools Protocol (CDP) server supporting the `Runtime`, `Debugger`, `Profiler`, and `HeapProfiler` domains:
-
-```sh
-# Listen on 127.0.0.1:9229 and wait for a DevTools client
-octavian --inspect app.js
-
-# Pause before executing the first statement
-octavian --inspect-brk app.js
-
-# Custom host/port (use port 0 for an ephemeral OS-assigned port)
-octavian --inspect-brk=127.0.0.1:9330 app.js
-```
-
-On startup, `octavian` prints:
+# Command line
 
 ```text
-Debugger listening on ws://127.0.0.1:9229/octavian-1
+octavian [options] [--] file [args...]
+octavian [options] -e <code> [-- args...]
 ```
 
-Standard Chrome DevTools discovery endpoints are served over HTTP on the same port:
+With no arguments, `octavian` prints help. A program runs once. The shell checks for queued jobs after the entry returns, then exits. Use `print` to write a result.
 
-- `GET /json/version` — protocol version metadata.
-- `GET /json` and `GET /json/list` — active debug target JSON with `webSocketDebuggerUrl`.
-- `ws://<host>:<port>/octavian-1` — CDP WebSocket session.
+## Source and arguments
 
-Attach Chrome (`chrome://inspect`) or any CDP-compatible editor debugger. Setting a breakpoint automatically invalidates any compiled `Glint` or `Helios` code for that function back to `Ray` so stepping and local inspection stay exact.
+| Option | Effect |
+| --- | --- |
+| `-e <code>`, `--eval <code>`, `--eval=<code>` | Evaluate one inline source named `<eval>`. |
+| `--module` | Treat the entry as an ES module. Allows imports and top-level `await`. |
+| `--` | End option parsing. Before a file, it lets you use a name starting with `-`. With `-e`, it starts the argument list. |
+| `-h`, `--help` | Show the options available in this binary. |
+| `--version` | Print the Octavian version, Mk commit and Mk build stamp. |
 
-> **Security note:** `--inspect` binds to `127.0.0.1` by default. Never bind it to a public network interface, as a connected CDP client can evaluate arbitrary JavaScript in the target process.
-
-## Exit status codes
-
-| Code | Meaning |
-|---:|---|
-| `0` | Program completed normally (including microtask checkpoint). |
-| `1` | Uncaught JavaScript exception, module resolution error, internal refusal, or out of memory. |
-| `2` | Invalid CLI flag, unsupported configuration, or unreadable input file. |
-| `3` | Parse or syntax error in the main script. |
-| `4` | Execution terminated by `--timeout` or `--deadline`. |
-| `70` | Heap or invariant check failure (reported by `octavian_check`). |
-
-## `oct_mkimage` snapshots
-
-`oct_mkimage` (`tools/mkimage`) builds, verifies, and benchmarks binary `"OCTI"` cold-start realm snapshots:
+Pass flags **before the file**. The shell copies everything after the file into `scriptArgs`, including arguments that look like flags. Each value is a string.
 
 ```sh
-mk build -j 4 --release ./tools/mkimage
-
-# Capture a deterministic boot snapshot of the default realm
-./oct_mkimage build snapshot.octi
-
-# Verify magic, format version, ABI/feature fingerprint, and BLAKE3 checksum
-./oct_mkimage verify snapshot.octi
-
-# Benchmark fresh Cluster.Enter vs EnterFromSnapshot vs EnterFromPreparedSnapshot
-./oct_mkimage bench snapshot.octi 50
+octavian -e 'print(scriptArgs.join(","))' -- alpha beta
+octavian --module -e 'print(typeof this, await Promise.resolve(42))'
 ```
 
-See [doc/embedding-mk.md](embedding-mk.md#octi-snapshots) and [doc/embedding-c.md](embedding-c.md#api-surface-overview) for loading snapshots in embedded hosts.
+These commands print `alpha,beta` and `undefined 42`. Use the [file extension table](./modules.md#pick-the-entry-mode) to choose between JavaScript, TypeScript and JSX.
+
+## Output
+
+Use `print(1, 2)` for a line of program output. The shell separates the arguments with spaces and appends a newline. A conversion can run JavaScript. If it throws, Octavian discards the unfinished line.
+
+| Call | Destination |
+| --- | --- |
+| `console.log`, `console.info`, `console.debug` | Standard output |
+| `console.warn`, `console.error` | Standard error |
+| `console.assert(test, ...args)` | Standard error when `test` is falsy. Execution continues. |
+
+The console accepts symbols. It converts other arguments to strings without expanding format specifiers. To print the contents of a plain object, try `console.log(JSON.stringify(order))`. These six methods are the shell's console surface. An Mk host can opt in with `Inside.InstallConsole`, read `OutputText` and `DiagnosticText`, then call `ClearOutput` to clear both buffers.
+
+## Execution limits
+
+| Option | Effect |
+| --- | --- |
+| `--timeout=<ms>`, `--deadline=<ms>` | Set the watchdog budget for execution. Both take unsigned 32-bit millisecond counts. Zero disables that limit. If both are positive, the smaller one wins. |
+| `--nursery=<blocks>` | Fix the young generation at 8 through 512 blocks of 32 KiB each. Omit this flag for adaptive sizing. |
+| `--seed=<n>` | Supply an unsigned 64-bit decimal seed for internal hash and scheduling choices. External inputs and clock reads can still vary. |
+| `--lockdown` | Run in Ray with no executable code allocation. See [security boundaries](./security.md). |
+| `--spectre-index-mask` | Request index masking after bounds checks in generated array access code. |
+| `--mutex-policy=barging`, `--mutex-policy=fifo` | Select the wake policy for contended `Atomics.Mutex` operations. |
+
+```sh
+octavian --deadline=100 -e 'for (;;) {}'
+```
+
+The watchdog terminates this script with status 4. It acts at execution checkpoints. Use an outer process deadline if you also need to limit startup, file reads, debugger waits or a host call.
+
+## Tier selection
+
+Use `--config=<name>` or `--config <name>` to select one policy.
+
+| Name | Policy |
+| --- | --- |
+| `default` | Let the engine decide when to compile. |
+| `ray` | Stay in the interpreter. |
+| `lockdown` | Interpreter with code memory disabled. |
+| `glint-first` | Request the baseline compiler early. |
+| `helios-o1-forced` | Request Helios optimization level 1. |
+| `helios-o2-forced` | Request Helios optimization level 2. |
+| `flags-on` | Enable all proposals listed below. |
+
+`--tiers=<list>` overrides the tier policy. Separate names with commas. `ray` alone selects the interpreter. `glint`, `helios-o1` or `helios-o2` on its own selects the corresponding explicit mode. Adding `ray` to one of those names leaves that selection in place. A list containing `helios-o1` without `helios-o2` selects level 1. Mixing `helios-o2` with another compiler selects the default policy.
+
+The requested compiler can decline a function. Read [the execution counters](#diagnostics) to check what ran.
+
+## Experimental syntax
+
+`--proposals=<list>` enables a comma-separated subset of the following names. Spelling and case matter.
+
+```text
+ShadowRealm
+decorators
+source-phase-imports
+source-phase-imports-module-source
+import-defer
+import-text
+nonextensible-applies-to-private
+await-dictionary
+```
+
+`--experimental-structs` enables shared struct declarations separately. Syntax and behavior can change between pre-alpha builds.
+
+## Diagnostics
+
+| Option | Effect |
+| --- | --- |
+| `--dump=bytecode` | Print the entry's disassembly to standard output before evaluation. |
+| `--dump=tier-stats` | Print tier, cache, regular expression and deoptimization counters to standard error after the run. |
+| `--inspect[=[host:]port]` | Wait for a debugger connection and run. Defaults to `127.0.0.1:9229`. |
+| `--inspect-brk[=[host:]port]` | Wait for the client to start execution and request a pause on entry. |
+| `--crash-record=<file>` | Open a destination for fatal engine reports. Ordinary JavaScript exceptions go to standard error. |
+| `--test262` | Serve the conformance runner's protocol on standard input and output. Takes no script. |
+
+See [Debug a script](./debugging.md) for a breakpoint walkthrough and [Build and test](./building.md) for the separate checking binary.
+
+## Exit status
+
+| Status | Meaning |
+| ---: | --- |
+| 0 | Successful completion, help or version output |
+| 1 | Uncaught exception, resolution error, unfinished entry module or refused execution |
+| 2 | Invalid invocation, unreadable file or setup failure |
+| 3 | Parse error in the entry |
+| 4 | Execution terminated |
+| 70 | Internal check failed in a checking build |
+
+Check the status in PowerShell with `$LASTEXITCODE` or in a POSIX shell with `echo $?`. An error in an imported file can reach the entry during resolution. Read the diagnostic as well as the exit status.

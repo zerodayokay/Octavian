@@ -467,10 +467,18 @@ BldLowerGeneric(b: mut Builder, g: mut helios_ir.Graph, ins: &lumen.DecodedInstr
         }
         _ {}
     }
-    if BldRecOperand(ins.op) >= 0 {
-        // OCT: iteration-record three-register ops are left to Spectrum lowering.
-        fail BldUnsupported()
+    match ins.op {
+        .GetIterator { try BldIterOpen(b, g, ins) }
+        .IterNext { try BldIterStep(b, g, ins) }
+        .IterClose | .IterCloseQuiet { try BldIterClose(b, g, ins) }
+        .GetPending { try BldGetPending(b, g, ins) }
+        .GetAsyncIterator { fail BldUnsupported() }
+        _ { return try BldLowerSingle(b, g, ins) }
     }
+    return helios_ir.NoNode
+}
+
+BldLowerSingle(b: mut Builder, g: mut helios_ir.Graph, ins: &lumen.DecodedInstr): layout.CompileError!helios_ir.NodeId {
     u := try BldUseDef(ins, b.RegCount())
     var dest := helios_ir.NoReg
     if u.wn > 1 || (u.wn == 1 && u.whi[0] != u.wlo[0] + 1) {

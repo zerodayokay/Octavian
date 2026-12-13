@@ -8,3 +8,8 @@ O5 hash CAS | genmc | o5_hash_cas.c | L3
 T13 S17 order | genmc | t13_s17_order.c | L3
 PC1 to PC4 | tlc | PCPublicPhases.tla | L6
 WK7 public weak | tlc | WK7PublicWeak.tla | L6
+A14 A14b mutex | genmc | a14_mutex.c | L6
+A24 users | genmc | a24_users.c | L6
+A25 claims | genmc | a25_claim.c | L6
+A39 waiter | genmc | a39_wait.c | L6
+CT11.7 poke | genmc | ct117_poke.c | L6

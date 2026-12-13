@@ -1,7 +1,7 @@
 // Why: iterator and for-in opcodes need Spectrum definitions with their iteration slot kinds and
 // fallbacks.
 //
-// What: Layer and Sem builders for GetIterator, GetAsyncIterator, IterNext, IterClose, IterCloseQuiet,
+// What: Layer and Sem builders for GetIterator, GetAsyncIterator, IterNext, CheckIterResult, IterClose, IterCloseQuiet,
 // ForInPrepare, and ForInNext.
 //
 // How: delegates each opcode to defs.StubDef with its Generic* runtime handler.
@@ -23,6 +23,11 @@ export GetIterator(s: mut sem.Sem) {
 /// Spectrum definition for GetAsyncIterator: lowers through its generic runtime fallback.
 export GetAsyncIterator(s: mut sem.Sem) {
     defs.StubDef(s, ops.Op.GetAsyncIterator, "GenericGetAsyncIterator")
+}
+
+/// Reject primitive iterator results before reading done or value.
+export CheckIterResult(s: mut sem.Sem) {
+    defs.StubDef(s, ops.Op.CheckIterResult, "GenericCheckIterResult")
 }
 
 /// Spectrum definition for IterNext: lowers through its generic runtime fallback.

@@ -1,7 +1,7 @@
 // Why: parsed JavaScript and TypeScript ASTs must be compiled into verified Lumen bytecode across
 // scripts, modules, and isolated functions.
 //
-// What: Refusal, GenError, RecordSink, TrustedSink, ImportBindingMapEntry, CompiledMod,
+// What: GenError, RecordSink, TrustedSink, ImportBindingMapEntry, CompiledMod,
 // GenerateScript, GenerateScriptWith, GenerateModule, GenerateModuleWith, and GenerateIsolatedWith.
 //
 // How: pre-plans body order and register layouts via UnitPlan, compiles bodies children-first so
@@ -12,18 +12,6 @@ import oct_heap.trusted
 import prism
 import std.build
 
-/// A construct the generator historically refused (retained for API compatibility; Lumen now lowers all JS/TS constructs with zero hard refusals).
-export enum Refusal {
-    /// A generator function or `yield`.
-    Generator
-    /// An async function, `await`, or `for await`.
-    Async
-    /// Module code (`import`, `export`, `import.meta`, dynamic `import()`).
-    Module
-}
-
-/// Retained for API compatibility with downstream tools; Lumen itself never raises Unsupported.
-export error Unsupported(what: Refusal, pos: u32)
 /// `GenerateIsolatedWith` rejected a function that violates import-cell isolation rules or references an unmapped import.
 export error IsolatedRejected(pos: u32)
 /// The generator's recursion would cross the native stack reserve (RangeError).
@@ -32,15 +20,19 @@ export error GenStackOverflow(pos: u32)
 export error GenInternal(pos: u32)
 
 /// Everything the generator can fail with.
-export type GenError = Unsupported | IsolatedRejected | GenStackOverflow | GenInternal | LumenError
+export type GenError = IsolatedRejected | GenStackOverflow | GenInternal | LumenError
+
+/// A compiler-generated record with no parsed body to recompile in isolation.
+export const NoSourceBody: u32 = 0xFFFF_FFFF
 
 /// Where the generator hands each code record it makes: the sink creates the
 /// record's function, its function entry and function state record at one index, and returns that
 /// index, which the parent's `Function` constant names. The engine's sink is TrustedSink; tests
 /// keep the records.
 export interface RecordSink {
-    /// Makes `rec`'s function and returns its function index.
-    Make(mut self, rec: &CodeRecord): LumenError!u32
+    /// Make the function and return its index. The source body ID comes
+    /// from Prism, or is NoSourceBody for a synthetic constructor.
+    Make(mut self, rec: &CodeRecord, body_id: u32): LumenError!u32
 }
 
 /// The engine's sink: each record's function is made by MakeFunction, with its function state
@@ -55,7 +47,7 @@ export view struct TrustedSink {
 }
 
 impl RecordSink for TrustedSink {
-    Make(mut self, rec: &CodeRecord): LumenError!u32 {
+    Make(mut self, rec: &CodeRecord, body_id: u32): LumenError!u32 {
         return try MakeFunction(mut *self.code_table, self.store, self.a, rec)
     }
 }
@@ -153,7 +145,7 @@ GenerateUnitWith[S: RecordSink](
     no_bools := try a.Slice[bool](0)
     no_pcaps := try a.Slice[PrivateCapPlan](0)
     no_imports: [0]ImportBindingMapEntry = []
-    var layouts := List[FnLayout].New(a)
+    var layouts := try List[FnLayout].WithCapacity(a, n)
     for _ in 0..n {
         try layouts.Push(EmptyLayout(a, no_u32[..], no_caps[..], no_bools[..], no_pcaps[..]))
     }
@@ -169,13 +161,13 @@ GenerateUnitWith[S: RecordSink](
         lay := try BuildLayoutWith(a, br, &unit.scopes[bi], parent, need_this[bi], need_nt[bi], need_args_cell[bi], atoms.arguments, false, in_eval, mut class_plans, bi)
         layouts.ItemsMut()[bi] = lay
     }
+    names := try InferNames(a, unit, mut class_plans)
     // Synthesize default constructors for classes without explicit constructors before compiling bodies.
     for ci in 0..class_plans.classes.Len() {
         if class_plans.classes[ci].ctor_body_id < 0 {
             class_plans.classes[ci].default_ctor_fn = try SynthesizeDefaultCtor(a, unit, map, &class_plans.classes[ci], sink)
         }
     }
-    names := try InferNames(a, unit)
     fn_index := try a.Slice[u32](n)
     plan := UnitPlan(
         layouts: layouts.Items(),
@@ -191,9 +183,7 @@ GenerateUnitWith[S: RecordSink](
         in_module_unit: mod_plan.IsSome(),
         mod_plan: mod_plan,
     )
-    for b in tree.post {
-        fn_index[int(b)] = try CompileBody(a, unit, &plan, fn_index[..], int(b), sink)
-    }
+    try CompileBodies(a, unit, &plan, tree.post, mut fn_index[..], sink)
     return fn_index[0]
 }
 
@@ -239,7 +229,7 @@ export GenerateIsolatedWith[S: RecordSink](
     no_caps := try a.Slice[CaptureDesc](0)
     no_bools := try a.Slice[bool](0)
     no_pcaps := try a.Slice[PrivateCapPlan](0)
-    var layouts := List[FnLayout].New(a)
+    var layouts := try List[FnLayout].WithCapacity(a, n)
     for _ in 0..n {
         try layouts.Push(EmptyLayout(a, no_u32[..], no_caps[..], no_bools[..], no_pcaps[..]))
     }
@@ -257,7 +247,7 @@ export GenerateIsolatedWith[S: RecordSink](
         lay := try BuildLayoutWith(a, br, &unit.scopes[bi], parent, need_this[bi], need_nt[bi], need_args_cell[bi], atoms.arguments, bi == int(body_id), false, mut class_plans, bi)
         layouts.ItemsMut()[bi] = lay
     }
-    names := try InferNames(a, unit)
+    names := try InferNames(a, unit, mut class_plans)
     fn_index := try a.Slice[u32](n)
     for i in 0..n {
         fn_index[i] = 0
@@ -276,13 +266,7 @@ export GenerateIsolatedWith[S: RecordSink](
         in_module_unit: false,
         mod_plan: none,
     )
-    for b in tree.post {
-        bi := int(b)
-        if !in_sub[bi] {
-            continue
-        }
-        fn_index[bi] = try CompileBody(a, unit, &plan, fn_index[..], bi, sink)
-    }
+    try CompileBodies(a, unit, &plan, tree.post, mut fn_index[..], sink)
     return fn_index[int(body_id)]
 }
 
@@ -341,13 +325,40 @@ EmptyLayout(a: &Arena, no_u32: []u32, no_caps: []CaptureDesc, no_bools: []bool, 
     )
 }
 
+// Parents need a child's published index and layout. The emitter's labels,
+// fixups, registers and bytecode builder are dead as soon as Make returns.
+// Keep one scratch arena for the whole walk, including an isolated subtree.
+CompileBodies[S: RecordSink](
+    a: &Arena,
+    unit: &prism.ParseUnit,
+    plan: &UnitPlan,
+    post: []u32,
+    fn_index: mut []u32,
+    sink: mut S,
+): GenError!void {
+    if post.Len() == 1 {
+        fn_index[0] = try CompileBody(a, unit, plan, fn_index[..], 0, sink)
+        return
+    }
+    var body := try a.Sub()
+    defer body.Free()
+    for b in post {
+        bi := int(b)
+        if plan.isolated && !plan.in_subtree[bi] {
+            continue
+        }
+        fn_index[bi] = try CompileBody(&body, unit, plan, fn_index[..], bi, sink)
+        body.Reset()
+    }
+}
+
 // Compiles body `bi` and hands its record to `sink`: the one place a code record is made with
 // its function state record.
 CompileBody[S: RecordSink](a: &Arena, unit: &prism.ParseUnit, plan: &UnitPlan, fn_index: []u32, bi: int, sink: mut S): GenError!u32 {
     var fg := try FnGen.New(a, unit, plan, fn_index, bi)
     try fg.EmitBody()
     rec := try fg.cb.Build()
-    return try sink.Make(&rec)
+    return try sink.Make(&rec, Trunc[u32](bi))
 }
 
 // Atoms the generator recognises by name (Prism's atom ids).
@@ -357,6 +368,7 @@ struct WellKnownAtoms {
     constructor: u32
     prototype: u32
     this_atom: u32
+    target_atom: u32
     next: u32
     throw_atom: u32
     return_atom: u32
@@ -373,6 +385,7 @@ WellKnownAtoms.Of(t: &prism.AtomTable): WellKnownAtoms {
         constructor: t.Lookup("constructor"),
         prototype: t.Lookup("prototype"),
         this_atom: t.Lookup("this"),
+        target_atom: t.Lookup("new.target"),
         next: t.Lookup("next"),
         throw_atom: t.Lookup("throw"),
         return_atom: t.Lookup("return"),
@@ -406,6 +419,7 @@ view struct FnGen {
     body: int
     // Whether the body binds `this` itself (non-arrow) and reads it, so it is marked `uses this`.
     uses_this: bool
+    resolves_global: bool
     // The byte offset of the node being generated, for the source position table.
     pos: u32
     // Temporaries: registers temp_base + [0, temp_top), with peak depth temp_max.
@@ -414,6 +428,8 @@ view struct FnGen {
     temp_max: u32
     // The innermost of Prism's scopes open at the node being generated.
     cur_scope: u32
+    // Includes the class whose computed element keys we are emitting.
+    active_private_class: i32
     // Per declaration: its declaration has run on every path to here (TDZ checks elided).
     inited: mut []bool
     // The innermost open `switch`'s scope (NoReg outside one) and the declarations of it
@@ -490,11 +506,13 @@ FnGen.New(a: &Arena, unit: &prism.ParseUnit, plan: &UnitPlan, fn_index: []u32, b
         inferred_name: plan.inferred[bi],
         body: bi,
         uses_this: need_this && !br.kind.IsArrow(),
+        resolves_global: false,
         pos: br.start_pos,
         temp_base: lay.params + 1 + lay.locals,
         temp_top: 0,
         temp_max: 0,
         cur_scope: 0,
+        active_private_class: br.enclosing_class_idx,
         inited: inited,
         switch_scope: NoReg,
         case_inits: List[u32].New(a),

@@ -17,9 +17,6 @@ import stdrt = std.runtime
 // persist across calls on `env.jobs.json_stringify_cache`, keyed by realm, prototype, public shape epoch,
 // and prototype cleanliness, with pre-quoted key slices, `slots_identity`, and `total_key_bytes`.
 
-/// Compact shape-id cache size inside `FastProtos` (shared with slow-path `FastHasNoToJson`).
-const ProtoCleanShapeSize: int = 64
-
 /// Read-only heap/shape/poke view for non-allocating `JSON.stringify` fast traversal, disjoint from `env.jobs` so
 /// `env.jobs.json_stringify_cache` can be updated in place with zero allocation/GC capability and zero CS38 risk.
 view struct FastReadCtx {
@@ -72,13 +69,14 @@ struct FastProtos {
     obj_proto_obj: u64
     arr_proto_intr: u64
     arr_proto_obj: u64
+    obj_proto_sid: u32
+    arr_proto_sid: u32
     obj_proto_clean: bool
     arr_proto_clean: bool
-    clean_shapes: [ProtoCleanShapeSize]u32
 }
 
 /// Non-allocating fast-path serializer state (borrows `aux` for rare miss scratch and `pcache` for persistent compact
-/// clean-shape metadata; `out: mut JsonBuf` is passed separately so `out_sc` and `aux_sc` lifetimes stay disjoint).
+/// clean-shape metadata). Output spills and traversal scratch share one call lifetime.
 view struct FastState {
     aux: &Arena
     protos: FastProtos
@@ -151,12 +149,9 @@ IsRawJsonShape(rec: &trusted.ShapeRecord): bool {
 }
 
 /// Non-allocating check that object `obj` holds zero own elements in a lattice store.
-ObjElementFree(env: &runtime.Env, obj: u32): bool {
+ObjElementFree(env: &runtime.Env, oh: &trusted.CellReader): bool {
     c := env.s.c
     bt := &*env.s.bt
-    oh := bt.ReadCell(c, obj, cage.ObjectHeaderBytes) else {
-        return false
-    }
     kind := oh.U8(cage.OffAux8) & cage.KindMask
     if !elements.IsLatticeKind(kind) {
         return false
@@ -173,11 +168,12 @@ ObjElementFree(env: &runtime.Env, obj: u32): bool {
 
 /// Checks whether `%Object.prototype%` and `%Array.prototype%` of the current realm are unmodified for JSON
 /// serialization (no `"toJSON"`, no inherited elements, unmodified prototype chain).
-CheckProtosClean(env: &runtime.Env, to_json_atom: u32): FastProtos {
+CheckProtosClean(env: &runtime.Env): FastProtos {
+    to_json_atom := env.names.to_json
     c := env.s.c
     bt := &*env.s.bt
     cl := env.s.Cells()
-    to_json_hash := if to_json_atom != 0 { cl.HashField(to_json_atom) } else { u32(0) }
+    to_json_hash := cl.HashField(to_json_atom)
     subspace := env.realm.Subspace()
     obj_proto_intr := realm.EncodeIntrinsicProto(realm.IntrinsicId.ObjectProto)
     arr_proto_intr := realm.EncodeIntrinsicProto(realm.IntrinsicId.ArrayProto)
@@ -189,9 +185,10 @@ CheckProtosClean(env: &runtime.Env, to_json_atom: u32): FastProtos {
         obj_proto_obj: 0,
         arr_proto_intr: arr_proto_intr,
         arr_proto_obj: 0,
+        obj_proto_sid: 0,
+        arr_proto_sid: 0,
         obj_proto_clean: false,
         arr_proto_clean: false,
-        clean_shapes: [0; ProtoCleanShapeSize],
     )
     obj_proto := env.realm.GetIntrinsic(realm.IntrinsicId.ObjectProto)
     if !word.IsObject(obj_proto) {
@@ -199,19 +196,31 @@ CheckProtosClean(env: &runtime.Env, to_json_atom: u32): FastProtos {
     }
     op_idx := word.RefIndex(obj_proto)
     fp.obj_proto_obj = realm.EncodeObjectProto(op_idx)
-    op_sid := bt.CellLoadShapeId(c, op_idx, cage.ObjectHeaderBytes)
-    op_rec := env.ss.GetShape(op_sid)
-    if op_rec.instance_type != cell.InstanceOrdinary || op_rec.prototype != realm.ProtoNull {
+    oh := bt.ReadCell(c, op_idx, cage.ObjectHeaderBytes) else {
         return fp
     }
-    if (op_rec.flags & (shape.ShapeFlagExoticGet | shape.ShapeFlagDictionary)) != 0 {
-        return fp
-    }
-    if to_json_atom != 0 && env.ss.LookupPropertyIn(op_sid, &op_rec, to_json_atom, to_json_hash).IsSome() {
-        return fp
+    op_sid := oh.U32(0)
+    // Indexed properties may change without a named-property transition.
+    // Validate their absence on the live cells even on a cache hit.
+    pcache := &env.jobs.json_stringify_cache
+    clean := pcache.initialized && op_sid != 0 && pcache.object_proto_sid == op_sid &&
+        pcache.realm_id == env.realm.Id() && pcache.subspace == subspace &&
+        pcache.obj_proto_obj == fp.obj_proto_obj && pcache.pub_shape_epoch == env.cycle.PublicShapeEpoch()
+    if !clean {
+        op_rec := env.ss.GetShape(op_sid)
+        if op_rec.instance_type != cell.InstanceOrdinary || op_rec.prototype != realm.ProtoNull {
+            return fp
+        }
+        if (op_rec.flags & (shape.ShapeFlagExoticGet | shape.ShapeFlagDictionary)) != 0 {
+            return fp
+        }
+        if env.ss.LookupPropertyIn(op_sid, &op_rec, to_json_atom, to_json_hash).IsSome() {
+            return fp
+        }
     }
     fp.obj_proto_clean = true
-    if !ObjElementFree(env, op_idx) {
+    fp.obj_proto_sid = op_sid
+    if !ObjElementFree(env, &oh) {
         return fp
     }
     arr_proto := env.realm.GetIntrinsic(realm.IntrinsicId.ArrayProto)
@@ -220,25 +229,40 @@ CheckProtosClean(env: &runtime.Env, to_json_atom: u32): FastProtos {
     }
     ap_idx := word.RefIndex(arr_proto)
     fp.arr_proto_obj = realm.EncodeObjectProto(ap_idx)
-    ap_sid := bt.CellLoadShapeId(c, ap_idx, cage.ObjectHeaderBytes)
-    ap_rec := env.ss.GetShape(ap_sid)
-    if ap_rec.instance_type != cell.InstanceArray || ap_rec.realm_subspace != subspace {
+    ah := bt.ReadCell(c, ap_idx, cage.ObjectHeaderBytes) else {
         return fp
     }
-    if ap_rec.prototype != obj_proto_intr && ap_rec.prototype != fp.obj_proto_obj {
-        return fp
+    ap_sid := ah.U32(0)
+    if !clean || ap_sid == 0 || pcache.array_proto_sid != ap_sid {
+        ap_rec := env.ss.GetShape(ap_sid)
+        if ap_rec.instance_type != cell.InstanceArray || ap_rec.realm_subspace != subspace {
+            return fp
+        }
+        if ap_rec.prototype != obj_proto_intr && ap_rec.prototype != fp.obj_proto_obj {
+            return fp
+        }
+        if (ap_rec.flags & (shape.ShapeFlagExoticGet | shape.ShapeFlagDictionary)) != 0 {
+            return fp
+        }
+        if env.ss.LookupPropertyIn(ap_sid, &ap_rec, to_json_atom, to_json_hash).IsSome() {
+            return fp
+        }
     }
-    if (ap_rec.flags & (shape.ShapeFlagExoticGet | shape.ShapeFlagDictionary)) != 0 {
-        return fp
-    }
-    if to_json_atom != 0 && env.ss.LookupPropertyIn(ap_sid, &ap_rec, to_json_atom, to_json_hash).IsSome() {
-        return fp
-    }
-    if !ObjElementFree(env, ap_idx) {
+    if !ObjElementFree(env, &ah) {
         return fp
     }
     fp.arr_proto_clean = true
+    fp.arr_proto_sid = ap_sid
     return fp
+}
+
+// Record the pair immediately after Prepare has checked the realm and epoch.
+// Nested serialization can run user code, so it never installs this pair.
+FastProtos.Remember(&self, cache: mut runtime.JsonStringifyCache) {
+    if self.arr_proto_clean {
+        cache.object_proto_sid = self.obj_proto_sid
+        cache.array_proto_sid = self.arr_proto_sid
+    }
 }
 
 /// Copies the gap JS string (at most 10 UTF-16 code units, <= 40 WTF-8 bytes) into `self.gap` for fast-path indentation.
@@ -301,10 +325,6 @@ FastHasNoToJson(env: &runtime.Env, fp: &FastProtos, v: word.Value): bool {
     bt := &*env.s.bt
     obj := Trunc[u32](v)
     sid := bt.CellLoadShapeId(c, obj, cage.ObjectHeaderBytes)
-    slot := (sid ^ (sid >> 6)) & 63
-    if fp.clean_shapes[slot] == sid {
-        return true
-    }
     rec := env.ss.GetShape(sid)
     if (rec.flags & (shape.ShapeFlagDictionary | shape.ShapeFlagExoticGet | shape.ShapeFlagCallable)) != 0 {
         return false
@@ -315,13 +335,13 @@ FastHasNoToJson(env: &runtime.Env, fp: &FastProtos, v: word.Value): bool {
                 return false
             }
         }
-        return rec.prop_count == 0 || fp.to_json_atom == 0 || env.ss.LookupPropertyIn(sid, &rec, fp.to_json_atom, fp.to_json_hash).IsNone()
+        return rec.prop_count == 0 || env.ss.LookupPropertyIn(sid, &rec, fp.to_json_atom, fp.to_json_hash).IsNone()
     }
     if rec.instance_type == cell.InstanceArray {
         if !fp.arr_proto_clean || rec.realm_subspace != fp.subspace || (rec.prototype != fp.arr_proto_intr && rec.prototype != fp.arr_proto_obj) {
             return false
         }
-        return rec.prop_count == 0 || fp.to_json_atom == 0 || env.ss.LookupPropertyIn(sid, &rec, fp.to_json_atom, fp.to_json_hash).IsNone()
+        return rec.prop_count == 0 || env.ss.LookupPropertyIn(sid, &rec, fp.to_json_atom, fp.to_json_hash).IsNone()
     }
     return false
 }
@@ -543,7 +563,6 @@ FastState.CacheCleanShape(mut self, rc: &FastReadCtx, sid: u32, rec: &trusted.Sh
             slots_identity: slots_identity,
             proto_is_null: proto_is_null,
         )
-        self.protos.clean_shapes[(sid ^ (sid >> 6)) & 63] = sid
         return way
     }
     if !self.local_init {
@@ -588,7 +607,6 @@ FastState.CacheCleanShape(mut self, rc: &FastReadCtx, sid: u32, rec: &trusted.Sh
         slots_identity: slots_identity,
         proto_is_null: proto_is_null,
     )
-    self.protos.clean_shapes[(sid ^ (sid >> 6)) & 63] = sid
     return way
 }
 

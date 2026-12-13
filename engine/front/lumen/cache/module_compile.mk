@@ -17,7 +17,7 @@ view struct OfflineVerifySink {
 }
 
 impl lumen.RecordSink for OfflineVerifySink {
-    Make(mut self, rec: &lumen.CodeRecord): lumen.LumenError!u32 {
+    Make(mut self, rec: &lumen.CodeRecord, body_id: u32): lumen.LumenError!u32 {
         raw := try lumen.WriteImage(self.a, rec)
         copy := try lumen.ReadImage(self.a, raw)
         idx := Trunc[u32](Cast[u64](self.recs.Len()))
@@ -164,7 +164,7 @@ CompileToLumaInternal(
     if unit.canonical_error.IsSome() {
         fail LumaError(kind: LumaErrorKind.ParseFailed)
     }
-    built_atoms := BuildOfflineAtomMap(a, &unit) else {
+    (map, lookup) := BuildOfflineAtomMap(a, &unit) else {
         fail LumaError(kind: LumaErrorKind.OutOfMemory)
     }
     key := KeyOf(src.AsBytes(), sk.kind, sk.goal, &parse_opts, build)
@@ -174,12 +174,12 @@ CompileToLumaInternal(
         cap_end: List[u32].New(a),
         caps: List[lumen.CaptureDesc].New(a),
     )
-    var writer := AtomEntryWriter[OfflineVerifySink, MapAtomLookup].New(a, inner_sink, &built_atoms.lookup) else {
+    var writer := LumaWriter.New(a, inner_sink, lookup) else {
         fail LumaError(kind: LumaErrorKind.OutOfMemory)
     }
 
     if sk.goal == prism.ParseGoal.ModuleGoal {
-        cm := lumen.GenerateModuleWith(a, &unit, mut writer, &built_atoms.map) else err {
+        cm := lumen.GenerateModuleWith(a, &unit, mut writer, &map) else err {
             return match err {
                 OutOfMemory { fail LumaError(kind: LumaErrorKind.OutOfMemory) }
                 _ { fail LumaError(kind: LumaErrorKind.CompileFailed) }
@@ -209,7 +209,7 @@ CompileToLumaInternal(
         return out[..]
     }
 
-    fn_idx := lumen.GenerateScriptWith(a, &unit, mut writer, &built_atoms.map) else err {
+    fn_idx := lumen.GenerateScriptWith(a, &unit, mut writer, &map) else err {
         return match err {
             OutOfMemory { fail LumaError(kind: LumaErrorKind.OutOfMemory) }
             _ { fail LumaError(kind: LumaErrorKind.CompileFailed) }
@@ -240,7 +240,7 @@ CompileToLumaInternal(
 }
 
 /// Compiles JS/TS/JSX/TSX source text offline (without creating an Engine or Cluster) into a
-/// deterministic, verified, BLAKE3-authenticated `"LUMA"` binary cache envelope.
+/// deterministic `"LUMA"` envelope with a BLAKE3 checksum. Verify the source separately.
 export CompileToLumaWithBuild(
     a: &Arena,
     source_name: str,

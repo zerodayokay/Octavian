@@ -1,6 +1,5 @@
-// Why: Root module of `Map`, `Set`, and collection iterators, defining shared cell layouts, receiver checks, property helpers, and interrupt polling.
-// What: `Layer`, layout/tag constants (`OffTableRef`, `OffAux32`, `OffColTag`, `CollectionCellBytes`, `TagCollection`, `TagIterator`, `IterKindKeys`, `IterKindValues`, `IterKindEntries`, `PollMask`), `Poll`, `InternAtom`, `GetNamedProp`, `Truthy`, `IsCollectionOf`, `RequireMap`, `RequireSet`, `RequireIterator`.
-// How: Represents `InstanceMap` and `InstanceSet` as 32-byte cells referencing their ordered hash table via `OffTableRef` (`ref32`) and tagging iterators via `OffColTag`, keeping heap values across calls in `runtime.Temps`.
+// Maps and Sets reference a separate ordered table. Their iterators
+// keep a traced owner and three cursor words inside the iterator object.
 
 import builtins
 import oct_base.coll
@@ -24,24 +23,15 @@ export Layer(): int {
     return 1 + builtins.Layer() + coll.Layer() + hash.Layer() + cage.Layer() + halo.Layer() + word.Layer() + bigint.Layer() + cell.Layer() + closure.Layer() + elements.Layer() + realm.Layer() + shape.Layer() + string.Layer() + symbol.Layer() + value.Layer() + runtime.Layer()
 }
 
-/// Byte offset of the backing table / iterator state `ref32` inside an `InstanceMap` or `InstanceSet` cell (word 2 low).
-const OffTableRef: u64 = 16
+/// Byte offset of the backing table `ref32` inside an `InstanceMap` or `InstanceSet` cell (word 2 low).
+const OffTableRef: u64 = runtime.OffCollectionTable
 
 /// Word 2 high is raw. Collections remember their live count at the last
-/// clear here for reuse decisions. Iterators leave it zero.
+/// clear here for reuse decisions.
 const OffAux32: u64 = 20
 
-/// Byte offset of the 64-bit discriminator tag inside an `InstanceMap` or `InstanceSet` cell (word 3 raw).
-const OffColTag: u64 = 24
-
-/// Fixed byte size of an `InstanceMap` or `InstanceSet` cell with 0 inline property slots (16 + 2 * 8 = 32).
-const CollectionCellBytes: u64 = 32
-
-/// Discriminator tag in `OffColTag`: a real `Map` or `Set` instance.
-const TagCollection: u64 = 0
-
-/// Discriminator tag low bits in `OffColTag`: a `MapIterator` or `SetIterator` instance.
-const TagIterator: u64 = 1
+/// Fixed size of a Map or Set with no inline properties.
+const CollectionCellBytes: u64 = cell.ObjectCellSize(u32(cell.CollectionWords), 0)
 
 /// Iteration kind: keys only (`0`).
 const IterKindKeys: u64 = 0
@@ -88,54 +78,45 @@ Truthy(env: mut runtime.Env, v: word.Value): bool {
     return runtime.ToBoolean(env, v) == word.True
 }
 
-/// Checks that `v` is an object of `instance_type` (`InstanceMap` or `InstanceSet`) tagged `TagCollection`.
-IsCollectionOf(env: mut runtime.Env, v: word.Value, instance_type: u16): bool {
+/// Checks that `v` is an object of `instance_type` (`InstanceMap` or `InstanceSet`).
+IsCollectionOf(env: &runtime.Env, v: word.Value, instance_type: u16): bool {
     if !word.IsObject(v) {
         return false
     }
     idx := word.RefIndex(v)
-    var h := runtime.HeapOf(mut *env.s)
-    if env.ss.GetShape(h.ShapeId(idx)).instance_type != instance_type {
-        return false
-    }
-    return h.LoadU32(idx, CollectionCellBytes, OffColTag) == Trunc[u32](TagCollection)
+    sid := env.s.bt.CellLoadShapeId(env.s.c, idx, cage.ObjectHeaderBytes)
+    return env.ss.GetShape(sid).instance_type == instance_type
 }
 
-/// Checks that `this` in frame `fp` is a `Map` (`InstanceMap`, `TagCollection`), throwing TypeError otherwise.
+/// Checks that `this` in frame `fp` is a `Map` (`InstanceMap`), throwing TypeError otherwise.
 RequireMap(env: mut runtime.Env, fp: u64): ?u32 {
-    if !IsCollectionOf(env, runtime.ThisArg(&*env, fp), cell.InstanceMap) {
+    if !IsCollectionOf(&*env, runtime.ThisArg(&*env, fp), cell.InstanceMap) {
         _ = runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Method called on incompatible receiver (expected Map)")
         return none
     }
     return some(word.RefIndex(runtime.ThisArg(&*env, fp)))
 }
 
-/// Checks that `this` in frame `fp` is a `Set` (`InstanceSet`, `TagCollection`), throwing TypeError otherwise.
+/// Checks that `this` in frame `fp` is a `Set` (`InstanceSet`), throwing TypeError otherwise.
 RequireSet(env: mut runtime.Env, fp: u64): ?u32 {
-    if !IsCollectionOf(env, runtime.ThisArg(&*env, fp), cell.InstanceSet) {
+    if !IsCollectionOf(&*env, runtime.ThisArg(&*env, fp), cell.InstanceSet) {
         _ = runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Method called on incompatible receiver (expected Set)")
         return none
     }
     return some(word.RefIndex(runtime.ThisArg(&*env, fp)))
 }
 
-/// Checks that `this` in frame `fp` is an iterator of `instance_type` (`TagIterator`), returning its kind or none.
-RequireIterator(env: mut runtime.Env, fp: u64, instance_type: u16): ?u64 {
-    this := runtime.ThisArg(&*env, fp)
-    if !word.IsObject(this) {
-        _ = runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Iterator method called on incompatible receiver")
+// Fall back to a native call for an incompatible receiver so it throws
+// the ordinary TypeError in the method's realm.
+IteratorKind(env: &runtime.Env, iter: word.Value, instance_type: u16): ?u64 {
+    if !word.IsObject(iter) {
         return none
     }
-    idx := word.RefIndex(this)
-    var h := runtime.HeapOf(mut *env.s)
-    if env.ss.GetShape(h.ShapeId(idx)).instance_type != instance_type {
-        _ = runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Iterator method called on incompatible receiver")
+    idx := word.RefIndex(iter)
+    sid := env.s.bt.CellLoadShapeId(env.s.c, idx, cage.ObjectHeaderBytes)
+    if env.ss.GetShape(sid).instance_type != instance_type {
         return none
     }
-    tag := h.LoadValue(idx, CollectionCellBytes, OffColTag)
-    if (tag & 0xFF) != TagIterator {
-        _ = runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Iterator method called on incompatible receiver")
-        return none
-    }
-    return some(tag >> 8)
+    kind := env.s.bt.CellLoadRef32(env.s.c, idx, CursorBytes, OffCursorKind)
+    return if u64(kind) <= IterKindEntries { some(u64(kind)) } else { none }
 }

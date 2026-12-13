@@ -115,6 +115,10 @@ PollBody(env: mut runtime.Env, ck: mut string.Checks) {
     // the end of the fixture, so the run-to-completion check comes first.
     runtime.RaiseTermForTest(&*env)
     ck.That(CallM(env, "fill", a, &[I(0)]) == word.Term && GetIndex(env, a, 5000) == I(2) && GetIndex(env, a, 0) == I(0))
+    // Widening at a non-zero offset must leave the suffix unchanged too.
+    ck.That(CallM(env, "fill", a, &[word.True, I(1)]) == word.Term)
+    ck.That(GetIndex(env, a, 0) == I(0) && GetIndex(env, a, PollMask - 1) == word.True)
+    ck.That(GetIndex(env, a, PollMask) == I(2) && GetIndex(env, a, 99999) == I(2))
     ck.That(CallM(env, "splice", a, &[I(0), I(100000)]) == word.Term && ArrayLen(env, word.RefIndex(a)) == 100000)
 }
 

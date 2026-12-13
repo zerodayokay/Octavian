@@ -91,10 +91,14 @@ NewAnyStore(h: mut elements.ObjectHeap, values: []word.Value): vm.Error!u32 {
     if n == 0 {
         return 0
     }
+    for v in values {
+        if !IsVisibleValue(v) { fail vm.RangeError }
+    }
     sv := try elements.NewLatticeStore(h, elements.KindPackedAny, n, n, 0)
+    if elements.InitPackedValues(h, &sv, values) { return sv.idx }
     var i: u32 = 0
     for v in values {
-        if !IsVisibleValue(v) || !elements.WriteSlot(h, &sv, i, v, true) {
+        if !elements.WriteSlot(h, &sv, i, v, true) {
             fail vm.RangeError
         }
         i = i +% 1

@@ -96,7 +96,12 @@ test "the command line: defaults per command, tiers, replay's required flags, an
         Assert(false)
         return
     }
-    Assert(d.cfg.seeds == models.T2Seeds)
+    Assert(d.cfg.seeds == models.T2Seeds && d.milestone == 8)
+    no_work := ["oct_protosim", "sim", "--seeds", "0", "--depth", "0"]
+    Assert(!ParseArgs(&no_work).IsSome())
+    for entry in &DueProtocols {
+        Assert(models.RegisteredIndex(entry.protocol).IsSome())
+    }
     replay := ["oct_protosim", "replay", "--protocol", models.Registered[0], "--seed", "42"]
     p := ParseArgs(&replay) else {
         Assert(false)

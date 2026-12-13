@@ -8,13 +8,15 @@
 
 import spectrum.sem
 
-test "defs/iteration builds all 7 iteration definitions cleanly" (sys: &System) {
+test "defs/iteration builds all 8 iteration definitions cleanly" (sys: &System) {
     Assert(Layer() >= 1)
     var s := sem.Sem.New(sys.arena)
     GetIterator(mut s)
     Assert(!s.Failed() && s.SlotKindVal() == sem.SlotKind.Iter && s.Fallback() == "GenericGetIterator")
     GetAsyncIterator(mut s)
     Assert(!s.Failed() && s.Fallback() == "GenericGetAsyncIterator")
+    CheckIterResult(mut s)
+    Assert(!s.Failed() && s.Fallback() == "GenericCheckIterResult")
     IterNext(mut s)
     Assert(!s.Failed() && s.Fallback() == "GenericIterNext")
     IterClose(mut s)

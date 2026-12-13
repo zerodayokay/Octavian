@@ -249,9 +249,9 @@ Vx13Body(w: mut Inside, ctx: mut Vx13Ctx) {
 
     saved := w.env.s.agent_cx.stress
     gcs0 := w.CollectionCount()
-    w.env.s.agent_cx.stress = halo.StressGcEveryN | halo.StressEvacuateAll | halo.StressVerifyHeap
+    SetTestStress(w, halo.StressGcEveryN | halo.StressEvacuateAll | halo.StressVerifyHeap)
     v_stress := Vx13Eval(w, ctx, "vx13_stress.js", Vx13Stress)
-    w.env.s.agent_cx.stress = saved
+    SetTestStress(w, saved)
     if v := v_stress {
         ctx.Check(v == word.BoxInt32(Vx13StressRounds * (Vx13ServeBatch + Vx13BrandStep + Vx13Checksum)))
     }

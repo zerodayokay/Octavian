@@ -1,11 +1,13 @@
-// Why: Implement `%Iterator.prototype%` lazy helper constructors, eager consumers, `[Symbol.iterator]`, `[Symbol.dispose]`, `constructor`, and `[Symbol.toStringTag]` accessors (ECMA-262 27.1.3.3).
-// What: `IteratorProtoMap`, `IteratorProtoFilter`, `IteratorProtoFlatMap`, `IteratorProtoTake`, `IteratorProtoDrop`, `IteratorProtoReduce`, `IteratorProtoToArray`, `IteratorProtoForEach`, `IteratorProtoSome`, `IteratorProtoEvery`, `IteratorProtoFind`, `IteratorProtoConstructorGet`, `IteratorProtoConstructorSet`, `IteratorProtoSymbolIterator`, `IteratorProtoDispose`, `IteratorProtoToStringTagGet`, and `IteratorProtoToStringTagSet`.
+// Why: Implement `%Iterator.prototype%` lazy helper constructors, eager consumers, `[Symbol.dispose]`, `constructor`, and `[Symbol.toStringTag]` accessors (ECMA-262 27.1.3.3).
+// What: `IteratorProtoMap`, `IteratorProtoFilter`, `IteratorProtoFlatMap`, `IteratorProtoTake`, `IteratorProtoDrop`, `IteratorProtoReduce`, `IteratorProtoToArray`, `IteratorProtoForEach`, `IteratorProtoSome`, `IteratorProtoEvery`, `IteratorProtoFind`, `IteratorProtoConstructorGet`, `IteratorProtoConstructorSet`, `IteratorProtoDispose`, `IteratorProtoToStringTagGet`, and `IteratorProtoToStringTagSet`.
 // How: Shares prologue and loop helpers (`LazyCallbackSetup`, `LazyLimitSetup`, `EagerCallbackSetup`, `PredicateLoop`) and roots all heap values across `mut runtime.Env` calls in `runtime.Temps`.
 
+import builtins.object
 import oct_heap.word
 import oct_object.prop
 import oct_object.value
 import runtime
+import stdmath = std.math
 
 /// Temporaries for lazy helper constructors (`map`, `filter`, `take`, `drop`, `flatMap`).
 const LHIter: u64 = 0
@@ -31,10 +33,10 @@ CreateCallbackHelper(env: mut runtime.Env, fp: u64, t: &runtime.Temps, kind: u8)
     // 4. If IsCallable(cb) is false, throw TypeError and close iterated.
     if !runtime.IsCallable(env, t.Load(&*env.vs, LHCb)) {
         _ = runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Iterator helper callback is not a function")
-        return IteratorClose(env, t, LHIter, LHErr, LHScratch, true, word.Undefined)
+        return runtime.IteratorClose(env, t, LHIter, LHErr, LHScratch, true, word.Undefined)
     }
     // 5. Set iterated to ? GetIteratorDirect(O).
-    gd := GetIteratorDirect(env, t, LHIter, LHNext)
+    gd := runtime.GetIteratorDirect(env, t, LHIter, LHNext)
     if word.IsSentinel(gd) {
         return gd
     }
@@ -55,23 +57,28 @@ CreateLimitHelper(env: mut runtime.Env, fp: u64, t: &runtime.Temps, kind: u8): w
     // 4. Let numLimit be Completion(ToNumber(limit)). 5. IfAbruptCloseIterator(numLimit, iterated).
     num_limit := runtime.ToNumber(env, runtime.Arg(&*env, fp, 0))
     if word.IsSentinel(num_limit) {
-        return IfAbruptCloseIterator(env, t, LHIter, LHErr, LHScratch, num_limit)
+        return runtime.IfAbruptCloseIterator(env, t, LHIter, LHErr, LHScratch, num_limit)
     }
     d := value.NumberValue(num_limit)
     // 6. If numLimit is NaN, return ? IteratorClose(iterated, ThrowCompletion(RangeError)).
     if d != d {
         _ = runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Iterator limit must not be NaN")
-        return IteratorClose(env, t, LHIter, LHErr, LHScratch, true, word.Undefined)
+        return runtime.IteratorClose(env, t, LHIter, LHErr, LHScratch, true, word.Undefined)
+    }
+    // The finite upper bound prevents losing decrements above Number.MAX_SAFE_INTEGER.
+    if d > MaxIteratorCount && !stdmath.IsInf(d) {
+        _ = runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Iterator limit exceeds Number.MAX_SAFE_INTEGER")
+        return runtime.IteratorClose(env, t, LHIter, LHErr, LHScratch, true, word.Undefined)
     }
     // 7. Let integerLimit be ! ToIntegerOrInfinity(numLimit).
     int_limit := ToIntegerOrInfinityDouble(d)
     // 8. If integerLimit < 0, return ? IteratorClose(iterated, ThrowCompletion(RangeError)).
     if int_limit < 0.0 {
         _ = runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Iterator limit must be non-negative")
-        return IteratorClose(env, t, LHIter, LHErr, LHScratch, true, word.Undefined)
+        return runtime.IteratorClose(env, t, LHIter, LHErr, LHScratch, true, word.Undefined)
     }
     // 9. Set iterated to ? GetIteratorDirect(O).
-    gd := GetIteratorDirect(env, t, LHIter, LHNext)
+    gd := runtime.GetIteratorDirect(env, t, LHIter, LHNext)
     if word.IsSentinel(gd) {
         return gd
     }
@@ -154,10 +161,10 @@ StartEagerConsumer(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value
     // 4. If IsCallable(cb) is false, throw TypeError and close iterated.
     if !runtime.IsCallable(env, t.Load(&*env.vs, ECb)) {
         _ = runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Iterator callback is not a function")
-        return IteratorClose(env, t, EIter, EErr, EScratch, true, word.Undefined)
+        return runtime.IteratorClose(env, t, EIter, EErr, EScratch, true, word.Undefined)
     }
     // 5. Return ? GetIteratorDirect(O).
-    return GetIteratorDirect(env, t, EIter, ENext)
+    return runtime.GetIteratorDirect(env, t, EIter, ENext)
 }
 
 // ECMA-262 27.1.3.3.12 Iterator.prototype.reduce (sec-iterator.prototype.reduce)
@@ -179,14 +186,14 @@ ReduceIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps, has_initial: bool): w
     var counter: u64 = 0
     // 6-7. If initialValue is not present, take first value; else accumulator = initialValue.
     if !has_initial {
-        step := IteratorStepValue(env, t, EIter, ENext, EAcc, EScratch)
-        if step == IterStep.Term {
+        step := runtime.IteratorStepValue(env, t, EIter, ENext, EAcc, EScratch)
+        if step == runtime.IterStep.Term {
             return word.Term
         }
-        if step == IterStep.Throw {
+        if step == runtime.IterStep.Throw {
             return word.Exc
         }
-        if step == IterStep.Done {
+        if step == runtime.IterStep.Done {
             return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Reduce of empty iterator with no initial value")
         }
         counter = 1
@@ -199,20 +206,20 @@ ReduceIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps, has_initial: bool): w
         if word.IsSentinel(p) {
             return p
         }
-        step := IteratorStepValue(env, t, EIter, ENext, EVal, EScratch)
-        if step == IterStep.Term {
+        step := runtime.IteratorStepValue(env, t, EIter, ENext, EVal, EScratch)
+        if step == runtime.IterStep.Term {
             return word.Term
         }
-        if step == IterStep.Throw {
+        if step == runtime.IterStep.Throw {
             return word.Exc
         }
-        if step == IterStep.Done {
+        if step == runtime.IterStep.Done {
             return t.Load(&*env.vs, EAcc)
         }
         args := [t.Load(&*env.vs, EAcc), t.Load(&*env.vs, EVal), CountWord(counter)]
         res := runtime.Call(env, t.Load(&*env.vs, ECb), word.Undefined, &args)
         if word.IsSentinel(res) {
-            return IfAbruptCloseIterator(env, t, EIter, EErr, EScratch, res)
+            return runtime.IfAbruptCloseIterator(env, t, EIter, EErr, EScratch, res)
         }
         t.Store(mut *env.vs, EAcc, res)
         counter = counter +% 1
@@ -233,7 +240,7 @@ ToArrayIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     }
     t.Store(mut *env.vs, EIter, o)
     // 3. Let iterated be ? GetIteratorDirect(O).
-    gd := GetIteratorDirect(env, t, EIter, ENext)
+    gd := runtime.GetIteratorDirect(env, t, EIter, ENext)
     if word.IsSentinel(gd) {
         return gd
     }
@@ -248,14 +255,14 @@ ToArrayIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
         if word.IsSentinel(p) {
             return p
         }
-        step := IteratorStepValue(env, t, EIter, ENext, EVal, EScratch)
-        if step == IterStep.Term {
+        step := runtime.IteratorStepValue(env, t, EIter, ENext, EVal, EScratch)
+        if step == runtime.IterStep.Term {
             return word.Term
         }
-        if step == IterStep.Throw {
+        if step == runtime.IterStep.Throw {
             return word.Exc
         }
-        if step == IterStep.Done {
+        if step == runtime.IterStep.Done {
             return t.Load(&*env.vs, EAcc)
         }
         if i <= 0xFFFF_FFFE {
@@ -291,14 +298,14 @@ RunPredicateConsumer(env: mut runtime.Env, fp: u64, t: &runtime.Temps, mode: Pre
         if word.IsSentinel(p) {
             return p
         }
-        step := IteratorStepValue(env, t, EIter, ENext, EVal, EScratch)
-        if step == IterStep.Term {
+        step := runtime.IteratorStepValue(env, t, EIter, ENext, EVal, EScratch)
+        if step == runtime.IterStep.Term {
             return word.Term
         }
-        if step == IterStep.Throw {
+        if step == runtime.IterStep.Throw {
             return word.Exc
         }
-        if step == IterStep.Done {
+        if step == runtime.IterStep.Done {
             return match mode {
                 PredicateMode.Some { word.False }
                 PredicateMode.Every { word.True }
@@ -308,24 +315,24 @@ RunPredicateConsumer(env: mut runtime.Env, fp: u64, t: &runtime.Temps, mode: Pre
         args := [t.Load(&*env.vs, EVal), CountWord(counter)]
         t.Store(mut *env.vs, EScratch, runtime.Call(env, t.Load(&*env.vs, ECb), word.Undefined, &args))
         if word.IsSentinel(t.Load(&*env.vs, EScratch)) {
-            return IfAbruptCloseIterator(env, t, EIter, EErr, EScratch, t.Load(&*env.vs, EScratch))
+            return runtime.IfAbruptCloseIterator(env, t, EIter, EErr, EScratch, t.Load(&*env.vs, EScratch))
         }
         match mode {
             PredicateMode.ForEach {}
             PredicateMode.Some {
                 if Truthy(env, t.Load(&*env.vs, EScratch)) {
-                    return IteratorClose(env, t, EIter, EErr, EScratch, false, word.True)
+                    return runtime.IteratorClose(env, t, EIter, EErr, EScratch, false, word.True)
                 }
             }
             PredicateMode.Every {
                 if !Truthy(env, t.Load(&*env.vs, EScratch)) {
-                    return IteratorClose(env, t, EIter, EErr, EScratch, false, word.False)
+                    return runtime.IteratorClose(env, t, EIter, EErr, EScratch, false, word.False)
                 }
             }
             PredicateMode.Find {
                 if Truthy(env, t.Load(&*env.vs, EScratch)) {
                     // Preserve `t[EVal]` across `IteratorClose` (`.return()` may trigger GC).
-                    closed := IteratorClose(env, t, EIter, EErr, EScratch, false, word.Undefined)
+                    closed := runtime.IteratorClose(env, t, EIter, EErr, EScratch, false, word.Undefined)
                     if word.IsSentinel(closed) {
                         return closed
                     }
@@ -388,7 +395,7 @@ export IteratorProtoConstructorGet(env: mut runtime.Env, fp: u64): word.Value {
 // ECMA-262 27.1.3.3.2.2 set Iterator.prototype.constructor (sec-set-iterator.prototype.constructor)
 /// `set Iterator.prototype.constructor(v)`: `SetterThatIgnoresPrototypeProperties`.
 export IteratorProtoConstructorSet(env: mut runtime.Env, fp: u64): word.Value {
-    return runtime.WithTemps(env, fp, 1, 2, ConstructorSetIn)
+    return runtime.WithTemps(env, fp, 1, object.PrototypeSetterCells, ConstructorSetIn)
 }
 
 ConstructorSetIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
@@ -397,14 +404,7 @@ ConstructorSetIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     home := IteratorProtoObject(&*env)
     key := prop.AtomPropertyKey(env.s.Cells(), env.names.constructor)
     // 1. Perform ? SetterThatIgnoresPrototypeProperties(this value, %Iterator.prototype%, "constructor", v).
-    return SetterThatIgnoresPrototypeProperties(env, t, 0, home, key, 1)
-}
-
-// ECMA-262 27.1.3.3.18 Iterator.prototype [ %Symbol.iterator% ] (sec-iterator.prototype-%symbol.iterator%)
-/// `Iterator.prototype[Symbol.iterator]()`: returns `this`.
-export IteratorProtoSymbolIterator(env: mut runtime.Env, fp: u64): word.Value {
-    // 1. Return the this value.
-    return runtime.ThisArg(&*env, fp)
+    return object.SetterThatIgnoresPrototypeProperties(env, t, home, key)
 }
 
 // ECMA-262 27.1.3.3.17 Iterator.prototype [ %Symbol.dispose% ] (sec-iterator.prototype-%symbol.dispose%)
@@ -447,7 +447,7 @@ export IteratorProtoToStringTagGet(env: mut runtime.Env, fp: u64): word.Value {
 // ECMA-262 27.1.3.3.19.2 set Iterator.prototype [ %Symbol.toStringTag% ] (sec-set-iterator.prototype-%symbol.tostringtag%)
 /// `set Iterator.prototype[Symbol.toStringTag](v)`: `SetterThatIgnoresPrototypeProperties`.
 export IteratorProtoToStringTagSet(env: mut runtime.Env, fp: u64): word.Value {
-    return runtime.WithTemps(env, fp, 1, 2, ToStringTagSetIn)
+    return runtime.WithTemps(env, fp, 1, object.PrototypeSetterCells, ToStringTagSetIn)
 }
 
 ToStringTagSetIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
@@ -459,5 +459,5 @@ ToStringTagSetIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     home := IteratorProtoObject(&*env)
     key := prop.PropertyKey.Named(k: prop.SymbolPropertyKey(env.s.Cells(), sym_idx))
     // 1. Perform ? SetterThatIgnoresPrototypeProperties(this value, %Iterator.prototype%, %Symbol.toStringTag%, v).
-    return SetterThatIgnoresPrototypeProperties(env, t, 0, home, key, 1)
+    return object.SetterThatIgnoresPrototypeProperties(env, t, home, key)
 }

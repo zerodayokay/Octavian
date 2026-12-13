@@ -702,7 +702,7 @@ BodyWave1b2D4CreateClosure(w: mut Inside, p_ref: mut &O13Probe) {
 
     // Exercise closure creation + captured cell mutations + nested ParentCapture closures under moving-GC stress!
     saved_stress := w.env.s.agent_cx.stress
-    w.env.s.agent_cx.stress = halo.StressGcEveryN | halo.StressEvacuateAll | halo.StressVerifyHeap
+    SetTestStress(w, halo.StressGcEveryN | halo.StressEvacuateAll | halo.StressVerifyHeap)
     v_res := W1b2EvalOk(w, "d4_stress.js", """
         var total = 0;
         for (var i = 0; i < 80; i++) {
@@ -715,11 +715,11 @@ BodyWave1b2D4CreateClosure(w: mut Inside, p_ref: mut &O13Probe) {
         }
         total;
     """) else {
-        w.env.s.agent_cx.stress = saved_stress
+        SetTestStress(w, saved_stress)
         p.Check(false)
         return
     }
-    w.env.s.agent_cx.stress = saved_stress
+    SetTestStress(w, saved_stress)
 
     ts1 := w.TierStats() else {
         p.Check(false)

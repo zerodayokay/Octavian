@@ -64,6 +64,35 @@ export StrHeap.CharCodeAt(mut self, idx: u32, i: u64): OutOfMemory!?u16 {
     return UnitAt(buf[0..k], Pos(byte: 0, odd: at.odd))
 }
 
+/// Read one UTF-16 unit without flattening a rope or creating an index.
+/// The JIT uses this only when flattening ran out of space. Child lengths
+/// select one leaf, so the walk takes constant space at any valid depth.
+export Cells.CodeUnitNoAlloc(&self, idx: u32, i: u64): ?u16 {
+    var cur := self.Resolve(idx)
+    if i >= u64(self.Units(cur.idx)) { return none }
+    var at := i
+    var depth: u32 = 0
+    for cur.form == FormRope {
+        if depth >= u32(tuning.MaxRopeDepth) { return none }
+        depth += 1
+        left := self.Ref(cur.idx)
+        units := u64(self.Units(left))
+        if at < units {
+            cur = self.Resolve(left)
+        } else {
+            at = at -% units
+            cur = self.Resolve(self.Word3(cur.idx))
+        }
+    }
+    span := self.SpanIn(cur) else { return none }
+    bytes := self.SpanBytes(span) else { return none }
+    if (self.Flags(cur.idx) & FlagAscii) != 0 {
+        if at >= Cast[u64](bytes.Len()) { return none }
+        return some(u16(bytes[Cast[int](at)]))
+    }
+    return UnitAt(bytes, Advance(bytes, Pos(byte: 0, odd: false), at))
+}
+
 /// The smaller of `n` and 4.
 Min4(n: u64): u64 {
     if n < 4 {

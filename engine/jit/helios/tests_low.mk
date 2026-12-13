@@ -118,6 +118,10 @@ impl LowSource for LowFake {
         return none
     }
 
+    PackedPushSite(&self): ?ic.PackedPush {
+        return none
+    }
+
     GlobalInfo(&self, fn_index: u32, pc: u32, key_atom: u32): ?LowGlobalInfo {
         _ = fn_index
         _ = pc
@@ -131,6 +135,12 @@ impl LowSource for LowFake {
 
     ObjectBoilerplateShape(&self, blueprint_shape: u32): ?u32 {
         _ = blueprint_shape
+        return none
+    }
+
+    ViewLength(&self, key_atom: u32, entry: &ic.PropIcEntry): ?LowViewLength {
+        _ = key_atom
+        _ = entry
         return none
     }
 

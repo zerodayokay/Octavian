@@ -36,10 +36,11 @@ FnGen.EmitBody(mut self): GenError!void {
         try self.E0(ops.Op.CoerceThis)
     }
     try self.InitDynEnv()
+    try self.PushFunctionNameEntry()
     if self.lay.new_target_reg != NoReg {
         try self.E1(ops.Op.LdNewTarget, OpReg(self.lay.new_target_reg))
     }
-    if self.lay.derived_this_cell != NoReg {
+    if self.lay.derived_this_cell != NoReg && br.kind != prism.FunctionKind.Eval {
         try self.E1(ops.Op.LdHole, OpReg(self.lay.hole_reg))
         try self.cb.MarkTdzReg(Trunc[u16](self.lay.hole_reg - self.lay.params - 1))
         try self.E2(ops.Op.NewCell, OpReg(self.lay.derived_this_cell), OpReg(self.lay.hole_reg))
@@ -51,7 +52,7 @@ FnGen.EmitBody(mut self): GenError!void {
         try self.E1(ops.Op.GenStart, OpReg(self.lay.gen_reg))
         async_frame = some(try self.BeginAsyncBody())
     }
-    stmts := ProgramItems(br)
+    stmts := br.ProgramItems()
     if br.kind == prism.FunctionKind.Script {
         try self.EnterRootScope(prism.ScopeKind.Global)
         // 16.1.7: the globals exist before the functions' values are stored in them.
@@ -59,19 +60,25 @@ FnGen.EmitBody(mut self): GenError!void {
         try self.HoistFunctions(0, stmts)
     } else if br.kind == prism.FunctionKind.Module {
         try self.EnterRootScope(prism.ScopeKind.Module)
-        // 16.2.1.6.4: module function declarations (including exported and default) are hoisted at entry.
+        // Function bindings are visible throughout a cycle before any module
+        // body executes. Only a dynamic environment can cross this boundary
+        // in a frame register. All module bindings live in the module record.
         try self.HoistFunctions(0, stmts)
+        env_reg := if self.lay.dynenv_reg == NoReg { u32(0) } else { self.lay.dynenv_reg }
+        try self.E1(ops.Op.ModuleBody, OpReg(env_reg))
     } else if br.kind == prism.FunctionKind.StaticBlock {
         try self.EnterRootScope(prism.ScopeKind.StaticBlock)
         try self.HoistFunctions(0, stmts)
     } else if br.kind == prism.FunctionKind.ClassFieldInit {
         try self.EnterRootScope(prism.ScopeKind.Block)
-        if self.lay.priv_field_cap != NoCap && stmts.Len() == 1 {
+        if (self.lay.priv_field_cap != NoCap || br.name_atom == prism.NoAtom) && stmts.Len() == 1 {
             rn := br.nodes[int(stmts[0])]
             if rn.kind == prism.NodeKind.ReturnStmt && rn.a != 0 {
                 self.pos = rn.pos
-                v := try self.Expr(rn.a, none)
-                try self.S3(ops.Op.DefinePrivate, OpReg(0), OpCapture(Trunc[u32](self.lay.priv_field_cap)), OpReg(v.reg))
+                v := if br.name_atom == prism.NoAtom { try self.NamedValue(rn.a, 1) } else { try self.Expr(rn.a, none) }
+                if self.lay.priv_field_cap != NoCap {
+                    try self.S3(ops.Op.DefinePrivate, OpReg(0), OpCapture(Trunc[u32](self.lay.priv_field_cap)), OpReg(v.reg))
+                }
                 try self.E1(ops.Op.Return, OpReg(v.reg))
                 self.Release(v)
                 try self.FinishHeader()
@@ -81,20 +88,23 @@ FnGen.EmitBody(mut self): GenError!void {
     } else if br.has_simple_params {
         try self.BindSimpleParams()
         try self.CreateArguments()
-        if self.bs.needs_eval_vars && !br.strict && self.lay.dynenv_reg != NoReg {
-            env := self.lay.dynenv_reg
-            try self.E2(ops.Op.PushEvalScope, OpReg(env), OpReg(env))
-        }
+        try self.PushEvalVars()
         try self.EnterRootScope(prism.ScopeKind.Function)
         try self.HoistFunctions(0, stmts)
     } else {
+        // 10.2.11 steps 20-26. Sloppy parameter eval creates variables in
+        // the callee environment, outside the formals and own arguments.
+        // A captured arguments binding of an arrow is even farther out.
+        if !br.kind.IsArrow() {
+            try self.PushEvalVars()
+        }
         try self.CreateArguments()
+        if br.kind.IsArrow() {
+            try self.PushEvalVars()
+        }
         try self.EnterRootScope(prism.ScopeKind.Parameter)
         try self.BindFormals()
-        if self.bs.needs_eval_vars && !br.strict && self.lay.dynenv_reg != NoReg {
-            env := self.lay.dynenv_reg
-            try self.E2(ops.Op.PushEvalScope, OpReg(env), OpReg(env))
-        }
+        try self.PushEvalVars()
         // 10.2.11 step 28: a separate variable scope; each var named like a parameter starts
         // with the parameter's value.
         sid := try self.OpenVarScope()
@@ -118,12 +128,19 @@ FnGen.EmitBody(mut self): GenError!void {
     try self.FinishHeader()
 }
 
-// The statements of a body's Program node.
-ProgramItems(br: &prism.BodyRecord): []u32 from br {
-    prog := br.nodes[0]
-    span := int(prog.a)
-    cnt := int(br.extra[span])
-    return br.extra[span + 1..span + 1 + cnt]
+// A sloppy function can acquire var bindings at run time through direct
+// eval. The eval body itself shares its caller's variable environment.
+FnGen.PushEvalVars(mut self): GenError!void {
+    if self.bs.needs_eval_vars && !self.br.strict && self.lay.dynenv_reg != NoReg && self.br.kind != prism.FunctionKind.Eval {
+        env := self.lay.dynenv_reg
+        try self.E2(ops.Op.PushEvalScope, OpReg(env), OpReg(env))
+    }
+}
+
+// Sloppy eval receives the caller's lexical chain as its first parameter.
+// Hoisting targets its variable environment, bypassing inner with records.
+FnGen.InitEvalFunction(mut self, atom: u32, v: u32): GenError!void {
+    try self.S3(ops.Op.InitEvalFunction, OpReg(1), try self.AtomK(atom), OpReg(v))
 }
 
 // The `dynenv` register's initial value: the parent's chain this closure captured, or
@@ -211,10 +228,10 @@ FnGen.ArgumentCells(mut self, mode: i32): GenError!Operand {
 // holding the object, its own (or, for an arrow that starts the chain, its captured one), in a
 // static entry under every `with` entry of the body, so a name lookup through `with (o)` finds
 // `o.arguments` first and this binding after it (9.1.1.2.1, 10.2.11 step 22.f). The payload is
-// ScopeDesc's (PushStaticScope): the atom and no flags.
+// ScopeDesc's (PushStaticScope). An own parameter-scope binding blocks eval var hoisting.
 FnGen.PushArgumentsEntry(mut self): GenError!void {
     c := self.lay.args_cell
-    if c == NoReg || self.lay.dynenv_reg == NoReg || self.br.strict {
+    if c == NoReg || self.lay.dynenv_reg == NoReg {
         return
     }
     if self.br.kind.IsArrow() {
@@ -228,7 +245,8 @@ FnGen.PushArgumentsEntry(mut self): GenError!void {
     }
     var payload := List[u8].New(self.a)
     try PushU32LE(mut payload, self.map.Of(self.atoms.arguments))
-    try payload.Push(0)
+    blocks := !self.br.kind.IsArrow() && !self.br.has_simple_params
+    try payload.Push(if blocks { ScopeEntryBlocksVar } else { 0 })
     k := try self.cb.consts.AddScopeDesc(1, payload.Items())
     env := self.lay.dynenv_reg
     try self.E4(ops.Op.PushStaticScope, OpReg(env), OpRegRun(c, 1), OpReg(env), OpConst(k))
@@ -310,16 +328,15 @@ GlobalDeclKind(kind: prism.DeclKind): u8 {
     }
 }
 
-// The epilogue: a script returns its completion value (16.1.6 ScriptEvaluation), a derived
-// constructor returns `this` (r0, 10.2.2 step 13), async functions/generators emit `AsyncReturn`,
+// The epilogue: a script returns its completion value (16.1.6 ScriptEvaluation).
+// Derived constructors resolve an undefined result after the body exits (10.2.2).
+// Async functions/generators emit `AsyncReturn`,
 // any other function or module returns undefined; a `return` that unwound contexts arrives at
 // `ret_label` with its value in `ret_reg` (gen_control.mk).
 FnGen.EmitEpilogue(mut self): GenError!void {
     ret_op := if IsAsyncFnKind(self.br.kind) { ops.Op.AsyncReturn } else { ops.Op.Return }
     if self.lay.completion_reg != NoReg {
         try self.E1(ops.Op.Return, OpReg(self.lay.completion_reg))
-    } else if self.br.kind == prism.FunctionKind.DerivedConstructor {
-        try self.E1(ops.Op.Return, OpReg(0))
     } else {
         t := try self.Temp()
         try self.E1(ops.Op.LdUndef, OpReg(t))
@@ -352,11 +369,26 @@ FnGen.FinishHeader(mut self): GenError!void {
     if br.has_direct_eval {
         flags = flags | FlagHasDirectEval
     }
-    if self.lay.dynenv_reg != NoReg {
+    if self.lay.dynenv_reg != NoReg || self.resolves_global {
         flags = flags | FlagUsesDynEnv
     }
     if br.needs_home_object || br.uses_super_prop || self.bs.captures_super {
         flags = flags | FlagNeedsHomeObject
+    }
+    if br.allow_new_target && (br.has_direct_eval || br.uses_super_call) {
+        flags = flags | FlagEvalNewTarget
+    }
+    if br.allow_super_prop {
+        flags = flags | FlagEvalSuperProperty
+    }
+    if br.allow_super_call {
+        flags = flags | FlagEvalSuperCall
+    }
+    if br.forbids_arguments {
+        flags = flags | FlagFieldContext
+    }
+    if self.lay.derived_this_cell != NoReg || NeedsLexicalReceiver(br) {
+        flags = flags | FlagLexicalThis
     }
     if br.has_simple_params {
         flags = flags | FlagSimpleParams
@@ -374,7 +406,13 @@ FnGen.FinishHeader(mut self): GenError!void {
     self.cb.SetRegisters(Trunc[u16](self.lay.locals), Trunc[u16](regs))
     try self.FinishSuspends()
     self.cb.SetLength(br.length_count)
-    self.cb.SetMetadata(self.NameAtom(), br.start_pos, br.end_pos - br.start_pos)
+    // A constructor's [[SourceText]] is the entire class definition.
+    if br.kind == prism.FunctionKind.ClassConstructor || br.kind == prism.FunctionKind.DerivedConstructor {
+        cls := &self.unit.classes[int(br.enclosing_class_idx)]
+        self.cb.SetMetadata(self.NameAtom(), cls.start_pos, cls.end_pos - cls.start_pos)
+    } else {
+        self.cb.SetMetadata(self.NameAtom(), br.start_pos, br.end_pos - br.start_pos)
+    }
     for i in 0..self.lay.caps.Len() {
         ce := self.lay.caps[i]
         cap := try self.cb.AddCapture(ce.kind, ce.src_kind, ce.index)
@@ -421,9 +459,6 @@ FnGen.AddNames(mut self): GenError!void {
     } else if self.lay.args_reg != NoReg && !args_declared {
         try self.AddName(mut n, self.atoms.arguments, NamePlace.Reg, self.lay.args_reg, false, false)
     }
-    if self.lay.derived_this_cell != NoReg {
-        try self.AddName(mut n, self.atoms.this_atom, NamePlace.Cell, self.lay.derived_this_cell, true, false)
-    }
     caps := self.bs.captures
     for i in 0..caps.Len() {
         if !caps[i].is_synthetic && caps[i].name_atom != prism.NoAtom {
@@ -431,6 +466,34 @@ FnGen.AddNames(mut self): GenError!void {
             try self.AddName(mut n, caps[i].name_atom, NamePlace.Capture, Trunc[u32](i), self.lay.cap_tdz[i], is_const)
         }
     }
+    if self.br.has_direct_eval {
+        for pc in self.lay.priv_caps {
+            owner := ResolvePrivateDeclClass(self.unit, self.br.enclosing_class_idx, pc.atom) else { continue }
+            if owner == pc.class_id {
+                try self.AddName(mut n, pc.atom, NamePlace.Private, pc.cap_index, false, true)
+            }
+        }
+    }
+    // Eval and SuperCall obtain these bindings in constant time from the
+    // tail of the name table, without duplicating or reordering captures.
+    if self.lay.derived_this_cell != NoReg {
+        try self.AddName(mut n, self.atoms.this_atom, NamePlace.Cell, self.lay.derived_this_cell, true, false)
+    } else if NeedsLexicalReceiver(self.br) {
+        if self.br.allow_new_target && (self.br.has_direct_eval || self.br.uses_super_call) {
+            if self.lay.new_target_cap == NoCap {
+                fail GenInternal(pos: self.br.start_pos)
+            }
+            try self.AddName(mut n, self.atoms.target_atom, NamePlace.Capture, Trunc[u32](self.lay.new_target_cap), false, true)
+        }
+        if self.lay.this_cap == NoCap {
+            fail GenInternal(pos: self.br.start_pos)
+        }
+        try self.AddName(mut n, self.atoms.this_atom, NamePlace.Capture, Trunc[u32](self.lay.this_cap), self.bs.captures_derived_this, false)
+    }
+}
+
+NeedsLexicalReceiver(br: &prism.BodyRecord): bool {
+    return br.kind.IsArrow() && (br.has_direct_eval || br.uses_super_call || br.uses_super_prop)
 }
 
 // Adds `names` entry `n` for Prism atom `atom` (the agent's, of the unit's AtomMap) and counts it.

@@ -1,13 +1,12 @@
 import oct_front.lumen
 import oct_front.lumen.cache
-import oct_front.lumen.verify
 import oct_front.prism
 import oct_heap.word
 
 // `"LUMA"` module bytecode cache execution and `ScriptEvaluationWithCache` module support.
 // Every loaded function is ALWAYS verified via `verify.VerifyAndPublish` (LB7/SX19) before execution.
 
-/// Combined error set returned by `EvalLuma` and `LoadLumaModuleWithId`.
+/// Combined error set returned by `EvalLuma` and `LoadLumaModule`.
 export type LumaScriptError = cache.LumaError | ScriptError
 
 // Attempts to load, verify (LV1-LV15), and link a cached module `"LUMA"` entry.
@@ -17,18 +16,14 @@ TryLoadVerifiedModuleCache(
     code: &ScriptCode,
     a: &Arena,
     entry: []u8,
-    expected_key: ?&cache.Key,
+    expected_key: &cache.Key,
     build_id: &cache.BuildId,
-    mod_id: u32,
+    name: str,
+    text: str,
 ): ScriptError!?(fn_index: u32, ns: word.Value) {
-    var sink := ScriptSink(
-        inner: lumen.TrustedSink(code_table: mut *env.code, store: code.store, a: a),
-        made: List[u32].New(a),
-        cap_end: List[u32].New(a),
-        caps: List[lumen.CaptureDesc].New(a),
-    )
+    var sink := ScriptSink.New(lumen.TrustedSink(code_table: mut *env.code, store: code.store, a: a))
     var interner := EnvAtomInterner(s: mut *env.s, atoms: env.atoms)
-    cm_opt := cache.LoadModuleWithAtoms(a, entry, expected_key, build_id, mut sink, mut interner) else err {
+    cm_opt := cache.LoadModule(a, entry, some(expected_key), build_id, mut sink, mut interner) else err {
         return match err {
             OutOfMemory { fail OutOfMemory }
             _ { none }
@@ -39,21 +34,19 @@ TryLoadVerifiedModuleCache(
     }
     var limits := ScriptLimits
     limits.module_vars = cm.module_var_count
-    var v := verify.Verifier.New(a)
-    for idx in sink.made.Items() {
-        verify.VerifyAndPublish(mut v, a, code.cap, sink.inner.code_table.States(), idx, &limits, &sink) else err {
-            return match err {
-                OutOfMemory { fail OutOfMemory }
-                _ { none }
-            }
+    sink.Publish(a, code, &limits) else err {
+        match err {
+            OutOfMemory { fail OutOfMemory }
+            _ { return none }
         }
     }
+    try env.jobs.RecordScriptSources(name, prism.SourceContent(text.AsBytes()), sink.made.Items(), sink.bodies.Items())
     made_copy := try a.Slice[u32](sink.made.Len())
     for i in 0..sink.made.Len() {
         made_copy[i] = sink.made.Items()[i]
     }
     env.jobs.mod_link_runtime_throw = false
-    ns := InitCompiledModule(env, &cm, made_copy[..], mod_id)
+    ns := InitCompiledModule(env, &cm, made_copy[..], 0)
     if ns == word.Term {
         fail ScriptTerminated
     }
@@ -66,7 +59,7 @@ TryLoadVerifiedModuleCache(
     return some((fn_index: cm.root_fn, ns: ns))
 }
 
-// Parses, compiles a module through `AtomEntryWriter`, verifies all records (LB7/SX19), stores the
+// Parses, compiles a module through `LumaWriter`, verifies all records (LB7/SX19), stores the
 // sealed module `"LUMA"` entry into `bcache`, and links live module bindings.
 ParseCompileModuleAndCache[C: BytecodeCache](
     env: mut Env,
@@ -88,13 +81,8 @@ ParseCompileModuleAndCache[C: BytecodeCache](
     }
     map := try InternUnit(env, a, &unit)
     lookup := try cache.MapAtomLookup.FromUnit(a, &unit, &map)
-    inner_sink := ScriptSink(
-        inner: lumen.TrustedSink(code_table: mut *env.code, store: code.store, a: a),
-        made: List[u32].New(a),
-        cap_end: List[u32].New(a),
-        caps: List[lumen.CaptureDesc].New(a),
-    )
-    var writer := try cache.AtomEntryWriter.New(a, inner_sink, &lookup)
+    inner_sink := ScriptSink.New(lumen.TrustedSink(code_table: mut *env.code, store: code.store, a: a))
+    var writer := try cache.LumaWriter.New(a, inner_sink, lookup)
     cm := lumen.GenerateModuleWith(a, &unit, mut writer, &map) else err {
         return match err {
             OutOfMemory { fail OutOfMemory }
@@ -104,15 +92,7 @@ ParseCompileModuleAndCache[C: BytecodeCache](
     (entry: sealed_opt, inner: sink) := writer.SealModuleWithVxts(&cm, key, build_id, unit.vx_type_summary)
     var limits := ScriptLimits
     limits.module_vars = cm.module_var_count
-    var v := verify.Verifier.New(a)
-    for idx in sink.made.Items() {
-        verify.VerifyAndPublish(mut v, a, code.cap, sink.inner.code_table.States(), idx, &limits, &sink) else err {
-            return match err {
-                OutOfMemory { fail OutOfMemory }
-                _ { fail ScriptRefused(why: Refusal.Verifier) }
-            }
-        }
-    }
+    try sink.Publish(a, code, &limits)
     if sealed := sealed_opt {
         try bcache.Put(key, sealed)
     }
@@ -120,8 +100,7 @@ ParseCompileModuleAndCache[C: BytecodeCache](
     for i in 0..sink.made.Len() {
         made_copy[i] = sink.made.Items()[i]
     }
-    post := try BodyPostOrder(a, unit.bodies)
-    env.jobs.RecordScriptSources(text, made_copy[..], post)
+    try env.jobs.RecordScriptSources(name, unit.source_bytes, made_copy[..], sink.bodies.Items())
     env.jobs.mod_link_runtime_throw = false
     ns := InitCompiledModule(env, &cm, made_copy[..], 0)
     if ns == word.Term {
@@ -145,41 +124,12 @@ export EvalLuma(
     bytes: []u8,
     build_id: &cache.BuildId,
 ): LumaScriptError!word.Value {
-    hdr := try cache.VerifyLumaWithBuild(bytes, some(build_id))
-    if hdr.is_module {
-        return try LoadLumaModuleWithId(env, code, a, bytes, build_id, 0)
-    }
-    var sink := ScriptSink(
-        inner: lumen.TrustedSink(code_table: mut *env.code, store: code.store, a: a),
-        made: List[u32].New(a),
-        cap_end: List[u32].New(a),
-        caps: List[lumen.CaptureDesc].New(a),
-    )
-    var interner := EnvAtomInterner(s: mut *env.s, atoms: env.atoms)
-    root_opt := cache.LoadWithAtomsAnyKey(a, bytes, none, build_id, mut sink, mut interner) else err {
-        return match err {
-            OutOfMemory { fail OutOfMemory }
-            _ { fail cache.LumaError(kind: cache.LumaErrorKind.CorruptPayload) }
-        }
-    }
-    root := root_opt else {
-        fail cache.LumaError(kind: cache.LumaErrorKind.CorruptPayload)
-    }
-    var v := verify.Verifier.New(a)
-    for idx in sink.made.Items() {
-        verify.VerifyAndPublish(mut v, a, code.cap, sink.inner.code_table.States(), idx, &ScriptLimits, &sink) else err {
-            return match err {
-                OutOfMemory { fail OutOfMemory }
-                _ { fail cache.LumaError(kind: cache.LumaErrorKind.VerifyFailed) }
-            }
-        }
-    }
-    return try RunScript(env, root, false)
+    return try EvaluateLumaEntry(env, code, a, bytes, build_id, 0, none, true, false)
 }
 
 /// Verifies, loads, LV1-LV15 verifies, links (with optional `mod_id`), and evaluates a precompiled
 /// module `"LUMA"` envelope, returning its live `InstanceModuleNamespace`.
-export LoadLumaModuleWithId(
+export LoadLumaModule(
     env: mut Env,
     code: &ScriptCode,
     a: &Arena,
@@ -187,40 +137,58 @@ export LoadLumaModuleWithId(
     build_id: &cache.BuildId,
     mod_id: u32,
 ): LumaScriptError!word.Value {
-    hdr := try cache.VerifyLumaWithBuild(bytes, some(build_id))
-    if !hdr.is_module {
+    return try EvaluateLumaEntry(env, code, a, bytes, build_id, mod_id, none, true, true)
+}
+
+EvaluateLumaEntry(
+    env: mut Env,
+    code: &ScriptCode,
+    parent: &Arena,
+    bytes: []u8,
+    build_id: &cache.BuildId,
+    mod_id: u32,
+    staging: ?mut LinkGraph,
+    observe: bool,
+    module_only: bool,
+): LumaScriptError!word.Value {
+    var sc := try parent.Sub()
+    defer sc.Free()
+    a := &sc
+    reader := try cache.OpenLuma(bytes, build_id, none)
+    if module_only && !reader.IsModule() {
         fail cache.LumaError(kind: cache.LumaErrorKind.WrongKind)
     }
-    var sink := ScriptSink(
-        inner: lumen.TrustedSink(code_table: mut *env.code, store: code.store, a: a),
-        made: List[u32].New(a),
-        cap_end: List[u32].New(a),
-        caps: List[lumen.CaptureDesc].New(a),
-    )
+    var sink := ScriptSink.New(lumen.TrustedSink(code_table: mut *env.code, store: code.store, a: a))
     var interner := EnvAtomInterner(s: mut *env.s, atoms: env.atoms)
-    cm_opt := cache.LoadModuleWithAtoms(a, bytes, none, build_id, mut sink, mut interner) else err {
+    loaded := reader.Decode(a, mut sink, mut interner) else err {
         return match err {
             OutOfMemory { fail OutOfMemory }
             _ { fail cache.LumaError(kind: cache.LumaErrorKind.CorruptPayload) }
         }
     }
-    cm := cm_opt else {
+    (root, compiled) := loaded else {
         fail cache.LumaError(kind: cache.LumaErrorKind.CorruptPayload)
     }
     var limits := ScriptLimits
-    limits.module_vars = cm.module_var_count
-    var v := verify.Verifier.New(a)
-    for idx in sink.made.Items() {
-        verify.VerifyAndPublish(mut v, a, code.cap, sink.inner.code_table.States(), idx, &limits, &sink) else err {
-            return match err {
-                OutOfMemory { fail OutOfMemory }
-                _ { fail cache.LumaError(kind: cache.LumaErrorKind.VerifyFailed) }
-            }
+    if meta := &compiled {
+        limits.module_vars = meta.module_var_count
+    }
+    sink.Publish(a, code, &limits) else err {
+        match err {
+            OutOfMemory { fail OutOfMemory }
+            _ { fail cache.LumaError(kind: cache.LumaErrorKind.VerifyFailed) }
         }
+    }
+    cm := compiled else {
+        return try RunScript(env, root, false)
     }
     made_copy := try a.Slice[u32](sink.made.Len())
     for i in 0..sink.made.Len() {
         made_copy[i] = sink.made.Items()[i]
+    }
+    if staging.IsSome() {
+        graph := staging else { return word.Exc }
+        return graph.Stage(env, &cm, made_copy[..], mod_id)
     }
     env.jobs.mod_link_runtime_throw = false
     ns := InitCompiledModule(env, &cm, made_copy[..], mod_id)
@@ -237,14 +205,13 @@ export LoadLumaModuleWithId(
         fail ScriptThrow(phase: Phase.Runtime)
     }
     defer Release(env, t)
-    _ = RunScript(env, cm.root_fn, true) else err {
-        ClearModIdCache(env, mod_id)
+    _ = StartModule(env, cm.root_fn, observe) else err {
         fail err
     }
     return t.Load(&*env.vs, 0)
 }
 
-// Host-module-hook entrypoint for `HostModuleKindLuma` payloads returned by `HostModuleHooks.load_module`.
+// Host-module-hook entrypoint for `HostModuleKind.Luma` payloads returned by `HostModuleHooks.load_module`.
 LoadAndEvalLumaHostModule(
     env: mut Env,
     code: &ScriptCode,
@@ -252,8 +219,9 @@ LoadAndEvalLumaHostModule(
     bytes: []u8,
     build_id: &cache.BuildId,
     mod_id: u32,
+    staging: ?mut LinkGraph,
 ): word.Value {
-    ns := LoadLumaModuleWithId(env, code, a, bytes, build_id, mod_id) else err {
+    ns := EvaluateLumaEntry(env, code, a, bytes, build_id, mod_id, staging, false, true) else err {
         return match err {
             ScriptThrow(phase) {
                 if phase == Phase.Runtime {

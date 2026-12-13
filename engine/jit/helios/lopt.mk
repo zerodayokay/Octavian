@@ -34,9 +34,12 @@ export const LoptPeelLimit: int = 200
 /// Unrolling's body limit in placed nodes (12 6.9: "at most 50 nodes"; a target).
 export const LoptUnrollLimit: int = 50
 
-/// The unrolled body's aimed size in nodes, about one machine instruction each (: raised from 40 -> 60 so
-/// strip-mined array/poly/mega/string-concat loops reach 4x unroll while keeping 16-node bodies at 2x).
+/// Default node budget for an unrolled loop body.
 export const LoptUnrollTarget: int = 60
+
+// A short read-only loop with several possible receiver shapes benefits
+// from independent branch histories at adjacent dispatch sites.
+const LoptDispatchTarget: int = 96
 
 // The loop facts of one graph without range analysis (`BceFacts` adds ranges, for the passes that read them).
 view struct LoptFacts {
@@ -75,6 +78,10 @@ struct LoptEffects {
     safepoint: bool
     // True when the loop holds any `StoreElement`.
     has_store_elements: bool
+    // A load dispatches on more than one shape.
+    has_dispatch: bool
+    // Any call or write, including a store to a known global slot.
+    has_write: bool
     // True when the loop holds an `Op.Poll` node.
     has_poll: bool
     // True when the loop holds `Op.CallRuntime("StringConcat")` (inline-fast-pathed rope concat; /).
@@ -91,6 +98,8 @@ LoptEffectsOf(g: &helios_ir.Graph, tree: &LoopTree, l: LoopId): LoptEffects {
     var kills_attached := false
     var safepoint := false
     var has_store_elements := false
+    var has_dispatch := false
+    var has_write := false
     var has_poll := false
     var has_string_concat := false
     for b in tree.Body(l) {
@@ -98,6 +107,7 @@ LoptEffectsOf(g: &helios_ir.Graph, tree: &LoopTree, l: LoopId): LoptEffects {
         for n != helios_ir.NoNode {
             nd := g.NodeAt(n)
             if nd.effect == helios_ir.Effect.Write || nd.effect == helios_ir.Effect.Call {
+                has_write = true
                 wl := BceWriteLocs(nd)
                 if nd.op == helios_ir.Op.StoreGlobal {
                     gw.AddSlot(nd.imm)
@@ -111,6 +121,9 @@ LoptEffectsOf(g: &helios_ir.Graph, tree: &LoopTree, l: LoopId): LoptEffects {
             }
             if nd.op == helios_ir.Op.StoreTypedArray || nd.op == helios_ir.Op.VecStore || (nd.flags & helios_ir.StoreSharedStruct) != 0 {
                 w = w.Union(helios_ir.LocSet.TypedArrays())
+            }
+            if nd.op == helios_ir.Op.LoadPropPoly || nd.op == helios_ir.Op.LoadPropMega {
+                has_dispatch = true
             }
             if nd.op == helios_ir.Op.Poll {
                 has_poll = true
@@ -155,6 +168,8 @@ LoptEffectsOf(g: &helios_ir.Graph, tree: &LoopTree, l: LoopId): LoptEffects {
         kills_attached: kills_attached,
         safepoint: safepoint,
         has_store_elements: has_store_elements,
+        has_dispatch: has_dispatch,
+        has_write: has_write,
         has_poll: has_poll,
         has_string_concat: has_string_concat,
     )

@@ -1,6 +1,6 @@
 // Why: Resolves a named function expression's own immutable name binding in its root scope when referenced.
 // What: `DeclareFunctionNames`.
-// How: Injects a `DeclKind.FunctionName` binding into the function's own root scope only when no inner scope shadows it and at least one body references it, keeping unused function names zero-cost.
+// How: Materialize the binding only for a static use or a reachable direct eval.
 
 // Declares the own name of each named function expression that a use in it or below it names (AnalyzeScopes, after
 // pass 1 and before resolution). `arguments_atom` is never bound: the function's own `arguments` shadows it
@@ -38,7 +38,7 @@ DeclareFunctionNames(a: &Arena into sbs, sbs: mut List[BodyScopeBuilder], bodies
         }
     }
     for c in 0..n {
-        if used[c] {
+        if used[c] || (own[c] != NoAtom && sbs.Items()[c].scopes.Items()[0].has_direct_eval) {
             try sbs.ItemsMut()[c].DeclareFunctionName(a, own[c], bodies[c].start_pos)
         }
     }
@@ -69,10 +69,10 @@ MarkNearestOwner(bodies: []BodyRecord, own: []u32, used: mut []bool, d: int, ato
     }
 }
 
-// Declares `atom` as the body's own name in its root scope, unless one of its own scopes that funcEnv encloses (the
-// root, the variable and the top lexical scope) declares it already.
+// A parameter expression can see the name even when a declaration in
+// the subsequent variable or lexical environment will shadow it.
 BodyScopeBuilder.DeclareFunctionName(mut self, a: &Arena into self, atom: u32, pos: u32): OutOfMemory!void {
-    if self.FindDeclInScope(0, atom) >= 0 || self.FindDeclInScope(self.var_scope_id, atom) >= 0 || self.FindDeclInScope(self.lex_root_scope_id, atom) >= 0 {
+    if self.FindDeclInScope(0, atom) >= 0 || (!self.OrderedParams() && self.FindDeclInScope(self.lex_root_scope_id, atom) >= 0) {
         return
     }
     no_path := try a.Slice[StmtStep](0)

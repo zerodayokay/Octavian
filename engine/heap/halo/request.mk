@@ -21,13 +21,33 @@ import tuning
 /// bumps strings through the open block and takes fresh blocks, spills spillable cells to old space, and
 /// never requests or moves cells (used by standalone test heaps and initial realm setup). Under
 /// `nursery-every-safepoint` the flag starts set, and the safepoint keeps it set.
-/// keeps it set.
 export Nursery.Attach(mut self, c: &cage.Cage, agent_cx: mut cx.Cx) {
     self.attached = true
     agent_cx.collect_due = DueAfterCollection(agent_cx.stress)
     self.RestoreCursorLimit(c, mut *agent_cx)
     self.SyncSampleCursor(c, mut *agent_cx)
     ClampForStress(mut *agent_cx)
+}
+
+/// Changes stress modes on a live agent without waiting for its open
+/// allocation block to fill. Preserve requests already raised for a
+/// collection, including those raised by normal nursery pressure.
+export Nursery.SetStress(mut self, c: &cage.Cage, agent_cx: mut cx.Cx, stress: u32) {
+    changed := (agent_cx.stress ^ stress) & StressAllocBits
+    agent_cx.stress = stress
+    if changed != 0 {
+        self.since_forced = 0
+    }
+    if !self.attached {
+        return
+    }
+    if changed != 0 {
+        self.RestoreCursorLimit(c, mut *agent_cx)
+        ClampForStress(mut *agent_cx)
+    }
+    if (stress & StressNurseryEverySafepoint) != 0 {
+        agent_cx.collect_due = 1
+    }
 }
 
 /// True once `Attach` ran.

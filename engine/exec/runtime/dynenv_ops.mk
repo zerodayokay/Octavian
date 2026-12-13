@@ -1,7 +1,6 @@
 // Why: `with` statements, sloppy `eval` var scopes, and nested static scopes require
 // dynamic environment-chain lookup, mutation, typeof, delete, and base-object ops.
-// What: internal handlers for PushWith, PushEvalScope, PushStaticScope, LdName, StName,
-// TypeOfName, DeleteName, and WithBaseObject.
+// What: PushWith, PushEvalScope, PushStaticScope and the shared environment lookup helpers.
 // How: walks the frame's dynamic environment chain while rooting objects and checking
 // @@unscopables via Temps across property lookups and getter calls.
 
@@ -91,8 +90,15 @@ PushStaticScopeAt(env: mut Env, fp: u64, x: &Exited): word.Value {
     return word.EncodeObjectUnchecked(idx)
 }
 
-// Reads `ScopeDesc` blob from `fn_index`'s verified image at `const_idx`.
-CopyScopeDescBlob(env: &Env, fn_index: u32, const_idx: u32, sc: &Arena): ?[]u8 from sc {
+// A ScopeDesc entry stores a little-endian atom followed by its flags.
+const BindingAtomBytes: int = 4
+const BindingEntryBytes: int = BindingAtomBytes + 1
+
+// Look directly in immutable, verified bytecode. Only an index and flags
+// escape the shared borrow. There is no per-lookup scratch copy.
+StaticBindingIndex(env: &Env, hdr: &StaticEnvHeader, atom: u32): ?(index: u32, flags: u8) {
+    fn_index := hdr.fn_index
+    const_idx := hdr.const_idx
     img := env.code.States().Verified(fn_index) else {
         return none
     }
@@ -116,14 +122,21 @@ CopyScopeDescBlob(env: &Env, fn_index: u32, const_idx: u32, sc: &Arena): ?[]u8 f
     if start < Cast[int](sec) || end < start || end > bytes.Len() {
         return none
     }
-    n := end - start
-    out := sc.Slice[u8](n) else {
+    blob := bytes[start..end]
+    count := blob.Len() / BindingEntryBytes
+    if count > Cast[int](hdr.n -% 1) {
         return none
     }
-    for i in 0..n {
-        out[i] = bytes[start + i]
+    for i in 0..count {
+        pos := i * BindingEntryBytes
+        name := bits.ReadU32LE(blob, pos) else {
+            return none
+        }
+        if name == atom {
+            return some((index: Cast[u32](i), flags: blob[pos + BindingAtomBytes]))
+        }
     }
-    return some(out[..])
+    return none
 }
 
 struct StaticEnvHeader {
@@ -157,30 +170,12 @@ FindStaticBinding(env: mut Env, dyn_idx: u32, atom: u32): ?StaticBindingHit {
     hdr := ReadStaticEnvHeader(env, dyn_idx) else {
         return none
     }
-    var sc := env.scratch.Sub() else {
+    entry := StaticBindingIndex(&*env, &hdr, atom) else {
         return none
     }
-    defer sc.Free()
-    blob := CopyScopeDescBlob(&*env, hdr.fn_index, hdr.const_idx, &sc) else {
-        return none
-    }
-    entries := blob.Len() / 5
-    cell_count := Cast[int](hdr.n -% 1)
-    for i in 0..entries {
-        if i >= cell_count {
-            break
-        }
-        ea := bits.ReadU32LE(blob, i * 5) else {
-            return none
-        }
-        if ea == atom {
-            flags := blob[i * 5 + 4]
-            var h2 := HeapOf(mut *env.s)
-            cw := closure.LoadCaptureListAt(&h2, hdr.cap_list, hdr.n, Trunc[u32](Cast[u64](i)))
-            return some(StaticBindingHit(cell_word: cw, flags: flags))
-        }
-    }
-    return none
+    var h := HeapOf(mut *env.s)
+    cw := closure.LoadCaptureListAt(&h, hdr.cap_list, hdr.n, entry.index)
+    return some(StaticBindingHit(cell_word: cw, flags: entry.flags))
 }
 
 // ECMA-262 9.1.1.2.1 Object Environment Record HasBinding (with `@@unscopables` check).
@@ -219,6 +214,9 @@ ReadDynEnvStep(env: mut Env, t: &Temps, cur_slot: u64, obj_slot: u64, next_slot:
     }
     idx := word.RefIndex(cur)
     var h := HeapOf(mut *env.s)
+    if h.ShapeId(idx) != closure.DynEnvLayout {
+        return none
+    }
     k := closure.EnvKind(&h, idx) else {
         return none
     }
@@ -238,259 +236,30 @@ EvalTableHas(env: mut Env, tbl: word.Value, atom: u32): bool {
     return own.outcome == ProxyOwnOutcome.Found
 }
 
-// `Op.LdName d, env, k, f`: resolves `atom` along `dynenv`, falling back to `GenericGetGlobal`.
-LdNameAt(env: mut Env, fp: u64, x: &Exited): word.Value {
-    dyn := In(&*env, fp, x, 1)
-    atom := x.k
-    if atom == NoAtom {
-        return InternalIn(env)
-    }
-    // Temps: 0=cur_dyn, 1=obj, 2=next_dyn.
+// ECMA-262 19.2.1.3 EvalDeclarationInstantiation step 3.d. A var cannot
+// cross a conflicting lexical binding on the way to the variable environment.
+CheckEvalDeclaration(env: mut Env, dyn: word.Value, atom: u32): word.Value {
     t := ReserveTopWith(env, &[dyn, word.Undefined, word.Undefined]) else {
         return word.Exc
     }
     defer Release(env, t)
     for word.IsObject(t.Load(&*env.vs, 0)) {
-        k := ReadDynEnvStep(env, &t, 0, 1, 2) else {
+        kind := ReadDynEnvStep(env, &t, 0, 1, BindingOuter) else {
             return InternalIn(env)
         }
-        match k {
-            .With {
-                has := WithHasBinding(env, &t, 1, atom)
-                if word.IsSentinel(has) {
-                    return has
-                }
-                if has == word.True {
-                    return GenericGetNamed(env, t.Load(&*env.vs, 1), atom)
-                }
-            }
-            .EvalVars {
-                if EvalTableHas(env, t.Load(&*env.vs, 1), atom) {
-                    return GenericGetNamed(env, t.Load(&*env.vs, 1), atom)
-                }
-            }
-            .Static {
-                if hit := FindStaticBinding(env, word.RefIndex(t.Load(&*env.vs, 0)), atom) {
-                    return LoadCellIn(env, hit.cell_word, (hit.flags & lumen.ScopeEntryTdz) != 0)
+        if kind == closure.DynEnvKind.EvalVars {
+            break
+        }
+        if kind == closure.DynEnvKind.Static {
+            if hit := FindStaticBinding(env, word.RefIndex(t.Load(&*env.vs, 0)), atom) {
+                if (hit.flags & lumen.ScopeEntryBlocksVar) != 0 {
+                    return ThrowIn(env, ErrorKind.SyntaxError, "Identifier has already been declared")
                 }
             }
         }
-        t.Store(mut *env.vs, 0, t.Load(&*env.vs, 2))
+        t.Store(mut *env.vs, 0, t.Load(&*env.vs, BindingOuter))
     }
-    return GenericGetGlobal(env, atom)
-}
-
-// `Op.WithBaseObject fn, this, env, k, f` (ECMA-262 13.3.6.1 step 4.a): writes BOTH op0 (`fn`) and op1 (`this`).
-WithBaseObjectAt(env: mut Env, fp: u64, x: &Exited): Resume {
-    fn_reg := Reg(x, 0)
-    this_reg := Reg(x, 1)
-    dyn := In(&*env, fp, x, 2)
-    atom := x.k
-    if atom == NoAtom {
-        return Resume(fp: fp, pc: x.ins.pc, raise: InternalIn(env))
-    }
-    t := ReserveTopWith(env, &[dyn, word.Undefined, word.Undefined]) else {
-        return Resume(fp: fp, pc: x.ins.pc, raise: word.Exc)
-    }
-    defer Release(env, t)
-    for word.IsObject(t.Load(&*env.vs, 0)) {
-        k := ReadDynEnvStep(env, &t, 0, 1, 2) else {
-            return Resume(fp: fp, pc: x.ins.pc, raise: InternalIn(env))
-        }
-        match k {
-            .With {
-                has := WithHasBinding(env, &t, 1, atom)
-                if word.IsSentinel(has) {
-                    return Resume(fp: fp, pc: x.ins.pc, raise: has)
-                }
-                if has == word.True {
-                    val := GenericGetNamed(env, t.Load(&*env.vs, 1), atom)
-                    if word.IsSentinel(val) {
-                        return Resume(fp: fp, pc: x.ins.pc, raise: val)
-                    }
-                    env.vs.WriteReg(fp, fn_reg, val)
-                    env.vs.WriteReg(fp, this_reg, t.Load(&*env.vs, 1))
-                    return Resume(fp: fp, pc: x.next, raise: word.Undefined)
-                }
-            }
-            .EvalVars {
-                if EvalTableHas(env, t.Load(&*env.vs, 1), atom) {
-                    val := GenericGetNamed(env, t.Load(&*env.vs, 1), atom)
-                    if word.IsSentinel(val) {
-                        return Resume(fp: fp, pc: x.ins.pc, raise: val)
-                    }
-                    env.vs.WriteReg(fp, fn_reg, val)
-                    env.vs.WriteReg(fp, this_reg, word.Undefined)
-                    return Resume(fp: fp, pc: x.next, raise: word.Undefined)
-                }
-            }
-            .Static {
-                if hit := FindStaticBinding(env, word.RefIndex(t.Load(&*env.vs, 0)), atom) {
-                    val := LoadCellIn(env, hit.cell_word, (hit.flags & lumen.ScopeEntryTdz) != 0)
-                    if word.IsSentinel(val) {
-                        return Resume(fp: fp, pc: x.ins.pc, raise: val)
-                    }
-                    env.vs.WriteReg(fp, fn_reg, val)
-                    env.vs.WriteReg(fp, this_reg, word.Undefined)
-                    return Resume(fp: fp, pc: x.next, raise: word.Undefined)
-                }
-            }
-        }
-        t.Store(mut *env.vs, 0, t.Load(&*env.vs, 2))
-    }
-    val := GenericGetGlobal(env, atom)
-    if word.IsSentinel(val) {
-        return Resume(fp: fp, pc: x.ins.pc, raise: val)
-    }
-    env.vs.WriteReg(fp, fn_reg, val)
-    env.vs.WriteReg(fp, this_reg, word.Undefined)
-    return Resume(fp: fp, pc: x.next, raise: word.Undefined)
-}
-
-// `Op.StName env, k, v, f`: stores `v` into the first matching binding along `dynenv`, else `GenericSetGlobal`.
-StNameAt(env: mut Env, fp: u64, x: &Exited): word.Value {
-    dyn := In(&*env, fp, x, 0)
-    v := In(&*env, fp, x, 2)
-    atom := x.k
-    if atom == NoAtom {
-        return InternalIn(env)
-    }
-    // Temps: 0=cur_dyn, 1=obj, 2=next_dyn, 3=val.
-    t := ReserveTopWith(env, &[dyn, word.Undefined, word.Undefined, v]) else {
-        return word.Exc
-    }
-    defer Release(env, t)
-    for word.IsObject(t.Load(&*env.vs, 0)) {
-        k := ReadDynEnvStep(env, &t, 0, 1, 2) else {
-            return InternalIn(env)
-        }
-        match k {
-            .With {
-                has := WithHasBinding(env, &t, 1, atom)
-                if word.IsSentinel(has) {
-                    return has
-                }
-                if has == word.True {
-                    return GenericSetNamed(env, t.Load(&*env.vs, 1), atom, t.Load(&*env.vs, 3), x.strict)
-                }
-            }
-            .EvalVars {
-                if EvalTableHas(env, t.Load(&*env.vs, 1), atom) {
-                    return GenericSetNamed(env, t.Load(&*env.vs, 1), atom, t.Load(&*env.vs, 3), x.strict)
-                }
-            }
-            .Static {
-                if hit := FindStaticBinding(env, word.RefIndex(t.Load(&*env.vs, 0)), atom) {
-                    if (hit.flags & lumen.ScopeEntryTdz) != 0 {
-                        chk := LoadCellIn(env, hit.cell_word, true)
-                        if word.IsSentinel(chk) {
-                            return chk
-                        }
-                    }
-                    if (hit.flags & lumen.ScopeEntryConst) != 0 {
-                        return ThrowIn(env, ErrorKind.TypeError, "Assignment to constant variable.")
-                    }
-                    return StoreCellIn(env, hit.cell_word, t.Load(&*env.vs, 3), (hit.flags & lumen.ScopeEntryTdz) != 0)
-                }
-            }
-        }
-        t.Store(mut *env.vs, 0, t.Load(&*env.vs, 2))
-    }
-    return GenericSetGlobal(env, atom, t.Load(&*env.vs, 3), x.strict)
-}
-
-// `Op.TypeOfName d, env, k, f`: resolves `atom` along `dynenv` and returns typeof; undeclared returns `"undefined"`.
-TypeOfNameAt(env: mut Env, fp: u64, x: &Exited): word.Value {
-    dyn := In(&*env, fp, x, 1)
-    atom := x.k
-    if atom == NoAtom {
-        return InternalIn(env)
-    }
-    t := ReserveTopWith(env, &[dyn, word.Undefined, word.Undefined]) else {
-        return word.Exc
-    }
-    defer Release(env, t)
-    for word.IsObject(t.Load(&*env.vs, 0)) {
-        k := ReadDynEnvStep(env, &t, 0, 1, 2) else {
-            return InternalIn(env)
-        }
-        match k {
-            .With {
-                has := WithHasBinding(env, &t, 1, atom)
-                if word.IsSentinel(has) {
-                    return has
-                }
-                if has == word.True {
-                    v := GenericGetNamed(env, t.Load(&*env.vs, 1), atom)
-                    if word.IsSentinel(v) {
-                        return v
-                    }
-                    return TypeOfIn(env, v)
-                }
-            }
-            .EvalVars {
-                if EvalTableHas(env, t.Load(&*env.vs, 1), atom) {
-                    v := GenericGetNamed(env, t.Load(&*env.vs, 1), atom)
-                    if word.IsSentinel(v) {
-                        return v
-                    }
-                    return TypeOfIn(env, v)
-                }
-            }
-            .Static {
-                if hit := FindStaticBinding(env, word.RefIndex(t.Load(&*env.vs, 0)), atom) {
-                    v := LoadCellIn(env, hit.cell_word, (hit.flags & lumen.ScopeEntryTdz) != 0)
-                    if word.IsSentinel(v) {
-                        return v
-                    }
-                    return TypeOfIn(env, v)
-                }
-            }
-        }
-        t.Store(mut *env.vs, 0, t.Load(&*env.vs, 2))
-    }
-    return TypeOfGlobalIn(env, atom)
-}
-
-// `Op.DeleteName d, env, k, f`: deletes `atom` from `With`/`EvalVars` (false for `Static`), else `GenericDeleteGlobal`.
-DeleteNameAt(env: mut Env, fp: u64, x: &Exited): word.Value {
-    dyn := In(&*env, fp, x, 1)
-    atom := x.k
-    if atom == NoAtom {
-        return InternalIn(env)
-    }
-    t := ReserveTopWith(env, &[dyn, word.Undefined, word.Undefined]) else {
-        return word.Exc
-    }
-    defer Release(env, t)
-    for word.IsObject(t.Load(&*env.vs, 0)) {
-        k := ReadDynEnvStep(env, &t, 0, 1, 2) else {
-            return InternalIn(env)
-        }
-        match k {
-            .With {
-                has := WithHasBinding(env, &t, 1, atom)
-                if word.IsSentinel(has) {
-                    return has
-                }
-                if has == word.True {
-                    return GenericDeleteNamed(env, t.Load(&*env.vs, 1), atom, x.strict)
-                }
-            }
-            .EvalVars {
-                if EvalTableHas(env, t.Load(&*env.vs, 1), atom) {
-                    return GenericDeleteNamed(env, t.Load(&*env.vs, 1), atom, x.strict)
-                }
-            }
-            .Static {
-                if FindStaticBinding(env, word.RefIndex(t.Load(&*env.vs, 0)), atom).IsSome() {
-                    return word.False
-                }
-            }
-        }
-        t.Store(mut *env.vs, 0, t.Load(&*env.vs, 2))
-    }
-    return GenericDeleteGlobal(env, atom)
+    return word.Undefined
 }
 
 /// Ensures the nearest `DynEnvKind.EvalVars` in `dyn` has a backing `null`-proto variable table and returns it,

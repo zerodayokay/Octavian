@@ -6,6 +6,7 @@ import glint_gen
 import layout
 import oct_front.lumen
 import oct_front.spectrum.ops
+import oct_object.string
 import oct_platform.cpu
 import masm
 
@@ -75,11 +76,13 @@ export struct GlintCompileOptions {
     export spectre_index_mask: bool
     /// C ABI of the shim calls the code makes: the live tier passes its host's.
     export abi: masm.ShimAbi
+    /// All native entries to this code save the full ABI register set.
+    export full_entry: bool
 }
 
 /// Default Glint compiler options (`spectre_index_mask: false`, Win64 shims as the witnesses use).
 export GlintCompileOptions.Default(): GlintCompileOptions {
-    return GlintCompileOptions(spectre_index_mask: false, abi: masm.ShimAbi.Win64)
+    return GlintCompileOptions(spectre_index_mask: false, abi: masm.ShimAbi.Win64, full_entry: false)
 }
 
 /// Opcodes owned by the driver and its default JS call lowering.
@@ -97,7 +100,7 @@ export GlintDriverOpcode(op: ops.Op): bool {
 export CompileGlint(
     a: &Arena, record: &lumen.CodeRecord, input: &GlintCompileInput, emitters: GlintLookup, calls: ?GlintLookup,
 ): layout.CompileError!GlintCode from a {
-    return try DrvCompileGlint(a, record, input, emitters, calls, false, false, false, false, GlintCompileOptions.Default())
+    return try DrvCompileGlint(a, record, input, emitters, calls, false, false, false, false, GlintCompileOptions.Default(), none)
 }
 
 IsGlintSyncKind(kind: lumen.FunctionKind): bool {
@@ -107,10 +110,34 @@ IsGlintSyncKind(kind: lumen.FunctionKind): bool {
     }
 }
 
+/// Monomorphic Ray feedback narrows the call sites that need an own-key
+/// probe. The machine code must still guard the actual callee and key.
+export struct OwnCall {
+    /// Call feedback slot in this code record.
+    export slot: u32
+    /// Verified native function index.
+    export index: u32
+    /// The object is the method receiver instead of argument zero.
+    export method: bool
+}
+
+/// Constants from the cluster installing this code. None of the borrows
+/// escape compilation. The generated code uses only relocatable indices.
+export plain view struct GlintLiveConstants {
+    /// Validates pinned public atom literals.
+    export cells: string.Cells
+    /// Canonical property atom for length.
+    export length_atom: u32
+    /// Verified native function index, or zero when unavailable.
+    export char_code_at: u32
+    /// Observed calls to registered own-key methods.
+    export own_calls: []OwnCall
+}
+
 /// Compiles the already-verified record with full Tier 1 baseline coverage, inline constants, exception handlers,
 /// Win64 cold unwind, and OSR loop-entry support.
 export CompileGlintFull(
-    a: &Arena, record: &lumen.CodeRecord, input: &GlintCompileInput, options: GlintCompileOptions,
+    a: &Arena, record: &lumen.CodeRecord, input: &GlintCompileInput, options: GlintCompileOptions, live: ?GlintLiveConstants,
 ): layout.CompileError!GlintCode from a {
     if !IsGlintSyncKind(record.kind) || record.suspends.Len() != 0 {
         fail DrvUnsupported()
@@ -121,7 +148,7 @@ export CompileGlintFull(
     }
     return try DrvCompileGlint(
         a, record, &full_in, glint_gen.LookupGlintEmitter, some(DefaultGlintCallLookup),
-        false, true, true, true, options,
+        false, true, true, true, options, live,
     )
 }
 
@@ -130,14 +157,14 @@ export CompileGlintWithOptions(
     a: &Arena, record: &lumen.CodeRecord, input: &GlintCompileInput, emitters: GlintLookup, calls: ?GlintLookup,
     options: GlintCompileOptions,
 ): layout.CompileError!GlintCode from a {
-    return try DrvCompileGlint(a, record, input, emitters, calls, false, false, false, false, options)
+    return try DrvCompileGlint(a, record, input, emitters, calls, false, false, false, false, options, none)
 }
 
 /// Compiles in checking mode, retaining plain four- and eight-byte script immediates for install checks.
 export CompileGlintChecking(
     a: &Arena, record: &lumen.CodeRecord, input: &GlintCompileInput, emitters: GlintLookup, calls: ?GlintLookup,
 ): layout.CompileError!GlintCode from a {
-    return try DrvCompileGlint(a, record, input, emitters, calls, true, false, false, false, GlintCompileOptions.Default())
+    return try DrvCompileGlint(a, record, input, emitters, calls, true, false, false, false, GlintCompileOptions.Default(), none)
 }
 
 /// Compiles in checking mode with explicit `GlintCompileOptions`.
@@ -145,24 +172,24 @@ export CompileGlintCheckingWithOptions(
     a: &Arena, record: &lumen.CodeRecord, input: &GlintCompileInput, emitters: GlintLookup, calls: ?GlintLookup,
     options: GlintCompileOptions,
 ): layout.CompileError!GlintCode from a {
-    return try DrvCompileGlint(a, record, input, emitters, calls, true, false, false, false, options)
+    return try DrvCompileGlint(a, record, input, emitters, calls, true, false, false, false, options, none)
 }
 
 /// Compiles the first-install artifact using the generated singleton emitters and no dynamic call lowering.
 export CompileGlintSingletons(a: &Arena, record: &lumen.CodeRecord, input: &GlintCompileInput): layout.CompileError!GlintCode from a {
-    return try DrvCompileGlint(a, record, input, glint_gen.LookupGlintEmitter, none, true, true, false, false, GlintCompileOptions.Default())
+    return try DrvCompileGlint(a, record, input, glint_gen.LookupGlintEmitter, none, true, true, false, false, GlintCompileOptions.Default(), none)
 }
 
 /// Compiles the first-install artifact with explicit `GlintCompileOptions`.
 export CompileGlintSingletonsWithOptions(
     a: &Arena, record: &lumen.CodeRecord, input: &GlintCompileInput, options: GlintCompileOptions,
 ): layout.CompileError!GlintCode from a {
-    return try DrvCompileGlint(a, record, input, glint_gen.LookupGlintEmitter, none, true, true, false, false, options)
+    return try DrvCompileGlint(a, record, input, glint_gen.LookupGlintEmitter, none, true, true, false, false, options, none)
 }
 
 DrvCompileGlint(
     a: &Arena, record: &lumen.CodeRecord, input: &GlintCompileInput, emitters: GlintLookup, calls: ?GlintLookup,
-    record_constants: bool, record_cold: bool, emit_osr: bool, inline_consts: bool, options: GlintCompileOptions,
+    record_constants: bool, record_cold: bool, emit_osr: bool, inline_consts: bool, options: GlintCompileOptions, live: ?GlintLiveConstants,
 ): layout.CompileError!GlintCode from a {
     bc := record.code.Items()
     if bc.Len() > DrvBytecodeLimit {
@@ -186,13 +213,23 @@ DrvCompileGlint(
     try DrvEmissionError(g.Failure())
 
     var pc: u32 = 0
+    var method_cell: i32 = 0
     for int(pc) < bc.Len() {
         label := labels.Items()[int(pc)] else { fail layout.CompileError.Verify() }
         g.Bind(label)
         instr := lumen.DecodeInstruction(bc, pc) else { fail layout.CompileError.Verify() }
         sentinel := DrvSentinelFor(pc, record.handlers.Items(), tramps.Items(), g.Exit())
-        operands := try DrvOperands(&instr, labels.Items(), sentinel)
-        try DrvEmit(a, g, record, input, &instr, operands, labels.Items(), emitters, calls, inline_consts)
+        var operands := try DrvOperands(&instr, labels.Items(), sentinel)
+        operands.fn_index = input.function_index
+        operands.capture_count = record.captures.Len()
+        operands.full_entry = options.full_entry
+        if constants := live {
+            method_cell = DrvStringHints(record, instr.op, mut operands, &constants, method_cell)
+            if instr.op == ops.Op.Call || instr.op == ops.Op.CallUndefThis {
+                DrvOwnHint(instr.op, mut operands, constants.own_calls)
+            }
+        }
+        try DrvEmit(a, g, record, input, &instr, operands, labels.Items(), emitters, calls, inline_consts, live)
         pc += instr.len
     }
 

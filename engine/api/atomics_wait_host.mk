@@ -244,7 +244,7 @@ HostDoWaitIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps, is_async: bool): 
         n := object.ToNumber(env, runtime.Arg(&*env, fp, 2)) else {
             return word.Exc
         }
-        expected = i64(object.Int32Of(n))
+        expected = i64(bits.ToInt32(n))
     }
     // 7. Coerce timeout.
     q := object.ToNumber(env, runtime.Arg(&*env, fp, 3)) else {
@@ -654,6 +654,24 @@ HandleWaitAsyncResolveRecord(env: mut runtime.Env, rec: &agents.InboxRecord) {
     }
 }
 
+// Positions in HostNatives and declared argument counts for the Atomics hooks.
+const WaitNative: u32 = 32
+const NotifyNative: u32 = 33
+const WaitAsyncNative: u32 = 34
+const PauseNative: u32 = 35
+const WaitLength: u32 = 4
+const NotifyLength: u32 = 3
+
+// The builtin installer has already defined these writable, non-enumerable
+// methods. Replace just their values without changing the descriptors.
+ReplaceAtomicsMethod(env: mut runtime.Env, t: &runtime.Temps, name: str, index: u32, length: u32): vm.Error!void {
+    atom := try Atom(env, name)
+    f := try HostFunction(env, index, atom, length)
+    if word.IsSentinel(runtime.GenericSetNamed(env, t.Load(&*env.vs, 0), atom, f, true)) {
+        fail vm.RangeError
+    }
+}
+
 /// Installs `HostAtomicsWait`, `HostAtomicsNotify`, `HostAtomicsWaitAsync`, and `HostAtomicsPause` onto `%Atomics%`.
 InstallAtomicsWaitHost(env: mut runtime.Env): vm.Error!void {
     atomics_obj := env.realm.GetIntrinsic(realm.IntrinsicId.Atomics)
@@ -664,10 +682,10 @@ InstallAtomicsWaitHost(env: mut runtime.Env): vm.Error!void {
         fail OutOfMemory
     }
     defer runtime.Release(env, t)
-    try DefineHostOn(env, &t, "wait", 32, 4)
-    try DefineHostOn(env, &t, "notify", 33, 3)
-    try DefineHostOn(env, &t, "waitAsync", 34, 4)
-    try DefineHostOn(env, &t, "pause", 35, 0)
+    try ReplaceAtomicsMethod(env, &t, "wait", WaitNative, WaitLength)
+    try ReplaceAtomicsMethod(env, &t, "notify", NotifyNative, NotifyLength)
+    try ReplaceAtomicsMethod(env, &t, "waitAsync", WaitAsyncNative, WaitLength)
+    try ReplaceAtomicsMethod(env, &t, "pause", PauseNative, 0)
 }
 
 // ---- Supervisor-side `SvcPipe` handlers for `Atomics.wait`, `Atomics.notify`, `Atomics.waitAsync` ----

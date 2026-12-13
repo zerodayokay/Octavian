@@ -12,7 +12,7 @@
 #     `octavian-<version>-x86_64-windows.zip` with `octavian.h`, `LICENSE`, and
 #     `CHANGELOG.md`.
 #   - build-linux (ubuntu-24.04): builds `--release` `octavian`,
-#     `liboctavianjs.so` (+ SONAME `liboctavianjs.so.1`), and
+#     `liboctavianjs.so` (+ SONAME `liboctavianjs.so.2`), and
 #     `liboctavianjs_static.a`, verifies the smoke suite, and packages
 #     `octavian-<version>-x86_64-linux.tar.gz` with `octavian.h`, `LICENSE`,
 #     and `CHANGELOG.md`.
@@ -89,6 +89,12 @@ jobs:
             echo "::error::tag $GITHUB_REF_NAME is not on main: merge the release commit to main before tagging"
             exit 1
           fi
+
+      - name: Check the engine version against the requested release
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          grep -Fx "export const Version: str = \"$VERSION\"" engine/api/version.mk
 
       - name: Verify CHANGELOG.md has release notes for version
         env:
@@ -174,83 +180,20 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           mk build -j 4 --release --bin octavian ./cmd/octavian
           mk build -j 4 --release ./engine/capi
-          .\octavian.exe --version
+          $build = ((Select-String '^build: ' MK_VERSION).Line -split ' ')[1]
+          if ((.\octavian.exe --version) -notlike "*build $build)") { throw 'Compiler ID mismatch' }
 
       - name: Check RegExp latency on the release profile
         run: mk test -j 4 --release --strict --run "regex_step_limit aborts" ./engine/api
 
       - name: Verify smoke suite on release binary
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
-          @'
-          import pathlib
-          import re
-          import subprocess
-          import sys
+        run: python -I -X utf8 tests/smoke/run.py ./octavian.exe
 
-          exe = pathlib.Path(sys.argv[1]).resolve()
-          smoke_dir = pathlib.Path("tests/smoke")
-          status: dict[str, str] = {}
-          for raw in (smoke_dir / "status.txt").read_text(encoding="utf-8").splitlines():
-              line = raw.strip()
-              if not line or line.startswith("#"):
-                  continue
-              m = re.match(r"^(\S+)\s+(pass|owed)$", line)
-              if not m:
-                  raise SystemExit(f"bad status.txt line: {line!r}")
-              status[m.group(1)] = m.group(2)
+      - name: Verify Ray smoke suite on release binary
+        run: python -I -X utf8 tests/smoke/run.py ./octavian.exe --config=ray
 
-          scripts = sorted(smoke_dir.glob("*.js"))
-          passed = 0
-          failed = 0
-          for script in scripts:
-              name = script.stem
-              listed = status.get(name)
-              if listed is None:
-                  print(f"FAIL {name}: not listed in tests/smoke/status.txt")
-                  failed += 1
-                  continue
-              exp_exit = None
-              exp_stdout: list[str] = []
-              exp_stderr = None
-              exp_args: list[str] = []
-              for line in script.read_text(encoding="utf-8").splitlines():
-                  if not re.match(r"^\s*//", line):
-                      break
-                  if m := re.match(r"^\s*//\s*expect-exit:\s*(-?\d+)\s*$", line):
-                      exp_exit = int(m.group(1))
-                  elif m := re.match(r"^\s*//\s*expect-stdout:(?: (.*))?$", line):
-                      exp_stdout.append(m.group(1) or "")
-                  elif m := re.match(r"^\s*//\s*expect-stderr-contains: (.+)$", line):
-                      exp_stderr = m.group(1)
-                  elif m := re.match(r"^\s*//\s*expect-args:\s*(\S.*)$", line):
-                      exp_args = m.group(1).strip().split()
-              rel = f"tests/smoke/{script.name}"
-              r = subprocess.run(
-                  [str(exe), *exp_args, rel],
-                  stdin=subprocess.DEVNULL,
-                  capture_output=True,
-                  timeout=20,
-              )
-              got_out = r.stdout.decode("utf-8", errors="replace")
-              got_err = r.stderr.decode("utf-8", errors="replace")
-              want_out = "".join(f"{ln}\n" for ln in exp_stdout)
-              ok = (
-                  r.returncode == exp_exit
-                  and got_out == want_out
-                  and (exp_stderr is None or exp_stderr in got_err)
-              )
-              if ok:
-                  passed += 1
-              elif listed == "pass":
-                  print(f"FAIL {name}: exit={r.returncode} want={exp_exit}")
-                  failed += 1
-
-          print(f"smoke: {passed}/{len(scripts)} passed ({failed} failed)")
-          if failed != 0 or passed != len(scripts):
-              raise SystemExit(1)
-          '@ | python -I -X utf8 - ./octavian.exe
+      - name: Verify documented programs against release binaries
+        run: python -I -X utf8 tests/docs/run.py ./octavian.exe --c
 
       - name: Stage and package Windows x86-64 release archive
         id: package
@@ -265,16 +208,14 @@ jobs:
           if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
           New-Item -ItemType Directory -Force -Path $stage, $outDir | Out-Null
 
-          foreach ($req in @('octavian.exe', 'octavianjs.dll', 'octavianjs_static.lib', 'engine\capi\octavian.h', 'LICENSE', 'CHANGELOG.md')) {
+          foreach ($req in @('octavian.exe', 'octavianjs.dll', 'octavianjs.lib', 'octavianjs_static.lib', 'engine\capi\octavian.h', 'LICENSE', 'CHANGELOG.md')) {
             if (-not (Test-Path -LiteralPath $req)) {
               throw "missing required Windows release artifact: $req"
             }
           }
           Copy-Item -LiteralPath 'octavian.exe' -Destination (Join-Path $stage 'octavian.exe')
           Copy-Item -LiteralPath 'octavianjs.dll' -Destination (Join-Path $stage 'octavianjs.dll')
-          if (Test-Path -LiteralPath 'octavianjs.lib') {
-            Copy-Item -LiteralPath 'octavianjs.lib' -Destination (Join-Path $stage 'octavianjs.lib')
-          }
+          Copy-Item -LiteralPath 'octavianjs.lib' -Destination (Join-Path $stage 'octavianjs.lib')
           Copy-Item -LiteralPath 'octavianjs_static.lib' -Destination (Join-Path $stage 'octavianjs_static.lib')
           Copy-Item -LiteralPath 'engine\capi\octavian.h' -Destination (Join-Path $stage 'octavian.h')
           Copy-Item -LiteralPath 'LICENSE' -Destination (Join-Path $stage 'LICENSE')
@@ -345,89 +286,25 @@ jobs:
           build=$(awk '$1 == "build_linux:" {print $2}' MK_VERSION | tr -d '\r')
           [[ "$build" =~ ^[a-f0-9]{16}$ ]]
           grep -F "mk build $build (" "$RUNNER_TEMP/mk-version.txt"
-          # The checked-in stamp is for Windows. Embed the verified Linux compiler ID here.
-          sed -i -E "s/^(export const MkBuild: str = ).*/\1\"$build\"/" cmd/octavian/version/version.mk
-          grep -Fx "export const MkBuild: str = \"$build\"" cmd/octavian/version/version.mk
 
       - name: Build release binary and C11 libraries
         run: |
           mk build -j 4 --release --bin octavian ./cmd/octavian
           mk build -j 4 --release ./engine/capi
-          ./octavian --version
+          build=$(awk '$1 == "build_linux:" {print $2}' MK_VERSION | tr -d '\r')
+          ./octavian --version | grep -F "build $build)"
 
       - name: Check RegExp latency on the release profile
         run: mk test -j 4 --release --strict --run "regex_step_limit aborts" ./engine/api
 
       - name: Verify smoke suite on release binary
-        run: |
-          python3 -I -X utf8 - ./octavian <<'PY'
-          import pathlib
-          import re
-          import subprocess
-          import sys
+        run: python3 -I -X utf8 tests/smoke/run.py ./octavian
 
-          exe = pathlib.Path(sys.argv[1]).resolve()
-          smoke_dir = pathlib.Path("tests/smoke")
-          status: dict[str, str] = {}
-          for raw in (smoke_dir / "status.txt").read_text(encoding="utf-8").splitlines():
-              line = raw.strip()
-              if not line or line.startswith("#"):
-                  continue
-              m = re.match(r"^(\S+)\s+(pass|owed)$", line)
-              if not m:
-                  raise SystemExit(f"bad status.txt line: {line!r}")
-              status[m.group(1)] = m.group(2)
+      - name: Verify Ray smoke suite on release binary
+        run: python3 -I -X utf8 tests/smoke/run.py ./octavian --config=ray
 
-          scripts = sorted(smoke_dir.glob("*.js"))
-          passed = 0
-          failed = 0
-          for script in scripts:
-              name = script.stem
-              listed = status.get(name)
-              if listed is None:
-                  print(f"FAIL {name}: not listed in tests/smoke/status.txt")
-                  failed += 1
-                  continue
-              exp_exit = None
-              exp_stdout: list[str] = []
-              exp_stderr = None
-              exp_args: list[str] = []
-              for line in script.read_text(encoding="utf-8").splitlines():
-                  if not re.match(r"^\s*//", line):
-                      break
-                  if m := re.match(r"^\s*//\s*expect-exit:\s*(-?\d+)\s*$", line):
-                      exp_exit = int(m.group(1))
-                  elif m := re.match(r"^\s*//\s*expect-stdout:(?: (.*))?$", line):
-                      exp_stdout.append(m.group(1) or "")
-                  elif m := re.match(r"^\s*//\s*expect-stderr-contains: (.+)$", line):
-                      exp_stderr = m.group(1)
-                  elif m := re.match(r"^\s*//\s*expect-args:\s*(\S.*)$", line):
-                      exp_args = m.group(1).strip().split()
-              rel = f"tests/smoke/{script.name}"
-              r = subprocess.run(
-                  [str(exe), *exp_args, rel],
-                  stdin=subprocess.DEVNULL,
-                  capture_output=True,
-                  timeout=20,
-              )
-              got_out = r.stdout.decode("utf-8", errors="replace")
-              got_err = r.stderr.decode("utf-8", errors="replace")
-              want_out = "".join(f"{ln}\n" for ln in exp_stdout)
-              ok = (
-                  r.returncode == exp_exit
-                  and got_out == want_out
-                  and (exp_stderr is None or exp_stderr in got_err)
-              )
-              if ok:
-                  passed += 1
-              elif listed == "pass":
-                  print(f"FAIL {name}: exit={r.returncode} want={exp_exit}")
-                  failed += 1
-
-          print(f"smoke: {passed}/{len(scripts)} passed ({failed} failed)")
-          if failed != 0 or passed != len(scripts):
-              raise SystemExit(1)
-          PY
+      - name: Verify documented programs against release binaries
+        run: python3 -I -X utf8 tests/docs/run.py ./octavian --c
 
       - name: Stage and package Linux x86-64 release archive
         id: package
@@ -441,7 +318,7 @@ jobs:
           rm -rf "$stage"
           mkdir -p "$stage" "$out_dir"
 
-          for req in octavian liboctavianjs_static.a engine/capi/octavian.h LICENSE CHANGELOG.md; do
+          for req in octavian liboctavianjs.so.2 liboctavianjs_static.a engine/capi/octavian.h LICENSE CHANGELOG.md; do
             if [ ! -f "$req" ]; then
               echo "::error::missing required Linux release artifact: $req"
               exit 1
@@ -449,17 +326,9 @@ jobs:
           done
           cp octavian "$stage/octavian"
           chmod 0755 "$stage/octavian"
-          # Mk names ELF shared libraries with their ABI SONAME (.so.1); ship
-          # both the SONAME file and the unversioned linker symlink .so.
-          if [ -f liboctavianjs.so.1 ]; then
-            cp liboctavianjs.so.1 "$stage/liboctavianjs.so.1"
-            ln -s liboctavianjs.so.1 "$stage/liboctavianjs.so"
-          elif [ -f liboctavianjs.so ]; then
-            cp liboctavianjs.so "$stage/liboctavianjs.so"
-          else
-            echo "::error::missing Linux shared library (expected liboctavianjs.so.1 or liboctavianjs.so)"
-            exit 1
-          fi
+          readelf -d liboctavianjs.so.2 | grep -F 'Library soname: [liboctavianjs.so.2]'
+          cp liboctavianjs.so.2 "$stage/liboctavianjs.so.2"
+          ln -s liboctavianjs.so.2 "$stage/liboctavianjs.so"
           cp liboctavianjs_static.a "$stage/liboctavianjs_static.a"
           cp engine/capi/octavian.h "$stage/octavian.h"
           cp LICENSE "$stage/LICENSE"

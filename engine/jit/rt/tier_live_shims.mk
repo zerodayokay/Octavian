@@ -12,6 +12,7 @@ import oct_heap.halo
 import oct_heap.stack
 import oct_heap.trusted
 import oct_heap.word
+import oct_object.string
 import oct_object.cell
 import oct_object.closure
 import oct_object.elements
@@ -67,6 +68,10 @@ const LiveMaxHeliosExits: u32 = 3
 /// as Helios failures: a settle is meant to be one-time, so a repeat means recompiled code keeps baking
 /// the pre-slack shape and would otherwise recompile without bound.
 const LiveMaxSlackRetires: u8 = 2
+
+// A large uncompiled body may expose many independent checks. Allow
+// two extra retry budgets only while its speculation ledger is growing.
+const LiveMaxTrainingRetires: u8 = 2 * LiveMaxCompileFailures
 
 // Resolves a Glint `Op.Loop` backedge PC (`loop_ins_pc`) to its actual loop header bytecode PC .
 LiveResolveLoopHeaderPc(code: &trusted.CodeTable, fn_index: u32, loop_ins_pc: u32): u32 {
@@ -419,7 +424,7 @@ LiveCollectNursery(env: mut runtime.Env): bool {
         return false
     }
     if check := env.after_collect {
-        check(env)
+        check(env, true)
     }
     return !halo.Flagged(&*env.s.agent_cx) && stats.unsized == 0
 }
@@ -638,7 +643,7 @@ LiveExitIn(env: mut runtime.Env, args: LiveExitShimArgs): u64 {
         base := e.s.agent_cx.lumen_fp
         var local_remat := ExitRematBuf.New(&sc)
         recon := exits.ReconstructExitFrameWithRemat(raw_desc, &saved, exit_form,
-            mut *e.s.agent_cx, mut *e.vs, e.ss, mut local_remat) else {
+            mut *e.s.agent_cx, mut *e.vs, e.ss, mut local_remat, string.Cells(c: e.s.c, bt: &*e.s.bt)) else {
             rt.recon_ok = false
             return LiveHookOut.Ok(v: false)
         }
@@ -694,7 +699,9 @@ LiveExitIn(env: mut runtime.Env, args: LiveExitShimArgs): u64 {
                 }
             }
             if allow {
-                _ = rt.ledger.Record(site.fn_index, site.offset, u8(site.kind))
+                if rt.ledger.Record(site.fn_index, site.offset, u8(site.kind)) {
+                    rt.fns[idx].learned_guard = true
+                }
             }
         }
         //, ,, : track per-code-object exits and retire/demote after `LiveMaxHeliosExits`, or
@@ -752,6 +759,14 @@ LiveExitIn(env: mut runtime.Env, args: LiveExitShimArgs): u64 {
                         rt.hot_fns[hi].helios_failures += 1
                     }
                 } else {
+                    // Without a Glint body there is no refill delay.
+                    // Bound direct recompilations even when a function
+                    // keeps reaching previously unseen branches.
+                    if rt.fns[idx].learned_guard && rt.hot_fns[hi].direct_retires < LiveMaxTrainingRetires {
+                        rt.hot_fns[hi].direct_retires += 1
+                    } else if rt.hot_fns[hi].helios_failures < LiveMaxCompileFailures {
+                        rt.hot_fns[hi].helios_failures += 1
+                    }
                     rt.hot_fns[hi].compiled = false
                 }
             }

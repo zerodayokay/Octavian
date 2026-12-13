@@ -14,9 +14,9 @@ export enum SizeClass {
     Invalid
     /// 8..256 bytes: Immix line-bumping fast small class.
     Small
-    /// 264..8192 bytes: medium class routed to overflow block if current hole lacks room.
+    /// Up to a third of a block. Use the overflow block if the current hole is smaller.
     Medium
-    /// > 8192 bytes: large-object page-run class in 4 MiB large chunks.
+    /// Larger cells use page runs in separate 4 MiB chunks.
     Large
 }
 
@@ -26,9 +26,6 @@ export const MinCellBytes: u64 = 8
 /// Maximum small object size in bytes (<= 256 bytes, one Immix line, IM1, AL2).
 export const SmallMaxBytes: u64 = 256
 
-/// Maximum medium object size in bytes (<= 8 KiB, AL2, AL4).
-export const MediumMaxBytes: u64 = 8192
-
 /// Immix line size in bytes (256 bytes, IM1).
 export const LineBytes: u64 = 256
 
@@ -37,6 +34,13 @@ export const GranulesPerLine: u32 = 32
 
 /// Number of Immix lines per 32 KiB block (128, IM1).
 export const LinesPerBlock: u32 = 128
+
+// Keep space for three full-sized cells per overflow block. Rounding
+// down to lines leaves the remaining lines available for small cells.
+const MinMediumCellsPerBlock: u32 = 3
+
+/// Largest heap cell placed by the nursery and Immix allocators (AL2, AL4).
+export const MediumMaxBytes: u64 = u64(LinesPerBlock / MinMediumCellsPerBlock) * LineBytes
 
 /// Number of 8-byte granules per 32 KiB block (4096, IM1).
 export const GranulesPerBlock: u32 = 4096
@@ -110,10 +114,17 @@ export WriteFillerCell(
     return true
 }
 
+// A swept block can stay committed for fast reuse. Chunk alignment gaps and
+// explicitly decommitted blocks have no pages to return on agent teardown.
+struct FreeBlock {
+    index: u32
+    committed: bool
+}
+
 /// Manages 4 MiB chunks `[cage.FirstHeapChunk() .. cage.TotalChunks())` and dispenses 32 KiB Immix blocks and contiguous
 /// whole chunks for large objects (02-heap.md IM1, IM2, AL4, AL6; hard private memory_limit).
 export linear view struct ChunkPool {
-    free_blocks: List[u32]
+    free_blocks: List[FreeBlock]
     next_chunk: u32
     max_chunks: u32
     next_block_in_chunk: u32
@@ -152,7 +163,7 @@ export ChunkPool.NewRange(a: &Arena, c: &cage.Cage, start_chunk: u32, max_chunks
     s := if start_chunk < first { first } else if start_chunk > total { total } else { start_chunk }
     e := if max_chunks < s { s } else if max_chunks > total { total } else { max_chunks }
     return ChunkPool(
-        free_blocks: List[u32].New(a),
+        free_blocks: List[FreeBlock].New(a),
         next_chunk: s,
         max_chunks: e,
         next_block_in_chunk: 0,
@@ -215,7 +226,7 @@ ChunkPool.AcquireBlockWithOpenHook(
     var block_idx: u32 = 0
     if self.free_blocks.Items().Len() > 0 {
         if popped := self.free_blocks.Pop() {
-            block_idx = popped
+            block_idx = popped.index
         }
     } else {
         if self.next_chunk >= self.max_chunks {
@@ -245,7 +256,7 @@ ChunkPool.AcquireBlockWithOpenHook(
     if p := open_pub {
         if !p.MarkBlockOpen(block_idx) {
             c.DecommitObjectRange(tbl, block_off, cage.BlockSize) else {}
-            self.free_blocks.Push(block_idx) else {}
+            self.free_blocks.Push(FreeBlock(index: block_idx, committed: false)) else {}
             fail vm.RangeError
         }
     }
@@ -292,7 +303,10 @@ export ChunkPool.ReleaseBlock(
             return false
         }
     }
-    self.free_blocks.Push(block_idx) else {
+    self.free_blocks.Push(FreeBlock(index: block_idx, committed: !decommit)) else {
+        if !decommit {
+            c.DecommitObjectRange(tbl, u64(block_idx) *% cage.BlockSize, cage.BlockSize) else {}
+        }
         return false
     }
     return true
@@ -314,7 +328,7 @@ export ChunkPool.AcquireWholeChunks(
         chunk_idx := self.next_chunk
         for self.next_block_in_chunk < cage.BlocksPerChunk {
             rem_block := (chunk_idx *% cage.BlocksPerChunk) +% self.next_block_in_chunk
-            try self.free_blocks.Push(rem_block)
+            try self.free_blocks.Push(FreeBlock(index: rem_block, committed: false))
             self.next_block_in_chunk = self.next_block_in_chunk +% 1
         }
         self.next_chunk = self.next_chunk +% 1
@@ -332,6 +346,26 @@ export ChunkPool.AcquireWholeChunks(
     self.c_chunks_opened = self.c_chunks_opened +% num_chunks
     self.next_chunk = self.next_chunk +% num_chunks
     return start_chunk
+}
+
+/// Return swept pages that an agent cached before it exited. Another agent
+/// can keep public blocks in this window alive, preventing wholesale reuse.
+/// Only decommit blocks still on this private free list and still free in
+/// the block table. Repeated drains are harmless and never touch live cells.
+export ChunkPool.DecommitCachedBlocks(mut self, c: &cage.Cage, tbl: &vm.ReservationTable, bt: &trusted.BlockTable): u64 {
+    var bytes: u64 = 0
+    for i in 0..self.free_blocks.Len() {
+        entry := self.free_blocks.Items()[i]
+        if !entry.committed || bt.GetDesc(entry.index).state != trusted.BlockStateFree {
+            continue
+        }
+        c.DecommitObjectRange(tbl, u64(entry.index) *% cage.BlockSize, cage.BlockSize) else {
+            continue
+        }
+        self.free_blocks.ItemsMut()[i].committed = false
+        bytes = bytes +% cage.BlockSize
+    }
+    return bytes
 }
 
 /// Releases arena-backed metadata owned by this ChunkPool.

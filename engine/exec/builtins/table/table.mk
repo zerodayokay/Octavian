@@ -232,7 +232,7 @@ SymUnscopables(holder: realm.IntrinsicId, sym: oct_sym.WellKnownId, attrs: u8, n
     return PropRow(holder: holder, prop: Prop(key: PropKey.Symbol(id: sym), attrs: attrs, value: PropValue.Unscopables(names: names)))
 }
 
-/// The 13 property names of `Array.prototype[Symbol.unscopables]` (ECMA-262 23.1.3.39).
+/// The property names of `Array.prototype[Symbol.unscopables]` (ECMA-262 23.1.3.39).
 export const ArrayUnscopablesNames: []str = [
     "at",
     "copyWithin",
@@ -246,6 +246,9 @@ export const ArrayUnscopablesNames: []str = [
     "flatMap",
     "includes",
     "keys",
+    "toReversed",
+    "toSorted",
+    "toSpliced",
     "values",
 ]
 
@@ -391,7 +394,7 @@ export const Intrinsics: []IntrinsicRow = [
     NonCtor(realm.IntrinsicId.DecodeUriComponent, "decodeURIComponent", 1, global.DecodeUriComponentNative),
     NonCtor(realm.IntrinsicId.EncodeUri, "encodeURI", 1, global.EncodeUriNative),
     NonCtor(realm.IntrinsicId.EncodeUriComponent, "encodeURIComponent", 1, global.EncodeUriComponentNative),
-    NonCtor(realm.IntrinsicId.ArrayProtoValues, "values", 0, ArrayValuesNative),
+    NonCtor(realm.IntrinsicId.ArrayProtoValues, "values", 0, typedarray.ArrayValuesNative),
     NonCtor(realm.IntrinsicId.StringProtoTrimStart, "trimStart", 0, string.StringProtoTrimStart),
     NonCtor(realm.IntrinsicId.StringProtoTrimEnd, "trimEnd", 0, string.StringProtoTrimEnd),
     NonCtor(realm.IntrinsicId.DateProtoToUtcString, "toUTCString", 0, date.DateProtoToUtcString),
@@ -461,6 +464,11 @@ export const Intrinsics: []IntrinsicRow = [
     Fun(realm.IntrinsicId.WebAssemblyLinkError, realm.IntrinsicId.Error, "LinkError", 1, wasm.WebAssemblyLinkErrorConstructor, true),
     Ord(realm.IntrinsicId.WebAssemblyRuntimeErrorProto, realm.IntrinsicId.ErrorProto),
     Fun(realm.IntrinsicId.WebAssemblyRuntimeError, realm.IntrinsicId.Error, "RuntimeError", 1, wasm.WebAssemblyRuntimeErrorConstructor, true),
+    NonCtor(realm.IntrinsicId.Escape, "escape", 1, string.EscapeNative),
+    NonCtor(realm.IntrinsicId.Unescape, "unescape", 1, string.UnescapeNative),
+    NonCtor(realm.IntrinsicId.ArrayIteratorNext, "next", 0, typedarray.ArrayIteratorNext),
+    NonCtor(realm.IntrinsicId.MapIteratorNext, "next", 0, collections.MapIteratorNext),
+    NonCtor(realm.IntrinsicId.SetIteratorNext, "next", 0, collections.SetIteratorNext),
 ]
 
 /// The global object's properties (ECMA-262 19): L1's constructors, namespaces and functions (10a, L-145), and the
@@ -480,6 +488,8 @@ export const Globals: []Prop = [
     Global("decodeURIComponent", realm.IntrinsicId.DecodeUriComponent),
     Global("encodeURI", realm.IntrinsicId.EncodeUri),
     Global("encodeURIComponent", realm.IntrinsicId.EncodeUriComponent),
+    Global("escape", realm.IntrinsicId.Escape),
+    Global("unescape", realm.IntrinsicId.Unescape),
     // ECMA-262 19.3: the constructor properties in L1's scope and L3 wired families.
     Global("AggregateError", realm.IntrinsicId.AggregateError),
     Global("Array", realm.IntrinsicId.Array),

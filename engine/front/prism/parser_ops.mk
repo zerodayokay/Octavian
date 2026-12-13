@@ -191,7 +191,10 @@ Parser.ParseAssignmentRest(mut self, lhs: u32, allow_in: bool): ParseResultError
             _ {}
         }
     }
-    try self.RewriteExprAsAssignTarget(lhs, true)
+    logical := op_tok.kind == TokenKind.AmpAmpEq || op_tok.kind == TokenKind.PipePipeEq || op_tok.kind == TokenKind.QuestionQuestionEq
+    if logical || !self.LegacyCallTarget(lhs) {
+        try self.RewriteExprAsAssignTarget(lhs, true)
+    }
     rhs := try self.ParseAssignmentExpr(allow_in)
     b := self.CurBodyMut()
     ex_i := try b.PushExtra(TokenKindToOpCode(op_tok.kind))
@@ -413,7 +416,22 @@ Parser.ParseUpdateExpr(mut self): ParseResultError!u32 {
     return lhs
 }
 
+// ECMA-262 AssignmentTargetType (sec-runtime-errors-for-function-call-assignment-targets).
+// Only standalone sloppy calls get a runtime error. Logical assignment
+// and nested destructuring elements still require simple targets.
+Parser.LegacyCallTarget(&self, idx: u32): bool {
+    if self.CurBody().strict {
+        return false
+    }
+    call := self.CurBody().nodes.Items()[int(self.UnwrapParens(idx))]
+    return call.kind == NodeKind.CallExpr && (call.flags & NodeFlagOptional) == 0 &&
+        self.CurBody().nodes.Items()[int(call.a)].kind != NodeKind.SuperExpr
+}
+
 Parser.ValidateSimpleUpdateTarget(mut self, idx: u32): ParseResultError!void {
+    if self.LegacyCallTarget(idx) {
+        return
+    }
     inner := self.UnwrapParens(idx)
     n := self.CurBody().nodes.Items()[int(inner)]
     match n.kind {

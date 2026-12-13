@@ -73,7 +73,7 @@ FnGen.ForStmt(mut self, node: u32, n: prism.AstNode): GenError!void {
         }
     }
     if !init_using {
-        try self.CopyIterationCells(sid)
+        try self.CopyIterationCells(sid, save)
     }
     head := try self.Label()
     exit := try self.Label()
@@ -86,7 +86,7 @@ FnGen.ForStmt(mut self, node: u32, n: prism.AstNode): GenError!void {
     try self.Stmt(body)
     try self.Bind(cont)
     if !init_using {
-        try self.CopyIterationCells(sid)
+        try self.CopyIterationCells(sid, save)
     }
     if upd != 0 {
         try self.Discard(upd)
@@ -103,7 +103,7 @@ FnGen.ForStmt(mut self, node: u32, n: prism.AstNode): GenError!void {
 // CreatePerIterationEnvironment (14.7.4.4): each cell binding of the head gets a new cell
 // holding its current value, so closures of the last iteration keep theirs; a register binding
 // is already copied by value, and its new instance may be written again.
-FnGen.CopyIterationCells(mut self, sid: u32): GenError!void {
+FnGen.CopyIterationCells(mut self, sid: u32, save: u32): GenError!void {
     s := int(sid)
     for k in int(self.lay.scope_start[s])..int(self.lay.scope_start[s + 1]) {
         d := int(self.lay.scope_decls[k])
@@ -113,9 +113,16 @@ FnGen.CopyIterationCells(mut self, sid: u32): GenError!void {
         }
         c := self.lay.decl_reg[d]
         t := try self.Temp()
-        try self.E2(ops.Op.LdLocalCell, OpReg(t), OpReg(c))
+        // The verifier requires the checked load even after initialization
+        // for cells that can hold the TDZ marker (LV14).
+        place := try self.PlaceOfLocalDecl(d, self.pos)
+        try self.LoadInto(&place, t)
         try self.E2(ops.Op.NewCell, OpReg(c), OpReg(t))
         self.Free(t)
+    }
+    // Direct eval must see the same new cells as ordinary references.
+    if save != NoReg {
+        _ = try self.PushStaticScope(sid, save)
     }
 }
 
@@ -147,7 +154,7 @@ FnGen.FreshIterationBindings(mut self, sid: u32): GenError!void {
 // Binds a `for-in` or `for-of` head to the iteration's value `v` (14.7.5.7 step 6.g-h): a `var`
 // declarator assigns, a lexical one initializes a fresh binding, any other head is an
 // assignment target.
-FnGen.HeadBind(mut self, lhs: u32, v: u32, sid: u32): GenError!void {
+FnGen.HeadBind(mut self, lhs: u32, v: u32, sid: u32, save: u32): GenError!void {
     ln := self.br.nodes[int(lhs)]
     if ln.kind == prism.NodeKind.VarDecl || ln.kind == prism.NodeKind.LexicalDecl {
         item := self.br.nodes[int(DeclItems(self.br, ln)[0])]
@@ -155,6 +162,9 @@ FnGen.HeadBind(mut self, lhs: u32, v: u32, sid: u32): GenError!void {
             try self.BindPattern(item.a, v, BindMode.Var)
         } else {
             try self.FreshIterationBindings(sid)
+            if save != NoReg {
+                _ = try self.PushStaticScope(sid, save)
+            }
             try self.BindPattern(item.a, v, BindMode.Init)
             if ln.flags & prism.NodeFlagUsing != 0 {
                 if self.using_stack == NoReg {
@@ -169,15 +179,16 @@ FnGen.HeadBind(mut self, lhs: u32, v: u32, sid: u32): GenError!void {
     try self.BindPattern(lhs, v, BindMode.Assign)
 }
 
-// The head scope of `for-in` and `for-of`, and the right side's value, which is evaluated in
-// the enclosing scope (14.7.5.6 ForIn/OfHeadEvaluation).
+// The right side sees uninitialized lexical bindings (14.7.5.6
+// ForIn/OfHeadEvaluation). HeadBind creates distinct cells per iteration.
 FnGen.OpenForInOf(mut self, node: u32, rhs: u32): GenError!(sid: u32, save: u32, obj: Val) {
     parent := self.cur_scope
     sid := try self.OpenScope(prism.ScopeOpener(node, false), prism.ScopeKind.Block, parent)
     save := try self.InitScope(sid)
-    self.cur_scope = parent
     obj := try self.ExprTemp(rhs)
-    self.cur_scope = sid
+    if save != NoReg {
+        try self.Move(self.lay.dynenv_reg, save)
+    }
     return (sid: sid, save: save, obj: obj)
 }
 
@@ -200,7 +211,7 @@ FnGen.ForInStmt(mut self, node: u32, n: prism.AstNode): GenError!void {
     v := try self.Temp()
     idx := try self.cb.EmitForInNext(v, st, exit, try self.cb.AllocSlot(ops.OpMetaOf(ops.Op.ForInNext).slot_kind))
     try self.cb.MarkSourceAt(idx, self.pos, false)
-    try self.HeadBind(self.br.extra[ex], v, h.sid)
+    try self.HeadBind(self.br.extra[ex], v, h.sid, h.save)
     try self.Stmt(self.br.extra[ex + 2])
     try self.Bind(cont)
     try self.LoopTo(head)
@@ -257,6 +268,7 @@ FnGen.ForOfStmt(mut self, node: u32, n: prism.AstNode): GenError!void {
         step_res := try self.Temp()
         try self.S4(ops.Op.Call, OpReg(step_res), OpReg(next_fn), OpReg(rec), OpRegRun(self.temp_base + self.temp_top, 0))
         try self.EmitAwaitReg(step_res, step_res)
+        try self.E1(ops.Op.CheckIterResult, OpReg(step_res))
         try self.S3(ops.Op.GetNamed, OpReg(done), OpReg(step_res), try self.KnownAtomK(self.atoms.done, "done"))
         try self.CondJump(ops.Op.JmpTrue, done, exit)
         try self.S3(ops.Op.GetNamed, OpReg(v), OpReg(step_res), try self.KnownAtomK(self.atoms.value, "value"))
@@ -273,11 +285,11 @@ FnGen.ForOfStmt(mut self, node: u32, n: prism.AstNode): GenError!void {
     is_async_using_lhs := is_using_lhs && (lhs_n.flags & prism.NodeFlagAsync) != 0
     if is_using_lhs {
         uf := try self.OpenUsingScope(is_async_using_lhs)
-        try self.HeadBind(self.br.extra[ex], v, h.sid)
+        try self.HeadBind(self.br.extra[ex], v, h.sid, h.save)
         try self.Stmt(self.br.extra[ex + 2])
         try self.CloseUsingScope(uf)
     } else {
-        try self.HeadBind(self.br.extra[ex], v, h.sid)
+        try self.HeadBind(self.br.extra[ex], v, h.sid, h.save)
         try self.Stmt(self.br.extra[ex + 2])
     }
     try self.Bind(cont)

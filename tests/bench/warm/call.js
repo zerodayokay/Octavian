@@ -9,4 +9,5 @@ function warmKernel(iteration) {
     var sum = 0;
     for (var i = 0; i < 262144; i++) sum = add(sum, inputs[i & 255]) | 0;
     if (sum !== (32640 + change) * 1024) throw new Error("call checksum");
+    return sum;
 }

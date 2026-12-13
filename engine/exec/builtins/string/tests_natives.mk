@@ -209,6 +209,8 @@ TransformBody(env: mut runtime.Env, ck: mut string.Checks) {
     ck.That(NumIs(CallNative(env, NLocaleCompare, Str(env, "a"), &[Str(env, "b")]), -1.0))
     ck.That(NumIs(CallNative(env, NLocaleCompare, Str(env, "b"), &[Str(env, "a")]), 1.0))
     ck.That(NumIs(CallNative(env, NLocaleCompare, Str(env, "ab"), &[Str(env, "ab")]), 0.0))
+    ck.That(NumIs(CallNative(env, NLocaleCompare, Str(env, "Å"), &[Str(env, "A\u{030A}")]), 0.0))
+    ck.That(NumIs(CallNative(env, NLocaleCompare, Str(env, "q\u{0307}\u{0323}"), &[Str(env, "q\u{0323}\u{0307}")]), 0.0))
 }
 
 test "L1-74 case maps, trims, normalize's forms and localeCompare" (sys: &System) {

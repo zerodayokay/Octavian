@@ -72,9 +72,7 @@ GetAsyncIteratorAt(env: mut Env, fp: u64, x: &Exited): Resume {
             return Resume(fp: fp, pc: x.ins.pc, raise: ThrowIn(env, ErrorKind.TypeError, "Async iterator result is not an object"))
         }
         t.Store(mut *env.vs, 1, iter)
-        next_atom := env.s.InternBytes(env.atoms, "next".AsBytes()) else {
-            return Resume(fp: fp, pc: x.ins.pc, raise: Fault(env, OutOfMemory))
-        }
+        next_atom := env.names.iter_next
         next_fn := GenericGetNamed(env, t.Load(&*env.vs, 1), next_atom)
         if word.IsSentinel(next_fn) {
             return Resume(fp: fp, pc: x.ins.pc, raise: next_fn)
@@ -95,9 +93,7 @@ GetAsyncIteratorAt(env: mut Env, fp: u64, x: &Exited): Resume {
         return Resume(fp: fp, pc: x.ins.pc, raise: wrap)
     }
     t.Store(mut *env.vs, 4, wrap)
-    next_atom := env.s.InternBytes(env.atoms, "next".AsBytes()) else {
-        return Resume(fp: fp, pc: x.ins.pc, raise: Fault(env, OutOfMemory))
-    }
+    next_atom := env.names.iter_next
     next_fn := GenericGetNamed(env, t.Load(&*env.vs, 4), next_atom)
     if word.IsSentinel(next_fn) {
         return Resume(fp: fp, pc: x.ins.pc, raise: next_fn)
@@ -127,9 +123,7 @@ CreateAsyncFromSyncIterator(env: mut Env, t: &Temps, iter_slot: u64, next_slot: 
         return next_fn
     }
     bt.Store(mut *env.vs, 2, next_fn)
-    next_atom := env.s.InternBytes(env.atoms, "next".AsBytes()) else {
-        return Fault(env, OutOfMemory)
-    }
+    next_atom := env.names.iter_next
     r1 := GenericDefineNamed(env, t.Load(&*env.vs, out_slot), next_atom, bt.Load(&*env.vs, 2))
     if word.IsSentinel(r1) {
         return r1
@@ -139,9 +133,7 @@ CreateAsyncFromSyncIterator(env: mut Env, t: &Temps, iter_slot: u64, next_slot: 
         return ret_fn
     }
     bt.Store(mut *env.vs, 2, ret_fn)
-    ret_atom := env.s.InternBytes(env.atoms, "return".AsBytes()) else {
-        return Fault(env, OutOfMemory)
-    }
+    ret_atom := env.names.iter_return
     r2 := GenericDefineNamed(env, t.Load(&*env.vs, out_slot), ret_atom, bt.Load(&*env.vs, 2))
     if word.IsSentinel(r2) {
         return r2
@@ -161,79 +153,12 @@ CreateAsyncFromSyncIterator(env: mut Env, t: &Temps, iter_slot: u64, next_slot: 
     return t.Load(&*env.vs, out_slot)
 }
 
-// ECMA-262 27.1.4.4 AsyncFromSyncIteratorContinuation(result, promiseCapability, syncIteratorRecord, closeOnRejection)
-AsyncFromSyncContinuation(env: mut Env, t: &Temps, res_slot: u64, cap_slot: u64): word.Value {
-    // 1. Let done be Completion(IteratorComplete(result)).
-    done_atom := env.s.InternBytes(env.atoms, "done".AsBytes()) else {
-        return Fault(env, OutOfMemory)
-    }
-    done_v := GenericGetNamed(env, t.Load(&*env.vs, res_slot), done_atom)
-    if word.IsSentinel(done_v) {
-        if done_v == word.Term {
-            return word.Term
-        }
-        err := TakePending(env)
-        _ = CapReject(env, t, cap_slot, err)
-        return t.Load(&*env.vs, cap_slot)
-    }
-    done_w := ToBoolean(env, done_v)
-    done := done_w == word.True
-    // 3. Let value be Completion(IteratorValue(result)).
-    val_atom := env.s.InternBytes(env.atoms, "value".AsBytes()) else {
-        return Fault(env, OutOfMemory)
-    }
-    val := GenericGetNamed(env, t.Load(&*env.vs, res_slot), val_atom)
-    if word.IsSentinel(val) {
-        if val == word.Term {
-            return word.Term
-        }
-        err := TakePending(env)
-        _ = CapReject(env, t, cap_slot, err)
-        return t.Load(&*env.vs, cap_slot)
-    }
-    // 5. Let valueWrapper be Completion(PromiseResolve(%Promise%, value)).
-    // Temps: 0..2 = resolve_cap, 3 = value, 4 = wrapped_promise, 5 = onFulfill, 6 = onReject, 7 = done_bool.
-    init_wt := [PromiseConstructorOf(&*env), word.Undefined, word.Undefined, val, word.Undefined, word.Undefined, word.Undefined, word.BoxBool(done)]
-    wt := ReserveTopWith(env, &init_wt) else {
-        return word.Exc
-    }
-    defer Release(env, wt)
-    wp := PromiseResolve(env, &wt, 0)
-    if word.IsSentinel(wp) {
-        if wp == word.Term {
-            return word.Term
-        }
-        err := TakePending(env)
-        _ = CapReject(env, t, cap_slot, err)
-        return t.Load(&*env.vs, cap_slot)
-    }
-    wt.Store(mut *env.vs, 4, wp)
-    // 8. Let unwrap be CreateBuiltinFunction(KindAsyncFromSyncUnwrap, 1, "", « done »).
-    unwrap := NewPromiseFunction(env, KindAsyncFromSyncUnwrap, 1, 2, &wt, 7)
-    if word.IsSentinel(unwrap) {
-        return unwrap
-    }
-    wt.Store(mut *env.vs, 5, unwrap)
-    wt.Store(mut *env.vs, 6, word.Undefined)
-    // 14. Perform PerformPromiseThen(valueWrapper, onFulfilled, onRejected, promiseCapability).
-    init_tt := [wt.Load(&*env.vs, 4), wt.Load(&*env.vs, 5), word.Undefined, t.Load(&*env.vs, cap_slot), t.Load(&*env.vs, cap_slot +% 1), t.Load(&*env.vs, cap_slot +% 2)]
-    then_t := ReserveTopWith(env, &init_tt) else {
-        return word.Exc
-    }
-    defer Release(env, then_t)
-    pr := PerformPromiseThen(env, &then_t, 0, 3)
-    if word.IsSentinel(pr) {
-        return pr
-    }
-    return t.Load(&*env.vs, cap_slot)
-}
-
 /// Dispatched by `PromiseInternalNative` for `KindAsyncFromSyncNext`.
 AsyncFromSyncNextNative(env: mut Env, fp: u64): word.Value {
-    // Temps: 0..2 = cap, 3 = syncIter, 4 = syncNext, 5 = arg0, 6 = res.
+    // Temps: 0..2 = cap, 3 = syncIter, 4 = syncNext, 5 = arg0, 6 = scratch, 7 = res.
     argc := ArgCount(&*env, fp)
     arg0 := if argc > 0 { Arg(&*env, fp, 0) } else { word.Undefined }
-    init_t := [PromiseConstructorOf(&*env), word.Undefined, word.Undefined, PromiseSlot(env, fp, 1), PromiseSlot(env, fp, 2), arg0, word.Undefined]
+    init_t := [PromiseConstructorOf(&*env), word.Undefined, word.Undefined, PromiseSlot(env, fp, 1), PromiseSlot(env, fp, 2), arg0, word.Undefined, word.Undefined]
     t := ReserveTopWith(env, &init_t) else {
         return word.Exc
     }
@@ -244,23 +169,18 @@ AsyncFromSyncNextNative(env: mut Env, fp: u64): word.Value {
     }
     res := IteratorNext(env, &t, 3, 4, argc > 0, 5)
     if word.IsSentinel(res) {
-        if res == word.Term {
-            return word.Term
-        }
-        err := TakePending(env)
-        _ = CapReject(env, &t, 0, err)
-        return t.Load(&*env.vs, 0)
+        return RejectAbrupt(env, &t, res)
     }
-    t.Store(mut *env.vs, 6, res)
-    return AsyncFromSyncContinuation(env, &t, 6, 0)
+    t.Store(mut *env.vs, AsyncValue, res)
+    return AsyncFromSyncContinuation(env, &t, true)
 }
 
 /// Dispatched by `PromiseInternalNative` for `KindAsyncFromSyncReturn` and `KindAsyncFromSyncThrow`.
 AsyncFromSyncMethodNative(env: mut Env, fp: u64, is_return: bool): word.Value {
     argc := ArgCount(&*env, fp)
     arg0 := if argc > 0 { Arg(&*env, fp, 0) } else { word.Undefined }
-    // Temps: 0..2 = cap, 3 = syncIter, 4 = method, 5 = arg0, 6 = res.
-    init_t := [PromiseConstructorOf(&*env), word.Undefined, word.Undefined, PromiseSlot(env, fp, 1), word.Undefined, arg0, word.Undefined]
+    // Temps: 0..2 = cap, 3 = syncIter, 4 = method, 5 = arg0, 6 = scratch, 7 = res.
+    init_t := [PromiseConstructorOf(&*env), word.Undefined, word.Undefined, PromiseSlot(env, fp, 1), word.Undefined, arg0, word.Undefined, word.Undefined]
     t := ReserveTopWith(env, &init_t) else {
         return word.Exc
     }
@@ -275,12 +195,7 @@ AsyncFromSyncMethodNative(env: mut Env, fp: u64, is_return: bool): word.Value {
     }
     m_fn := GenericGetNamed(env, t.Load(&*env.vs, 3), m_atom)
     if word.IsSentinel(m_fn) {
-        if m_fn == word.Term {
-            return word.Term
-        }
-        err := TakePending(env)
-        _ = CapReject(env, &t, 0, err)
-        return t.Load(&*env.vs, 0)
+        return RejectAbrupt(env, &t, m_fn)
     }
     if word.IsUndefinedOrNull(m_fn) {
         if is_return {
@@ -288,19 +203,23 @@ AsyncFromSyncMethodNative(env: mut Env, fp: u64, is_return: bool): word.Value {
             if word.IsSentinel(ir) {
                 return ir
             }
-            _ = CapResolve(env, &t, 0, ir)
-            return t.Load(&*env.vs, 0)
+            settled := CapResolve(env, &t, AsyncCap, ir)
+            if word.IsSentinel(settled) {
+                return settled
+            }
+            return t.Load(&*env.vs, AsyncCap)
         }
-        _ = CapReject(env, &t, 0, t.Load(&*env.vs, 5))
-        return t.Load(&*env.vs, 0)
+        // AsyncFromSyncIteratorPrototype.throw, step 8. Close normally
+        // before reporting the missing throw method. A close error wins.
+        closed := IteratorClose(env, &t, AsyncSource, AsyncFulfilled, AsyncRejected, false, word.Undefined)
+        if word.IsSentinel(closed) {
+            return RejectAbrupt(env, &t, closed)
+        }
+        return RejectAbrupt(env, &t, ThrowIn(env, ErrorKind.TypeError, "Iterator has no throw method"))
     }
     t.Store(mut *env.vs, 4, m_fn)
     if !IsCallable(env, t.Load(&*env.vs, 4)) {
-        te := ThrowIn(env, ErrorKind.TypeError, "Iterator method is not callable")
-        _ = te
-        err := TakePending(env)
-        _ = CapReject(env, &t, 0, err)
-        return t.Load(&*env.vs, 0)
+        return RejectAbrupt(env, &t, ThrowIn(env, ErrorKind.TypeError, "Iterator method is not callable"))
     }
     var res := word.Undefined
     if argc > 0 {
@@ -310,21 +229,13 @@ AsyncFromSyncMethodNative(env: mut Env, fp: u64, is_return: bool): word.Value {
         res = Call0(env, t.Load(&*env.vs, 4), t.Load(&*env.vs, 3))
     }
     if word.IsSentinel(res) {
-        if res == word.Term {
-            return word.Term
-        }
-        err := TakePending(env)
-        _ = CapReject(env, &t, 0, err)
-        return t.Load(&*env.vs, 0)
+        return RejectAbrupt(env, &t, res)
     }
     if !word.IsObject(res) {
-        _ = ThrowIn(env, ErrorKind.TypeError, "Iterator result is not an object")
-        err := TakePending(env)
-        _ = CapReject(env, &t, 0, err)
-        return t.Load(&*env.vs, 0)
+        return RejectAbrupt(env, &t, ThrowIn(env, ErrorKind.TypeError, "Iterator result is not an object"))
     }
-    t.Store(mut *env.vs, 6, res)
-    return AsyncFromSyncContinuation(env, &t, 6, 0)
+    t.Store(mut *env.vs, AsyncValue, res)
+    return AsyncFromSyncContinuation(env, &t, !is_return)
 }
 
 /// Dispatched by `PromiseInternalNative` for `KindAsyncFromSyncUnwrap`.
@@ -345,6 +256,13 @@ IterNextAt(env: mut Env, fp: u64, x: &Exited): Resume {
         env.vs.WriteReg(fp, dst, word.Undefined)
         return Resume(fp: fp, pc: x.next, raise: word.Undefined)
     }
+    // The record holds next as captured by GetIterator. An intrinsic
+    // step without a call or allocation can use the live registers.
+    if item := BuiltinStep(env, env.vs.ReadReg(fp, rec), env.vs.ReadReg(fp, rec +% 1)) {
+        env.vs.WriteReg(fp, rec +% 2, if item.done { word.True } else { word.False })
+        env.vs.WriteReg(fp, dst, item.value)
+        return Resume(fp: fp, pc: x.next, raise: word.Undefined)
+    }
     // Temps: 0=iter, 1=next, 2=val, 3=scratch.
     init_t := [env.vs.ReadReg(fp, rec), env.vs.ReadReg(fp, rec +% 1), word.Undefined, word.Undefined]
     t := ReserveTopWith(env, &init_t) else {
@@ -352,7 +270,7 @@ IterNextAt(env: mut Env, fp: u64, x: &Exited): Resume {
         return Resume(fp: fp, pc: x.ins.pc, raise: word.Exc)
     }
     defer Release(env, t)
-    step := IteratorStepValue(env, &t, 0, 1, 2, 3)
+    step := CallStepValue(env, &t, 0, 1, 2, 3)
     return match step {
         IterStep.Done {
             env.vs.WriteReg(fp, rec +% 2, word.True)
@@ -386,50 +304,55 @@ IterCloseAt(env: mut Env, fp: u64, x: &Exited, quiet: bool): Resume {
     }
     iter := env.vs.ReadReg(fp, rec)
     env.vs.WriteReg(fp, rec +% 2, word.True)
+    result := CloseIteratorValue(env, iter, quiet)
+    return Resume(fp: fp, pc: if word.IsSentinel(result) { x.ins.pc } else { x.next }, raise: result)
+}
+
+/// Close a live record whose caller has already set its done bit. A quiet
+/// close preserves the outer exception and still propagates termination.
+export CloseIteratorValue(env: mut Env, iter: word.Value, quiet: bool): word.Value {
     if !word.IsObject(iter) {
-        return Resume(fp: fp, pc: x.next, raise: word.Undefined)
+        return word.Undefined
     }
     // Temps: 0=iter, 1=err, 2=ret_fn.
     t := ReserveTopWith(env, &[iter, word.Undefined, word.Undefined]) else {
         if quiet {
             env.s.agent_cx.pending = word.Undefined
-            return Resume(fp: fp, pc: x.next, raise: word.Undefined)
+            return word.Undefined
         }
-        return Resume(fp: fp, pc: x.ins.pc, raise: word.Exc)
+        return word.Exc
     }
     defer Release(env, t)
     if !quiet {
         r := IteratorClose(env, &t, 0, 1, 2, false, word.Undefined)
         if word.IsSentinel(r) {
-            return Resume(fp: fp, pc: x.ins.pc, raise: r)
+            return r
         }
-        return Resume(fp: fp, pc: x.next, raise: word.Undefined)
+        return word.Undefined
     }
     // Quiet close: run .return if present & callable, swallow any JS error (keep only Term).
-    ret_atom := env.s.InternBytes(env.atoms, "return".AsBytes()) else {
-        return Resume(fp: fp, pc: x.next, raise: word.Undefined)
-    }
+    ret_atom := env.names.iter_return
     ret_fn := GenericGetNamed(env, t.Load(&*env.vs, 0), ret_atom)
     if word.IsSentinel(ret_fn) {
         if ret_fn == word.Term {
-            return Resume(fp: fp, pc: x.ins.pc, raise: word.Term)
+            return word.Term
         }
         env.s.agent_cx.pending = word.Undefined
-        return Resume(fp: fp, pc: x.next, raise: word.Undefined)
+        return word.Undefined
     }
     if word.IsUndefinedOrNull(ret_fn) {
-        return Resume(fp: fp, pc: x.next, raise: word.Undefined)
+        return word.Undefined
     }
     t.Store(mut *env.vs, 2, ret_fn)
     if !IsCallable(env, t.Load(&*env.vs, 2)) {
-        return Resume(fp: fp, pc: x.next, raise: word.Undefined)
+        return word.Undefined
     }
     inner := Call0(env, t.Load(&*env.vs, 2), t.Load(&*env.vs, 0))
     if inner == word.Term {
-        return Resume(fp: fp, pc: x.ins.pc, raise: word.Term)
+        return word.Term
     }
     if word.IsSentinel(inner) {
         env.s.agent_cx.pending = word.Undefined
     }
-    return Resume(fp: fp, pc: x.next, raise: word.Undefined)
+    return word.Undefined
 }

@@ -4,8 +4,10 @@
 import helios_ir
 import layout
 import oct_exec.builtins.buffer
+import oct_exec.ic
 import oct_exec.builtins.typedarray
 import oct_front.lumen
+import oct_front.spectrum.ops
 import oct_front.spectrum.defs.builtins
 import oct_heap.cage
 import oct_object.elements
@@ -251,7 +253,10 @@ LowEmitSharedArrayKeyed[V: ValidityCells](b: mut Builder, g: mut helios_ir.Graph
 // Lowers monomorphic dense-array `GetKeyed` / `SetKeyed` (`KindPackedInt32`, `KindPackedDouble`, `KindPackedAny`,
 // load-only `KindHoleyAny`) into `CheckShape` + `CheckElementsKind` + `elems != 0` guard + `CheckBounds` + mask +
 // `LoadElement`/`StoreElement` (`[B-4]`, `O12B`).
-LowEmitDenseArrayKeyed[V: ValidityCells](b: mut Builder, g: mut helios_ir.Graph, cells: &V, ins: &lumen.DecodedInstr, shape_id: u32, elem_kind: u8, is_set: bool): layout.CompileError!bool {
+LowEmitDenseArrayKeyed[V: ValidityCells](st: mut LowState, b: mut Builder, g: mut helios_ir.Graph, cells: &V, ins: &lumen.DecodedInstr, hint: &ic.PackedPush, is_set: bool, append: bool): layout.CompileError!bool {
+    shape_id := hint.sid
+    elem_kind := hint.kind
+    push := ins.op == ops.Op.Call
     if !LowIsSupportedDenseElemKind(elem_kind, is_set) || b.SiteHolds(helios_ir.CheckKind.ElementsKind) || b.SiteHolds(helios_ir.CheckKind.CaseMiss) {
         return false
     }
@@ -263,12 +268,14 @@ LowEmitDenseArrayKeyed[V: ValidityCells](b: mut Builder, g: mut helios_ir.Graph,
     if is_set && cell_t == elements.CellDouble && b.SiteHolds(helios_ir.CheckKind.Number) {
         return false
     }
-    recv_val := try b.Reg(if is_set { int(ins.operands[0].val) } else { int(ins.operands[1].val) })
-    key_val := try b.Reg(if is_set { int(ins.operands[1].val) } else { int(ins.operands[2].val) })
-    store_val := if is_set { try b.Reg(int(ins.operands[2].val)) } else { helios_ir.NoNode }
+    recv_val := try b.Reg(if push { int(ins.operands[2].val) } else if is_set { int(ins.operands[0].val) } else { int(ins.operands[1].val) })
+    key_val := if push { helios_ir.NoNode } else { try b.Reg(if is_set { int(ins.operands[1].val) } else { int(ins.operands[2].val) }) }
+    store_val := if push { try b.Reg(int(ins.operands[3].val)) } else if is_set { try b.Reg(int(ins.operands[2].val)) } else { helios_ir.NoNode }
 
     try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.Object, helios_ir.Op.CheckTag, recv_val, u64(u8(helios_ir.TagKind.Object)))
-    try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.Int32, helios_ir.Op.CheckTag, key_val, u64(u8(helios_ir.TagKind.Int32)))
+    if !push {
+        try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.Int32, helios_ir.Op.CheckTag, key_val, u64(u8(helios_ir.TagKind.Int32)))
+    }
     // Check stored value representation BEFORE any store (J24).
     var unboxed_val := store_val
     if is_set && cell_t == elements.CellInt32 {
@@ -283,7 +290,7 @@ LowEmitDenseArrayKeyed[V: ValidityCells](b: mut Builder, g: mut helios_ir.Graph,
     }
     var blk := b.Block()
     obj := try g.Add(blk, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, &[recv_val])
-    idx := try g.Add(blk, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, &[key_val])
+    idx := if push { helios_ir.NoNode } else { try g.Add(blk, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, &[key_val]) }
     sh_extra := try g.AddExtra(&[shape_id])
     try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.Shape, helios_ir.Op.CheckShape, obj, sh_extra)
     try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.ElementsKind, helios_ir.Op.CheckElementsKind, obj, u64(elem_kind))
@@ -298,6 +305,10 @@ LowEmitDenseArrayKeyed[V: ValidityCells](b: mut Builder, g: mut helios_ir.Graph,
     blk = b.Block()
     len_i := try g.AddImm(blk, helios_ir.Op.LoadField, helios_ir.Rep.Int32, elements.OffStoreLength, &[elems])
     try g.SetLocs(len_i, helios_ir.LocSet.Lengths())
+    if append {
+        try LowPackedAppend(st, b, g, cells, ins, hint, obj, elems, if push { len_i } else { idx }, unboxed_val, len_i)
+        return true
+    }
     len_u := try g.Add(blk, helios_ir.Op.Int32ToUint32, helios_ir.Rep.Uint32, &[len_i])
     try LowEmitCheck2(b, g, cells, helios_ir.CheckKind.Bounds, helios_ir.Op.CheckBounds, idx, len_u)
     blk = b.Block()

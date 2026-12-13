@@ -20,49 +20,6 @@ import std.atomic
 import std.crypto
 import std.runtime
 
-/// Enters this cluster's agent with a watchdog-enforced hard timeout in milliseconds (`--timeout`).
-/// Registers a live slot in the cluster's `AgentRegistry`, arms `slot.SetDeadlines(now + timeout_ms, 0)`, wakes the
-/// watchdog carrier, and runs `body`; on expiration the watchdog pokes `InterruptTermBit` so Ray aborts with `Term`.
-export Cluster.EnterWithTimeout[C](
-    mut self,
-    e: &Engine,
-    a: &Arena,
-    seed: ?u64,
-    timeout_ms: u32,
-    ctx: mut C,
-    body: InsideBody[C],
-): EnterError!trusted.LeakCensus {
-    if timeout_ms == 0 {
-        return try self.Enter(e, a, seed, ctx, body)
-    }
-    reg := e.RegistryOf(self.c_id) else {
-        return try self.Enter(e, a, seed, ctx, body)
-    }
-    claim := reg.SpawnSlot(true, false) else {
-        return try self.Enter(e, a, seed, ctx, body)
-    }
-    aid := reg.IdOf(&claim)
-    slot := reg.Slot(aid.slot) else {
-        _ = claim.Abandon()
-        return try self.Enter(e, a, seed, ctx, body)
-    }
-    var blk := trusted.AgentBlock.New(claim)
-    defer {
-        _ = slot.TransitionToTerminating()
-        slot.CloseUsers()
-        _ = blk.Free()
-        _ = slot.MarkDead()
-        _ = slot.MarkReaped()
-        e.reg_host.NotifyReaped()
-    }
-    _ = slot.SetStartingToIdle()
-    now := native.MonotonicNowNs()
-    _ = slot.SetRunning(now)
-    slot.SetDeadlines(now +% (u64(timeout_ms) *% 1_000_000), 0)
-    e.Watchdog().Signal()
-    return try self.EnterWithBlock(e, a, SecretOf(seed), none, mut blk, ctx, body)
-}
-
 /// Optional local cage handle owned by a `Cluster` under `octavian.Run` (none under `RunWithHeap`, where the
 /// cluster's single 129 GiB Cage is owned by `ClusterSupervisorMain` to prevent duplicate reservations).
 linear struct ClusterCage {

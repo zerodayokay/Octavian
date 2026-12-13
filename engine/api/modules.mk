@@ -1,5 +1,5 @@
 // Why: embedders need first-class APIs for evaluating ES/TS/JSON modules, dynamic import(), strings, and global/object properties.
-// What: HostModuleHooks, HostModuleStatus, HostModuleKind* constants, and Inside.{SetHostModuleHooks, EvalModule, EvalModuleWithId, ImportModule, DynamicImport, NewJsString, ReadJsString, GetPropertyNamed, GlobalObject, GetGlobal, SetGlobal, SetPropertyNamed}.
+// What: HostModuleHooks, HostModuleStatus, HostModuleSource, and Inside.{SetHostModuleHooks, EvalModule, ImportModule, DynamicImport, NewJsString, ReadJsString, GetPropertyNamed, GlobalObject, GetGlobal, SetGlobal, SetPropertyNamed}.
 // How: delegates module resolution and loading to installed HostModuleHooks and settles dynamic imports via Promises.
 
 import oct_exec.runtime
@@ -11,23 +11,11 @@ export type HostModuleHooks = runtime.HostModuleHooks
 /// Re-exported status returned by `HostModuleHooks` callbacks.
 export type HostModuleStatus = runtime.HostModuleStatus
 
-/// Module payload kind: standard ECMAScript JavaScript module.
-export const HostModuleKindJs: u8 = runtime.HostModuleKindJs
+/// Module payload formats accepted from a host loader.
+export type HostModuleKind = runtime.HostModuleKind
 
-/// Module payload kind: TypeScript module (type-stripped by `oct_front.prism.ts`).
-export const HostModuleKindTs: u8 = runtime.HostModuleKindTs
-
-/// Module payload kind: JSON module (`export default <json>`).
-export const HostModuleKindJson: u8 = runtime.HostModuleKindJson
-
-/// Module payload kind: host-provided synthetic module.
-export const HostModuleKindSynthetic: u8 = runtime.HostModuleKindSynthetic
-
-/// Module payload kind: TSX (TypeScript + JSX) module.
-export const HostModuleKindTsx: u8 = runtime.HostModuleKindTsx
-
-/// Module payload kind: precompiled `"LUMA"` module bytecode cache envelope.
-export const HostModuleKindLuma: u8 = runtime.HostModuleKindLuma
+/// Host output buffers for one module load.
+export type HostModuleSource = runtime.HostModuleSource
 
 /// Updates this agent's runtime JSX transform options for `.tsx`/`.jsx` sources.
 export Inside.SetJsxOptions(mut self, opts: JsxOptions) {
@@ -62,20 +50,27 @@ export Inside.SetHostModuleHooks(mut self, hooks: ?runtime.HostModuleHooks into 
     self.env.module_hooks = hooks
 }
 
-/// Parses, links, evaluates ES/TypeScript module source `(name, src)` in this agent's realm,
-/// resolving static/dynamic imports and `import.meta` via installed `HostModuleHooks`, and returns
-/// its live `InstanceModuleNamespace` exotic object.
-export Inside.EvalModule(mut self, name: str, src: str): EvalError!word.Value {
-    return try runtime.ModuleEvaluation(mut self.env, &self.code, self.a, name, src)
+/// Evaluate an ES/TypeScript module and return its live namespace. Use
+/// 0 for anonymous input or the host's resolved ID for cyclic imports.
+export Inside.EvalModule(mut self, name: str, src: str, mod_id: u32): EvalError!word.Value {
+    return try runtime.ModuleEvaluation(mut self.env, &self.code, self.a, name, src, mod_id)
 }
 
-/// Evaluates an ES/TypeScript module with a pre-assigned host `mod_id` so self-imports resolve to the same live module.
-export Inside.EvalModuleWithId(mut self, name: str, src: str, mod_id: u32): EvalError!word.Value {
-    return try runtime.ModuleEvaluationWithId(mut self.env, &self.code, self.a, name, src, mod_id)
+/// Evaluate anonymous source and return a promise for its namespace.
+/// The promise stays pending until the entry and all its dependencies have settled.
+export Inside.EvalModuleAsync(mut self, name: str, src: str): EvalError!word.Value {
+    return try runtime.ModuleEvaluationPromise(mut self.env, &self.code, self.a, name, src)
+}
+
+/// Whether evaluation of a module with this host id is waiting on a
+/// top-level await, including one in a transitive dependency.
+export Inside.ModulePending(mut self, mod_id: u32): EvalError!bool {
+    return try runtime.ModulePending(mut self.env, mod_id)
 }
 
 /// Resolves, loads (JS, TS, JSON), links, populates `import.meta` with canonical `module_id`, evaluates,
 /// and caches module `specifier` via installed `HostModuleHooks`, returning its `InstanceModuleNamespace`.
+/// Repeated requests for an evaluated module reuse its namespace or its original exception.
 export Inside.ImportModule(mut self, specifier: str): EvalError!word.Value {
     res := runtime.ResolveModuleNamespace(mut self.env, specifier)
     if res == word.Exc {
@@ -89,9 +84,10 @@ export Inside.ImportModule(mut self, specifier: str): EvalError!word.Value {
 
 /// Performs dynamic `import(specifier, options)` returning a JS Promise settled with the module namespace or error.
 export Inside.DynamicImport(mut self, specifier: str, options: word.Value): EvalError!word.Value {
-    spec_w := try self.NewJsString(specifier)
-    t := runtime.ReserveTopWith(mut self.env, &[spec_w, options]) else { fail OutOfMemory }
+    t := runtime.ReserveTopWith(mut self.env, &[word.Undefined, options]) else { fail OutOfMemory }
     defer runtime.Release(mut self.env, t)
+    spec_w := try self.NewJsString(specifier)
+    t.Store(mut *self.env.vs, 0, spec_w)
     res := runtime.PerformDynamicImportFrom(mut self.env, 0, t.Load(&*self.env.vs, 0), t.Load(&*self.env.vs, 1), 0)
     if res == word.Exc {
         fail runtime.ScriptThrow(phase: Phase.Runtime)

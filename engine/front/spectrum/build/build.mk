@@ -83,6 +83,9 @@ export Build(s: mut sem.Sem, op: ops.Op) {
         ops.Op.SetPrivate { property.SetPrivate(s) }
         ops.Op.DefinePrivate { property.DefinePrivate(s) }
         ops.Op.HasPrivate { property.HasPrivate(s) }
+        ops.Op.NewPrivateName { property.NewPrivateName(s) }
+        ops.Op.LdSuperBase { property.LdSuperBase(s) }
+        ops.Op.LdSuperConstructor { call.LdSuperConstructor(s) }
         ops.Op.GetSuper { property.GetSuper(s) }
         ops.Op.SetSuper { property.SetSuper(s) }
         ops.Op.GetSuperKeyed { property.GetSuperKeyed(s) }
@@ -100,6 +103,10 @@ export Build(s: mut sem.Sem, op: ops.Op) {
         ops.Op.PushStaticScope { property.PushStaticScope(s) }
         ops.Op.InitGlobalLexical { property.InitGlobalLexical(s) }
         ops.Op.DeleteGlobal { property.DeleteGlobal(s) }
+        ops.Op.ResolveName { property.ResolveName(s) }
+        ops.Op.LdResolvedName { property.LdResolvedName(s) }
+        ops.Op.StResolvedName { property.StResolvedName(s) }
+        ops.Op.InitEvalFunction { property.InitEvalFunction(s) }
         ops.Op.WithBaseObject { property.WithBaseObject(s) }
 
         // defs/control (29)
@@ -184,6 +191,7 @@ export Build(s: mut sem.Sem, op: ops.Op) {
         // defs/iteration (7)
         ops.Op.GetIterator { iteration.GetIterator(s) }
         ops.Op.GetAsyncIterator { iteration.GetAsyncIterator(s) }
+        ops.Op.CheckIterResult { iteration.CheckIterResult(s) }
         ops.Op.IterNext { iteration.IterNext(s) }
         ops.Op.IterClose { iteration.IterClose(s) }
         ops.Op.IterCloseQuiet { iteration.IterCloseQuiet(s) }
@@ -192,6 +200,7 @@ export Build(s: mut sem.Sem, op: ops.Op) {
 
         // defs/generator (6)
         ops.Op.GenStart { generator.GenStart(s) }
+        ops.Op.YieldResult { generator.YieldResult(s) }
         ops.Op.Yield { generator.Yield(s) }
         ops.Op.Await { generator.Await(s) }
         ops.Op.GenResumeMode { generator.GenResumeMode(s) }
@@ -201,6 +210,7 @@ export Build(s: mut sem.Sem, op: ops.Op) {
         // defs/module (4)
         ops.Op.LdModuleVar { module.LdModuleVar(s) }
         ops.Op.StModuleVar { module.StModuleVar(s) }
+        ops.Op.ModuleBody { module.ModuleBody(s) }
         ops.Op.ImportMeta { module.ImportMeta(s) }
         ops.Op.DynamicImport { module.DynamicImport(s) }
     }

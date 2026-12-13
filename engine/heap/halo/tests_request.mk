@@ -11,6 +11,45 @@ import trusted
 import tuning
 import word
 
+const TeardownTrustedBytes: u64 = 8_388_608
+
+// Sweeping returns pages for fast reuse. A later agent must not inherit a
+// resident cache when a public block prevents this window from being recycled.
+test "agent teardown decommits cached blocks exactly once and preserves reacquired blocks" (sys: &System) {
+    var tbl := vm.ReservationTable.New(sys.arena)
+    defer tbl.Close()
+    var c := try cage.Cage.Reserve(mut tbl, 1, vm.ClusterPreset.Compact, 0)
+    defer c.Release(mut tbl)
+    var ts := try trusted.TrustedSpace.New(sys.arena, mut tbl, 1, TeardownTrustedBytes)
+    defer {
+        _ = ts.Teardown(mut tbl)
+    }
+    var pool := trusted.TrustedPool.New(mut ts, &tbl)
+    defer pool.Close()
+    var bt := try trusted.BlockTable.NewDefault()
+    defer bt.Release(&pool)
+    var chunks := ChunkPool.New(sys.arena, &c)
+    defer chunks.Close()
+    a := try chunks.AcquireBlock(&c, &tbl, &pool, mut bt, trusted.BlockStateOldPrivate, 1, 0, none)
+    b := try chunks.AcquireBlock(&c, &tbl, &pool, mut bt, trusted.BlockStateOldPrivate, 1, 0, none)
+    d := try chunks.AcquireBlock(&c, &tbl, &pool, mut bt, trusted.BlockStateNursery, 1, 0, none)
+    Assert(chunks.ReleaseBlock(&c, &tbl, mut bt, d, true, none))
+    Assert(chunks.ReleaseBlock(&c, &tbl, mut bt, a, false, none))
+    Assert(chunks.ReleaseBlock(&c, &tbl, mut bt, b, false, none))
+    again := try chunks.AcquireBlock(&c, &tbl, &pool, mut bt, trusted.BlockStateNursery, 1, 0, none)
+    Assert(again == b)
+    Assert(chunks.DecommitCachedBlocks(&c, &tbl, &bt) == cage.BlockSize)
+    Assert(chunks.DecommitCachedBlocks(&c, &tbl, &bt) == 0)
+    Assert(bt.GetDesc(again).state == trusted.BlockStateNursery)
+    reused := try chunks.AcquireBlock(&c, &tbl, &pool, mut bt, trusted.BlockStateOldPrivate, 1, 0, none)
+    Assert(reused == a)
+    Assert(chunks.ReleaseBlock(&c, &tbl, mut bt, reused, false, none))
+    Assert(chunks.ReleaseBlock(&c, &tbl, mut bt, again, false, none))
+    // Skipping the uncommitted tail to align a whole chunk cannot add charged blocks.
+    _ = try chunks.AcquireWholeChunks(&pool, mut bt, 1)
+    Assert(chunks.DecommitCachedBlocks(&c, &tbl, &bt) == 2 * cage.BlockSize)
+}
+
 // Deferred collection request path tests: under capacity a fresh block and no request; at capacity
 // a fresh block and the collection-due flag; past the overflow cap none for a caller that can spill to old space; the
 // stress clamps; an unattached nursery; and the frame loop's `RunDue`.
@@ -163,6 +202,24 @@ test "L-394 request path: gc-every-alloc and gc-every-n request through the clam
     q.n.Attach(&c, mut *q.agent_cx)
     Assert(q.Fill(Cast[int](tuning.GcEveryNAllocations) - 1, 32) && !CollectionDue(&*q.agent_cx))
     Assert(q.Fill(1, 32) && CollectionDue(&*q.agent_cx) && q.n.BlockCount() == 1)
+
+    // Switching off must reopen the current block without losing the request.
+    q.n.SetStress(&c, mut *q.agent_cx, 0)
+    Assert(CollectionDue(&*q.agent_cx) && q.agent_cx.alloc_top < q.agent_cx.alloc_limit)
+    q.agent_cx.collect_due = 0
+    Assert(q.Fill(1, 32) && !CollectionDue(&*q.agent_cx))
+    limit := q.agent_cx.alloc_limit
+    // Switch modes with ample remaining capacity. A raw stress word change
+    // would let the next N allocations bypass the request path altogether.
+    q.n.SetStress(&c, mut *q.agent_cx, StressGcEveryN)
+    Assert(q.agent_cx.alloc_top == q.agent_cx.alloc_limit)
+    Assert(q.Fill(Cast[int](tuning.GcEveryNAllocations) - 1, 32) && !CollectionDue(&*q.agent_cx))
+    Assert(q.Fill(1, 32) && CollectionDue(&*q.agent_cx) && q.n.BlockCount() == 1)
+    q.n.SetStress(&c, mut *q.agent_cx, 0)
+    Assert(q.agent_cx.alloc_limit == limit)
+    q.agent_cx.collect_due = 0
+    q.n.SetStress(&c, mut *q.agent_cx, StressNurseryEverySafepoint)
+    Assert(CollectionDue(&*q.agent_cx))
 }
 
 test "L-394 request path: with no block open the cursors are overwritten unread; then forged cursors are refused, writing nothing (L1-tail P1)" (sys: &System) {
@@ -287,22 +344,26 @@ CheckLastSurvivorBlock(a: &Arena, n: mut Nursery, p: mut NurseryParts, r: mut Nu
     p.agent_cx.stress = 0
     n.Attach(p.c, mut *p.agent_cx)
     elements_layout := u32(TBoundsFirst +% 2)
-    slots := Trunc[u32]((MediumMaxBytes -% 16) >> 3)
+    // Use four cells of exactly one quarter-block so there is no tail.
+    cell_bytes := cage.BlockSize / 4
+    // INVARIANT halo-four-cells: each cell must use the nursery, otherwise the test cannot fill a nursery block.
+    Assert(cell_bytes <= MediumMaxBytes)
+    slots := Trunc[u32]((cell_bytes -% 16) >> 3)
     var first: u32 = 0
     var prev: u32 = 0
-    for _ in 0..Cast[int](cage.BlockSize / MediumMaxBytes) {
-        idx := try n.AllocCell(p.c, p.tbl, p.pool, mut *p.bt, mut *p.chunks, mut *p.agent_cx, MediumMaxBytes, elements_layout, 0, 0, none)
-        if !p.bt.CellInitWord1(p.c, idx, MediumMaxBytes, slots, 0) {
+    for _ in 0..Cast[int](cage.BlockSize / cell_bytes) {
+        idx := try n.AllocCell(p.c, p.tbl, p.pool, mut *p.bt, mut *p.chunks, mut *p.agent_cx, cell_bytes, elements_layout, 0, 0, none)
+        if !p.bt.CellInitWord1(p.c, idx, cell_bytes, slots, 0) {
             return false
         }
         for i in 0..slots {
-            if !p.bt.CellInitValue(p.c, idx, MediumMaxBytes, 16 +% (u64(i) << 3), word.Undefined) {
+            if !p.bt.CellInitValue(p.c, idx, cell_bytes, 16 +% (u64(i) << 3), word.Undefined) {
                 return false
             }
         }
         if prev == 0 {
             first = idx
-        } else if !p.bt.CellStoreValue(p.c, prev, MediumMaxBytes, 16, word.EncodeObjectUnchecked(idx)) {
+        } else if !p.bt.CellStoreValue(p.c, prev, cell_bytes, 16, word.EncodeObjectUnchecked(idx)) {
             return false
         }
         prev = idx
@@ -311,14 +372,14 @@ CheckLastSurvivorBlock(a: &Arena, n: mut Nursery, p: mut NurseryParts, r: mut Nu
         fail OutOfMemory
     }
     last := trusted.DefaultMaxBlocks -% 1
-    try p.chunks.free_blocks.Push(last)
+    try p.chunks.free_blocks.Push(FreeBlock(index: last, committed: false))
     p.agent_cx.pending = word.EncodeObjectUnchecked(first)
     p.agent_cx.collect_due = 1
     stats := n.RunDue(a, p, r) else {
         return false
     }
     native_end := Trunc[uint](p.c.ObjBase() +% cage.UsableCageSize)
-    return !Flagged(&*p.agent_cx) && u64(stats.copied) == cage.BlockSize / MediumMaxBytes && stats.to_blocks == 1 &&
+    return !Flagged(&*p.agent_cx) && u64(stats.copied) == cage.BlockSize / cell_bytes && stats.to_blocks == 1 &&
         n.OpenBlock() == last && n.OpenTop(&*p.agent_cx) == 0 && word.RefIndex(p.agent_cx.pending) == last *% GranulesPerBlock &&
         p.agent_cx.alloc_top == native_end && p.agent_cx.alloc_limit == native_end
 }

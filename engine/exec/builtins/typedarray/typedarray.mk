@@ -286,14 +286,9 @@ export TypedArrayByteLength(w: &TypedArrayWitness): u64 {
 }
 
 // ECMA-262 10.4.5.15 IsTypedArrayFixedLength (sec-istypedarrayfixedlength)
-/// Returns `true` when the TypedArray witnessed by `w` has fixed length (not `AUTO` and fixed-length buffer).
+/// True when the view cannot lose and regain indexed properties.
 export IsTypedArrayFixedLength(env: &runtime.Env, w: &TypedArrayWitness): bool {
-    // 1. If O.[[ArrayLength]] is AUTO, return false.
-    if w.raw_array_len == AutoLength {
-        return false
-    }
-    // 2. Return IsFixedLengthAnyBuffer(O.[[ViewedArrayBuffer]]).
-    return buffer.IsFixedLengthAnyBuffer(env, w.buf_idx)
+    return runtime.FixedTypedArrayKeys(env, w.buf_idx, w.raw_array_len)
 }
 
 // ECMA-262 23.2.4.4 ValidateTypedArray (sec-validatetypedarray)

@@ -466,7 +466,18 @@ TierLiveCheckGlintOsr(w: mut Inside, stage: mut int): bool {
         return false
     }
     *stage = 5
-    // 4. Exact Ray parity check for `arith-int` (compute reference in RayOnly mode).
+    // A single top-level loop forces a real Glint install. Falling back
+    // to Ray would compute the right answer even if the iterator branch
+    // or the atom relocation were unsupported.
+    before := TierStats(&w.env) else { return false }
+    key_sum := w.Eval("o11-enumerate.js",
+        "var data = {a: 1, b: 2, c: 3}, seen = 0; for (var n = 0; n < 2000; n++) { for (var key in data) { if (key === 'b') seen += data[key]; } } seen;") else { return false }
+    after := TierStats(&w.env) else { return false }
+    if key_sum != word.BoxInt32(4000) || after.glint_fns <= before.glint_fns || after.osr_entries <= before.osr_entries {
+        return false
+    }
+    *stage = 6
+    // Exact Ray parity check for `arith-int` (compute reference in RayOnly mode).
     if !TierSetMode(&w.env, rt.TierMode.RayOnly) {
         return false
     }
@@ -478,7 +489,7 @@ TierLiveCheckGlintOsr(w: mut Inside, stage: mut int): bool {
 TierLiveCheckGcStress(w: mut Inside, stage: mut int): bool {
     *stage = 1
     // Enable aggressive moving nursery GC + HV1 heap verification across live Glint + OSR frames.
-    w.env.s.agent_cx.stress = halo.StressGcEveryN | halo.StressVerifyHeap
+    SetTestStress(w, halo.StressGcEveryN | halo.StressVerifyHeap)
     col0 := runtime.CollectionCount(&w.env)
     *stage = 2
     res := w.Eval("o11-gc-stress.js",
@@ -579,4 +590,25 @@ test "O11 SpawnAgent live Tier 1 Glint + OSR + Regex JIT end-to-end" (sys: &Syst
         sys.Print("Spawn child exit {code}\n", (code: out.code)) else {}
     }
     Assert(out.code == 0)
+}
+
+// Glint cannot fit this many sequential property reads in a code
+// chunk. Replacing a field with a getter invalidates speculative loads.
+// Rebuilding a retired Helios body on every few calls used to produce
+// hundreds of copies in the same agent.
+TierLiveOversize(w: mut Inside, stage: mut int): bool {
+    *stage = 1
+    value := w.Eval("oversized-body.js",
+        "let body = ''; for (let i=0; i<225; ++i) body += 'v=(v+o.key'+(i%6)+')|0;'; const parse=Function('v','o',body+'return v;'); const item={key0:1,key1:2,key2:3,key3:4,key4:5,key5:6}; let total=0; for(let j=0;j<2550;j++){ if(j===2030) Object.defineProperty(item,'key2',{get(){return this.key1+9;}}); total=(total+parse(j,item))|0; } total;") else { return false }
+    *stage = 2
+    if value != word.BoxInt32(5404705) || w.TakeException() != word.Undefined { return false }
+    stats := TierStats(&w.env) else { return false }
+    *stage = 3
+    // Allow room for the outer loops, the getter and separate OSR
+    // entries. The bound must be independent of the number of calls.
+    return stats.helios_fns > 0 && stats.helios_fns < 32
+}
+
+test "oversized hot functions have a bounded recompilation cost" (sys: &System) {
+    Assert(TierLiveRunChild(sys, "--tier-live-oversize", TierLiveOversize))
 }

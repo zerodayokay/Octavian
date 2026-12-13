@@ -193,7 +193,7 @@ BodyLazyHelpers(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut string.Ch
     ck.That(ArrLen(env, idx_arr) == 2 && ArrAt(env, idx_arr, 0) == word.BoxInt32(500) && ArrAt(env, idx_arr, 1) == word.BoxInt32(601))
 }
 
-test "Iterator lazy helpers (map, filter, take, drop, flatMap, laziness, IteratorStep)" (sys: &System) {
+test "Iterator lazy helpers (map, filter, take, drop, flatMap, laziness, runtime.IteratorStep)" (sys: &System) {
     Assert(try WithEnv(sys, BodyLazyHelpers))
 }
 

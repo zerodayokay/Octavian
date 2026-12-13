@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 600" width="840" height="600" role="img" aria-labelledby="title description">
+  <title id="title">Execution of subtotal</title>
+  <desc id="description">Prism parses subtotal and Lumen writes bytecode. After verification Ray runs it. Glint and Helios can compile hot code. A failed assumption can send control back to Ray.</desc>
+  <style>
+    svg { --paper: #f4f0e6; --ink: #22221e; --muted: #56554c; --rule: #c6c1b1; --red: #b63417; --soft: #f2ded0; }
+    @media (prefers-color-scheme: dark) {
+      svg { --paper: #242421; --ink: #fff5df; --muted: #c9c6b9; --rule: #57554e; --red: #ff8664; --soft: #482e24; }
+    }
+    text { font: 21px "Helvetica Neue", Arial, sans-serif; fill: var(--ink); }
+    .serif { font: 36px Georgia, "Times New Roman", serif; letter-spacing: -.8px; }
+    .caption { font: bold 17px "Courier New", monospace; letter-spacing: 2px; }
+    .mono { font: 20px "Courier New", monospace; }
+    .note { font-size: 19px; fill: var(--muted); }
+    .red { fill: var(--red); }
+    .paper { fill: var(--paper); }
+    .rule { fill: none; stroke: var(--rule); stroke-width: 1.5; }
+    .ink { fill: none; stroke: var(--ink); stroke-width: 2; }
+    .signal { fill: none; stroke: var(--red); stroke-width: 2.6; }
+    .flow { marker-end: url(#arrow); }
+    .accent { marker-end: url(#tip); }
+  </style>
+  <defs>
+    <marker id="arrow" orient="auto" markerWidth="7" markerHeight="7" refX="6" refY="3.5">
+      <path d="M0 0 7 3.5 0 7 1.6 3.5Z" fill="var(--ink)"/>
+    </marker>
+    <marker id="tip" orient="auto" markerWidth="6" markerHeight="6" refX="5" refY="3">
+      <path d="M0 0 6 3 0 6 1.35 3Z" fill="var(--red)"/>
+    </marker>
+    <pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse">
+      <path d="M-1 1 1 -1 M0 6 6 0 M5 7 7 5" class="rule"/>
+    </pattern>
+  </defs>
+  <rect width="840" height="600" class="paper"/>
+  <g aria-hidden="true">
+    <circle cx="51" cy="44" r="22" class="signal"/>
+    <text x="51" y="51" text-anchor="middle" class="red" style="font: bold 21px Georgia, serif">I</text>
+    <text x="92" y="50" class="caption">EXECUTION</text>
+    <text x="802" y="50" text-anchor="end" class="caption red">ONE FUNCTION</text>
+    <path d="M36 80 H804" class="rule"/>
+  </g>
+  <g text-anchor="middle">
+    <text class="mono" style="font-size:23px" x="420" y="127">function subtotal(cents, qty) { return cents * qty }</text>
+    <path class="ink flow" d="M145 145 V175"/>
+    <text class="serif" x="145" y="213">Prism</text>
+    <text class="note" x="145" y="245">Parse the source</text>
+    <path class="ink flow" d="M248 206 H310"/>
+    <text class="serif" x="420" y="213">Lumen</text>
+    <text class="note" x="420" y="245">Emit bytecode</text>
+    <path class="ink flow" d="M529 206 H591"/>
+    <text class="serif" x="695" y="213">Verifier</text>
+    <text class="note" x="695" y="245">Check each function</text>
+    <path class="ink flow" d="M695 264 V295 H145 V335"/>
+    <rect class="paper" x="282" y="278" width="276" height="34"/>
+    <text class="caption" x="420" y="301">PUBLISH VERIFIED CODE</text>
+
+    <!-- Register file, straight-line native code and a control-flow graph. -->
+    <g transform="translate(145 382)" class="ink">
+      <rect x="-44" y="-25" width="88" height="50" class="paper"/>
+      <rect x="-44" y="-25" width="29" height="50" fill="url(#hatch)"/>
+      <path d="M-15 -25 V25 M15 -25 V25 M-44 0 H44"/>
+      <path class="signal" d="M-35 12 H-24 M-6 -12 H6 M24 12 H35"/>
+    </g>
+    <g transform="translate(420 382)" class="ink">
+      <path d="M-46 -23 H-24 M-46 -8 H-24 M-46 7 H-24 M-46 22 H-24" stroke-width="6"/>
+      <path d="M-14 -23 H45 M-14 7 H29 M-14 22 H38" stroke-width="6"/>
+      <path class="signal" style="stroke-width:6px" d="M-14 -8 H16"/>
+    </g>
+    <g transform="translate(695 382)" class="ink">
+      <path d="M0 -24 -42 0 0 24 42 0Z"/>
+      <circle cx="0" cy="-24" r="7" class="paper"/>
+      <circle cx="-42" cy="0" r="7" class="paper"/>
+      <circle cx="42" cy="0" r="7" fill="var(--red)" style="stroke:var(--red)"/>
+      <circle cx="0" cy="24" r="7" class="paper"/>
+    </g>
+    <path class="signal accent" d="M225 385 H336"/>
+    <text x="280" y="365" class="red mono">hot</text>
+    <path class="signal accent" d="M505 385 H611"/>
+    <text x="558" y="365" class="red mono">feedback</text>
+    <text class="serif" x="145" y="459">Ray</text>
+    <text class="serif" x="420" y="459">Glint</text>
+    <text class="serif" x="695" y="459">Helios</text>
+    <text class="note" x="145" y="489">Interpret</text>
+    <text class="note" x="420" y="489">Baseline native code</text>
+    <text class="note" x="695" y="489">Optimize at O1 or O2</text>
+    <path class="signal accent" d="M695 511 V553 H145 V512" stroke-dasharray="7 5"/>
+    <rect x="202" y="536" width="436" height="36" class="paper"/>
+    <text class="red" x="420" y="560">Guard fails · rebuild the interpreter frame</text>
+  </g>
+</svg>

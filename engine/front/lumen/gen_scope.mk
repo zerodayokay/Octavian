@@ -14,6 +14,10 @@ import spectrum.ops
 export const ScopeEntryTdz: u8 = 1
 /// A ScopeDesc entry's flag: the binding is immutable.
 export const ScopeEntryConst: u8 = 2
+/// EvalDeclarationInstantiation must not hoist a var past this binding.
+export const ScopeEntryBlocksVar: u8 = 1 << 2
+/// A function expression's immutable binding only rejects strict writes.
+export const ScopeEntryFunctionName: u8 = 1 << 3
 
 // Opens Prism's scope 0, which must be `kind`, and instantiates its bindings.
 FnGen.EnterRootScope(mut self, kind: prism.ScopeKind): GenError!void {
@@ -73,7 +77,9 @@ FnGen.InitScope(mut self, sid: u32): GenError!u32 {
         reg := self.lay.decl_reg[d]
         self.NoteTdzRegister(reg, if dec.has_tdz && dec.storage != prism.BindingStorage.Cell { Trunc[i32](d) } else { -1 })
         if dec.kind == prism.DeclKind.FunctionName {
-            try self.InitFunctionName(dec, reg)
+            if !self.bs.scopes[s].needs_static_desc {
+                try self.InitFunctionName(dec, reg)
+            }
             self.inited[d] = true
             continue
         }
@@ -109,7 +115,29 @@ FnGen.InitScope(mut self, sid: u32): GenError!u32 {
     if undef != NoReg {
         self.Free(undef)
     }
-    return try self.PushStaticScope(sid)
+    return try self.PushStaticScope(sid, NoReg)
+}
+
+// ECMA-262 15.2.5 InstantiateOrdinaryFunctionExpression (sec-runtime-semantics-instantiateordinaryfunctionexpression)
+// The binding lives outside parameters and eval-created vars. Give it a
+// separate static entry before either of those environments is pushed.
+FnGen.PushFunctionNameEntry(mut self): GenError!void {
+    env := self.lay.dynenv_reg
+    if env == NoReg || self.br.name_atom == prism.NoAtom || !self.bs.scopes[0].needs_static_desc {
+        return
+    }
+    d := self.DeclIn(0, self.br.name_atom) else { return }
+    dec := &self.bs.decls[d]
+    if dec.kind != prism.DeclKind.FunctionName {
+        return
+    }
+    reg := self.lay.decl_reg[d]
+    try self.InitFunctionName(dec, reg)
+    var payload := List[u8].New(self.a)
+    try PushU32LE(mut payload, self.map.Of(dec.name_atom))
+    try payload.Push(ScopeEntryFunctionName)
+    k := try self.cb.consts.AddScopeDesc(1, payload.Items())
+    try self.E4(ops.Op.PushStaticScope, OpReg(env), OpRegRun(reg, 1), OpReg(env), OpConst(k))
 }
 
 // 15.2.5 step 3.e (InstantiateOrdinaryFunctionExpression): a named function expression's own name
@@ -212,9 +240,10 @@ FnGen.HoistFunctions(mut self, sid: u32, stmts: []u32): GenError!void {
 // Pushes scope `sid`'s static DynEnv entry when `with` code may name its cells (
 // PushStaticScope): its cells are one register run (gen_plan.mk), and its descriptor names
 // them in run order. The payload: per cell its atom (u32) and flags (ScopeEntryTdz,
-// ScopeEntryConst). The root scope extends the chain in place; an inner scope saves the outer
-// entry, which CloseScope and every jump out of the scope restore.
-FnGen.PushStaticScope(mut self, sid: u32): GenError!u32 {
+// ScopeEntryConst, ScopeEntryBlocksVar). The root scope extends the chain in place. An inner scope saves the outer
+// entry, which CloseScope and every jump out of the scope restore. Replacing
+// a loop entry reuses its saved parent without opening another jump context.
+FnGen.PushStaticScope(mut self, sid: u32, saved_parent: u32): GenError!u32 {
     if self.lay.dynenv_reg == NoReg || !self.bs.scopes[int(sid)].needs_static_desc {
         return NoReg
     }
@@ -225,7 +254,9 @@ FnGen.PushStaticScope(mut self, sid: u32): GenError!u32 {
     for k in int(self.lay.scope_start[s])..int(self.lay.scope_start[s + 1]) {
         d := int(self.lay.scope_decls[k])
         dec := &self.bs.decls[d]
-        if dec.storage != prism.BindingStorage.Cell {
+        // DeclareFunctionNames appended this after the other declarations.
+        // Its outer entry already exists, leaving the other cells contiguous.
+        if dec.storage != prism.BindingStorage.Cell || dec.kind == prism.DeclKind.FunctionName {
             continue
         }
         if first == NoReg {
@@ -239,6 +270,14 @@ FnGen.PushStaticScope(mut self, sid: u32): GenError!u32 {
         if dec.kind == prism.DeclKind.Const || dec.kind == prism.DeclKind.Using || dec.kind == prism.DeclKind.AwaitUsing {
             flags = flags | ScopeEntryConst
         }
+        // 19.2.1.3. Function-scope var bindings may be redeclared. A
+        // formal in a separate parameter environment is a lexical barrier.
+        if dec.kind == prism.DeclKind.Let || dec.kind == prism.DeclKind.Class || dec.kind == prism.DeclKind.Const ||
+            dec.kind == prism.DeclKind.Using || dec.kind == prism.DeclKind.AwaitUsing ||
+            (dec.kind == prism.DeclKind.Param && !self.br.has_simple_params) ||
+            (dec.kind == prism.DeclKind.Function && sid != self.VarScope()) {
+            flags = flags | ScopeEntryBlocksVar
+        }
         try payload.Push(flags)
         count += 1
     }
@@ -248,8 +287,10 @@ FnGen.PushStaticScope(mut self, sid: u32): GenError!u32 {
     k := try self.cb.consts.AddScopeDesc(count, payload.Items())
     env := self.lay.dynenv_reg
     var outer := env
-    var save := NoReg
-    if sid != 0 && sid != self.VarScope() {
+    var save := saved_parent
+    if saved_parent != NoReg {
+        outer = saved_parent
+    } else if sid != 0 && sid != self.VarScope() {
         save = try self.Temp()
         try self.Move(save, env)
         outer = save

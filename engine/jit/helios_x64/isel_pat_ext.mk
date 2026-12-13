@@ -128,7 +128,7 @@ IselSelectExt(st: mut IselSel, op: helios_ir.Op): layout.CompileError!void {
         }
 
         // ---- Globals, intrinsics, data-cage address, and strings ----
-        .DataAddr | .LoadGlobal | .StoreGlobal | .LoadIntrinsic | .StringCodeUnit {
+        .DataAddr | .LoadGlobal | .StoreGlobal | .LoadIntrinsic | .LoadShapePrototype | .StringCodeUnit {
             try IselMacro(st, MopX64.GlobalMacro, st.g.NodeAt(st.node).imm)
         }
         .StringLength {

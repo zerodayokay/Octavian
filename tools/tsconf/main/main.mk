@@ -54,7 +54,7 @@ view struct ConfSink {
 }
 
 impl lumen.RecordSink for ConfSink {
-    Make(mut self, rec: &lumen.CodeRecord): lumen.LumenError!u32 {
+    Make(mut self, rec: &lumen.CodeRecord, body_id: u32): lumen.LumenError!u32 {
         img := try lumen.WriteImage(self.a, rec)
         try self.images.Push(img)
         src_caps := rec.captures.Items()
@@ -177,14 +177,6 @@ RunCase(a: &Arena, c: &ConfCase): OutOfMemory!CaseResult from a {
     )
     _ = lumen.GenerateScript(a, &unit, mut sink) else err {
         msg := match err {
-            lumen.Unsupported(what: w, pos: p) {
-                rname := match w {
-                    lumen.Refusal.Generator { "Generator" }
-                    lumen.Refusal.Async { "Async" }
-                    lumen.Refusal.Module { "Module" }
-                }
-                try a.Fmt("lumen refused ({w}) at {p}", (w: rname, p: p))
-            }
             lumen.GenInternal(pos: p) {
                 try a.Fmt("lumen internal error at {p}", (p: p))
             }

@@ -5,7 +5,6 @@
 import oct_exec.builtins.collections
 import oct_exec.runtime
 import oct_exec.serialize
-import oct_front.prism
 import oct_heap.cage
 import oct_heap.roots
 import oct_heap.word
@@ -200,26 +199,6 @@ export Inside.ReadWeakRefPin(&self, wr_pin: u64): word.Value {
         return word.Undefined
     }
     return collections.WeakRefTargetOf(&self.env, word.RefIndex(wr_val))
-}
-
-/// Releases a generation-tagged pin created by `PinWeakRefForCapi` or `PinJobRootGen`.
-export Inside.UnpinCapiRoot(mut self, pin: u64): bool {
-    return runtime.UnpinJobRootGen(mut self.env, pin)
-}
-
-/// Pins a strong GC-rooted value in `env.jobs` with a 32-bit generation tag (for C `oct_member`, `oct_module`, etc.).
-export Inside.PinCapiStrongRoot(mut self, val: word.Value): ?u64 {
-    return runtime.PinJobRootGen(mut self.env, val)
-}
-
-/// Reads a strong pinned root created by `PinCapiStrongRoot` (automatically rewritten by moving GC).
-export Inside.GetCapiStrongRoot(&self, pin: u64): word.Value {
-    return runtime.GetPinnedJobRootGen(&self.env, pin)
-}
-
-/// Updates an existing strong pinned root in place (preserving its pin handle).
-export Inside.SetCapiStrongRoot(mut self, pin: u64, val: word.Value): bool {
-    return runtime.SetPinnedJobRootGen(mut self.env, pin, val)
 }
 
 /// Allocates an `[[IsHTMLDDA]]` object in the active realm (`typeof === "undefined"`, `ToBoolean === false`, == null, undefined).
@@ -624,40 +603,6 @@ export Inside.SerializeWithTransferSlice(
         }
     }
     try self.SerializeToBytes(a, t.Load(&*self.env.vs, 0), t.Load(&*self.env.vs, 1), for_storage, out)
-}
-
-/// Parses and syntax-validates ES module source `(name, src)` using `oct_front.prism` (`ParseGoal.ModuleGoal`),
-/// throwing a real JS `SyntaxError` / `RangeError` if invalid.
-export Inside.ValidateModuleSyntax(mut self, name: str, src: str): EvalError!void {
-    var pa := self.a.Sub() else { fail OutOfMemory }
-    defer pa.Free()
-    var parse_opts := prism.ParseOptions.Default()
-    parse_opts.hash_key = self.env.s.secret.AsHashKey()
-    parse_opts.experimental_structs = self.env.jobs.ExperimentalStructs()
-    sk := runtime.SourceKindForName(name)
-    psrc := prism.Source.FromStr(&pa, name, src, sk.kind, prism.ParseGoal.ModuleGoal) else err {
-        match err {
-            OutOfMemory { fail OutOfMemory }
-            _ {
-                _ = runtime.ThrowIn(mut self.env, runtime.ErrorKind.SyntaxError, "Invalid module source")
-                fail runtime.ScriptThrow(phase: runtime.Phase.Parse)
-            }
-        }
-    }
-    _ = prism.ParseSource(&pa, psrc, parse_opts) else err {
-        match err {
-            OutOfMemory { fail OutOfMemory }
-            prism.ParseError(kind: pk, pos: _, phase: _) {
-                k := if pk.IsRangeError() { runtime.ErrorKind.RangeError } else { runtime.ErrorKind.SyntaxError }
-                _ = runtime.ThrowIn(mut self.env, k, pk.Message())
-                fail runtime.ScriptThrow(phase: runtime.Phase.Parse)
-            }
-            _ {
-                _ = runtime.ThrowIn(mut self.env, runtime.ErrorKind.SyntaxError, "Invalid module token")
-                fail runtime.ScriptThrow(phase: runtime.Phase.Parse)
-            }
-        }
-    }
 }
 
 /// Performs iterative embedder graph tracing starting from JS value `v`,

@@ -165,9 +165,8 @@ LiveTierOnBudget(ctx: uint, cx_ref: mut cx.Cx, fn_idx: u32) {
     })
 }
 
-// Lock-free O(1) live JIT entry (`O11`): ZERO spinlock and ZERO linear `st.fns` scan!
-// Dispatches Glint & OSR via the lightweight GPR-only `EntryRoute` (saving 320B XMM save/restore traffic),
-// and Helios / agent-overlay entries via the full XMM `EntryRoute`.
+// Live native entries use the full register-save route. Glint, including
+// OSR code, can call a Helios target without leaving this entry.
 LiveTierEnter(ctx: uint, env: mut runtime.Env, code_addr: uint, fp: u64): word.Value {
     if !IsJsJitSupported() || fp == 0 || code_addr == 0 || ctx == 0 || (ctx & 7) != 0 {
         return EntInternal(env)
@@ -176,6 +175,29 @@ LiveTierEnter(ctx: uint, env: mut runtime.Env, code_addr: uint, fp: u64): word.V
     // acquire; pairs with the release in LiveTierRuntime.Close
     if st.magic != LiveTierMagic || st.self_addr != ctx || st.closed_atomic.Load(atomic.Acquire) != 0 {
         return EntInternal(env)
+    }
+    // Code may be shared by many agents. Borrow only the active queue's
+    // fixed-capacity table for this native entry and restore any outer
+    // entry on reentrancy. PropSlot allocates just once and the API
+    // rejects capacity changes after that first allocation.
+    old_ascii := env.s.agent_cx.ascii_units
+    env.s.agent_cx.ascii_units = raw.Addr(raw.Of(&env.jobs.ascii_units[0]))
+    old_props := env.s.agent_cx.ray_props
+    old_mask := env.s.agent_cx.ray_prop_mask
+    old_atom := env.s.agent_cx.prototype_atom
+    nprops := env.jobs.ray_ic.props.Len()
+    if nprops > 0 {
+        env.s.agent_cx.ray_props = raw.Addr(raw.Of(&env.jobs.ray_ic.props.Items()[0]))
+        env.s.agent_cx.ray_prop_mask = Trunc[u32](nprops - 1)
+        env.s.agent_cx.prototype_atom = env.names.prototype
+    } else {
+        env.s.agent_cx.ray_props = 0
+    }
+    defer {
+        env.s.agent_cx.ascii_units = old_ascii
+        env.s.agent_cx.ray_props = old_props
+        env.s.agent_cx.ray_prop_mask = old_mask
+        env.s.agent_cx.prototype_atom = old_atom
     }
     fn_idx := stack.DecodeFrameFnIndex(env.vs.ReadFrameCell(fp, stack.CellCodeRecord))
     fn_entry := env.code.GetFunction(fn_idx) else {
@@ -339,7 +361,7 @@ LiveTierCompileRegex(ctx: uint, pat_id: u32): bool {
         for i in 0..st.rx_entries.Len() {
             e := &st.rx_entries[i]
             if e.pat_id == *id {
-                return LiveHookOut.Ok(v: e.compiled.IsSome() && e.range.IsSome())
+                return LiveHookOut.Ok(v: e.registers.IsSome() && e.range.IsSome())
             }
         }
         return LiveHookOut.Ok(v: false)
@@ -384,7 +406,7 @@ LiveTierState.RunRxInternal(mut self, pat_id: u32, input_ptr: uint, start_pos: i
     if rx_idx < 0 {
         return -1
     }
-    compiled := if c := &self.rx_entries[rx_idx].compiled { c } else { return -1 }
+    regs := if c := &self.rx_entries[rx_idx].registers { c } else { return -1 }
     range := self.rx_entries[rx_idx].range else { return -1 }
     empty_in: [0]u8 = []
     var input := empty_in[..]
@@ -405,7 +427,7 @@ LiveTierState.RunRxInternal(mut self, pat_id: u32, input_ptr: uint, start_pos: i
     sticky := self.rx_entries[rx_idx].sticky
     step_limit := self.rx_entries[rx_idx].step_limit
     slice_budget := self.rx_entries[rx_idx].slice_budget
-    var sess := TierRxSession.New(&sc, compiled, start_loc, sticky, step_limit, slice_budget) else {
+    var sess := TierRxSession.FromRegisters(&sc, regs, start_loc, sticky, step_limit, slice_budget) else {
         return -1
     }
     if sess.stack.Len() == 0 || sess.vals.Len() == 0 {

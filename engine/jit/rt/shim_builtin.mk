@@ -1,23 +1,12 @@
-// The direct builtin leaf of Helios O2: `HeliosClusterBuiltinDirect(cx, callee,
-// this, arg0)` runs `Array.prototype.push(v)` and `String(v)` with no `VmStack` native frame, no `EnterNative` and no
-// `AdapterCallNative`, as `W3B`'s RegExp leaf does for `exec` / `test`. The callee is checked here (a function object
-// whose native body is the builtin's), so the call site needs no speculation; any other callee,
-// receiver or argument, and a push that must grow its store, takes the full `runtime.Call` with nothing changed.
-//
-// What the fast paths assume, each checked on every call:
-//   - push: `this` is an array of the fast write path (`array.FastArray`: extensible, writable `length`, a lattice
-//     store) whose prototype chain holds no element and nothing exotic for elements (`array.ProtosElementFree`, the
-//     same walk `PushFast` makes in place of the not yet wired VC6 no-elements protector), and the store has room for
-//     element `length` (`start + length < cap`), so `elements.SetElementInPlace` neither allocates nor goes sparse;
-//   - String: the argument is a Number or a String, for which `ToString` runs no script (ECMA-262 22.1.1.1 step 2:
-//     a Symbol, an object and the rest take the full call).
-// The String path allocates the result, a safepoint like the fallback's: the site is a full safepoint (low_builtin.mk),
-// and nothing read before the allocation is used after it.
-// `HeliosClusterInt32String(cx, callee, this, arg0)` (I4) is the `String(int32)` leaf Helios O2 calls behind its own
-// callee guard and Int32 tag test: it only formats (`runtime.Int32ToString`), with no callee check of its own.
+// Why: Small builtin calls spend much of their time entering a new native frame.
+// What: Direct one-argument calls for array push, String conversion and collection methods.
+// How: Check the callee and receiver before any side effect. A mismatch runs runtime.Call
+// at the same safepoint. The promise leaf roots its inputs across allocation.
 
 import helios_x64
 import oct_exec.builtins.array
+import oct_exec.builtins.promise
+import oct_exec.builtins.table
 import builtin_string = oct_exec.builtins.string
 import oct_exec.runtime
 import oct_heap.cage
@@ -25,7 +14,6 @@ import oct_heap.trusted
 import oct_heap.word
 import oct_object.cell
 import oct_object.closure
-import oct_object.elements
 import oct_object.shape
 
 /// The call a direct builtin leaf runs (`callee`, `this`, `arg0` as the Helios call stage passed them).
@@ -39,33 +27,8 @@ struct HeliosBuiltinDirectArg {
 // write barrier), then the store length and the array's `length` (ECMA-262 23.1.3.23 steps 5 to 7 for one item), and
 // the new length returned; none (nothing changed) for any other receiver, a full store or a length past 2^32 - 2.
 TryBuiltinPushDirect(env: mut runtime.Env, this_val: u64, v: u64): ?word.Value {
-    arr := array.FastArray(env, this_val) else {
-        return none
-    }
-    if !array.ProtosElementFree(env, arr) {
-        return none
-    }
-    len := array.ArrayLen(env, arr)
-    if u64(len) +% 1 > array.MaxIndex +% 1 {
-        return none
-    }
-    var h := runtime.HeapOf(mut *env.s)
-    sv := elements.ReadStore(&h, arr)
-    if sv.idx == 0 || u64(sv.start) +% u64(len) >= u64(sv.cap) {
-        return none
-    }
-    grow := elements.SetElementInPlace(mut h, arr, len, v) else {
-        return some(runtime.InternalIn(env))
-    }
-    if g := grow {
-        // A kind change whose layout differs needs a new store: the full call makes it (nothing was changed).
-        _ = g
-        return none
-    }
-    if !elements.SetArrayLengthField(mut h, arr, len +% 1) {
-        return some(runtime.InternalIn(env))
-    }
-    return some(array.Num(u64(len) +% 1))
+    len := runtime.TryPushElement(env, this_val, v) else { return none }
+    return some(array.Num(u64(len)))
 }
 
 // `String(v)` for a Number or a String `v` (ECMA-262 22.1.1.1 steps 2 and 4: ToString(v), returned as is when no
@@ -80,9 +43,9 @@ TryBuiltinStringDirect(env: mut runtime.Env, v: u64): ?word.Value {
     return none
 }
 
-// The builtin fast path for `callee` when it is a realm's `%Array.prototype.push%` or `%String%` (its native body,
-// read through its function index), else none. Reads only; the push path stores in place and allocates nothing.
-TryHeliosBuiltinDirectWords(env: mut runtime.Env, callee: u64, this_val: u64, arg0: u64): ?word.Value {
+// Identify the function actually called. The prototype where it was loaded
+// is only a lowering hint and can be overwritten before this point.
+BuiltinIndex(env: &runtime.Env, callee: word.Value): ?u32 {
     if !word.IsObject(callee) {
         return none
     }
@@ -94,7 +57,7 @@ TryHeliosBuiltinDirectWords(env: mut runtime.Env, callee: u64, this_val: u64, ar
     t := fn_rec.instance_type
     // No realm test: neither fast path depends on the callee's realm (push stores into its receiver, String makes a
     // string, which belongs to no realm), and a builtin function's shape may be a public one (subspace 0) in any realm.
-    if !cell.IsFunctionType(t) || t == cell.InstanceClassConstructor || (fn_rec.flags & shape.ShapeFlagCallable) == 0 {
+    if !cell.IsFunctionType(t) || t == cell.InstanceClassConstructor || t == cell.InstanceBoundFunction || (fn_rec.flags & shape.ShapeFlagCallable) == 0 {
         return none
     }
     fn_index := fr.U32(closure.OffFunctionIndex)
@@ -104,6 +67,12 @@ TryHeliosBuiltinDirectWords(env: mut runtime.Env, callee: u64, this_val: u64, ar
     if entry.Kind() != trusted.CodeKindNative {
         return none
     }
+    return some(fn_index)
+}
+
+// A miss leaves the stage untouched so the ordinary call can retry safely.
+TryHeliosBuiltinDirectWords(env: mut runtime.Env, callee: u64, this_val: u64, arg0: u64): ?word.Value {
+    fn_index := BuiltinIndex(&*env, callee) else { return none }
     nat := env.natives.Lookup(fn_index) else {
         return none
     }
@@ -116,11 +85,15 @@ TryHeliosBuiltinDirectWords(env: mut runtime.Env, callee: u64, this_val: u64, ar
     if nat_addr == EntBodyAddr(&string_fn) {
         return TryBuiltinStringDirect(env, arg0)
     }
-    return none
+    then_fn: runtime.NativeFn = promise.PromiseThen
+    if nat_addr == EntBodyAddr(&then_fn) {
+        return runtime.TryFulfilledThen(env, this_val, arg0)
+    }
+    ordinal := env.natives.OrdinalOf(fn_index) else { return none }
+    return table.CollectionLeaf(env, ordinal, this_val, 1, arg0, word.Undefined)
 }
 
-// The leaf's body on the dispatched `env`: the fast path, else the full call. The fast path's only allocation is the
-// String result it returns, so `a`'s words are still the values the stage passed whenever the full call runs.
+// A declined leaf never collects, so the original call stage is still valid.
 HeliosBuiltinDirectIn(env: mut runtime.Env, a: HeliosBuiltinDirectArg): u64 {
     if fast := TryHeliosBuiltinDirectWords(env, a.callee, a.this_val, a.arg0) {
         env.jobs.builtin_direct_calls = env.jobs.builtin_direct_calls +% 1

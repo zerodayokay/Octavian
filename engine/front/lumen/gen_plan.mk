@@ -86,7 +86,7 @@ ComputeLexicalThis(a: &Arena, bodies: []prism.BodyRecord, tree: &BodyTree): OutO
     for b in tree.post {
         bi := int(b)
         br := &bodies[bi]
-        var v := br.uses_this || br.has_direct_eval
+        var v := br.uses_this || br.has_direct_eval || br.uses_super_prop || br.uses_super_call
         for k in int(tree.child_start[bi])..int(tree.child_start[bi + 1]) {
             c := int(tree.child_ids[k])
             if bodies[c].kind.IsArrow() && need[c] {
@@ -121,8 +121,7 @@ ComputeLexicalNewTarget(a: &Arena, bodies: []prism.BodyRecord, scopes: []prism.B
 }
 
 // Whether a non-arrow sloppy body `b` must store its `arguments` object in a shared `Cell`
-// (`args_cell`) because an arrow captures `arguments` and either `b` or a capturing arrow writes it
-// (eliminating Refusal.LexicalArgumentsWrite).
+// (`args_cell`) because an arrow captures `arguments` and either `b` or a capturing arrow writes it.
 ComputeArgsCell(a: &Arena, bodies: []prism.BodyRecord, scopes: []prism.BodyScope, tree: &BodyTree, args_atom: u32): OutOfMemory![]bool from a {
     n := bodies.Len()
     need := try a.Slice[bool](n)
@@ -274,7 +273,11 @@ BuildLayoutWith(
     class_plans: mut ClassUnitPlan,
     bi: int,
 ): GenError!FnLayout from a {
-    params := if br.kind == prism.FunctionKind.Eval { 1 } else { u32(br.declared_param_count) }
+    // The internal initializer of a computed field receives its already
+    // evaluated key as the first argument, available during NamedEvaluation.
+    dynamic_field := br.kind == prism.FunctionKind.ClassFieldInit && br.name_atom == prism.NoAtom
+    derived_eval := br.kind == prism.FunctionKind.Eval && br.allow_super_call
+    params := if derived_eval { EvalThisCell } else if br.kind == prism.FunctionKind.Eval || dynamic_field { 1 } else { u32(br.declared_param_count) }
     nd := bs.decls.Len()
     decl_reg := try a.Slice[u32](nd)
     for i in 0..nd {
@@ -310,7 +313,7 @@ BuildLayoutWith(
     want_args_cell := NeedsArgumentsEntry(br, bs, args.reg, args.decl, &caps) || (!br.kind.IsArrow() && args.reg != NoReg && args.decl < 0 && need_args_cell)
     args_cell := if want_args_cell { NextLocal(mut locals, params) } else { NoReg }
     new_target_reg := if !br.kind.IsArrow() && need_nt { NextLocal(mut locals, params) } else { NoReg }
-    derived_this_cell := if bs.this_mode == prism.ThisMode.DerivedCtorCell { NextLocal(mut locals, params) } else { NoReg }
+    derived_this_cell := if derived_eval { EvalThisCell } else if bs.this_mode == prism.ThisMode.DerivedCtorCell { NextLocal(mut locals, params) } else { NoReg }
     dynenv_reg := if bs.uses_dynenv || in_eval_unit { NextLocal(mut locals, params) } else { NoReg }
     hole_reg := if HasTdzCell(bs) { NextLocal(mut locals, params) } else { NoReg }
     need_gen := IsGeneratorKind(br.kind) || IsAsyncFnKind(br.kind)
@@ -545,9 +548,9 @@ ArgumentsTarget(bs: &prism.BodyScope, decl_reg: []u32, arguments_atom: u32, loca
 // Whether `arguments` needs a cell on the body's `dynenv` chain (args_cell): sloppy code with a
 // chain and an arguments object no declaration holds, its own (a non-arrow), or an arrow's
 // captured one when the chain starts at the arrow (a chain continued from the parent already
-// holds the parent's entry). Strict code has no `with`, so its binding stays local.
+// holds the parent's entry). Strict eval can also read an arguments object.
 NeedsArgumentsEntry(br: &prism.BodyRecord, bs: &prism.BodyScope, args_reg: u32, args_decl: i32, caps: &CapturePlan): bool {
-    if !bs.uses_dynenv || br.strict || args_decl >= 0 {
+    if !bs.uses_dynenv || (args_decl >= 0 && br.has_simple_params) {
         return false
     }
     if !br.kind.IsArrow() {
@@ -741,8 +744,6 @@ BuildCaptures(
             if pc.parent_priv_idx >= 0 {
                 p_cap := pl.priv_caps[int(pc.parent_priv_idx)].cap_index
                 try out.Push(CaptureDesc(kind: CaptureKind.Value, src_kind: CaptureSrc.ParentCapture, index: p_cap))
-            } else if int(class_plans.classes[int(pc.class_id)].owner_body_id) == bi {
-                try out.Push(CaptureDesc(kind: CaptureKind.Value, src_kind: CaptureSrc.ParentReg, index: 0))
             } else {
                 oreg := try FindPrivateOwnerReg(class_plans.classes[..], pc.class_id, pc.atom, br.start_pos)
                 try out.Push(CaptureDesc(kind: CaptureKind.Value, src_kind: CaptureSrc.ParentReg, index: oreg))
@@ -751,11 +752,14 @@ BuildCaptures(
         }
         return CapturePlan(descs: out.Done()[..], tdz: tdz.Done()[..], this_cap: this_cap, args_cap: args_cap, new_target_cap: new_target_cap, dynenv_cap: dynenv_cap)
     }
-    // Root body: append any direct self-class private capture slots (e.g. `[#x in o]()` in top-level class).
+    // Only an eval frame can inherit private captures at the root.
     bp := mut class_plans.bodies[bi]
     for i in 0..bp.priv_caps.Len() {
         bp.priv_caps[i].cap_index = Trunc[u32](out.Len())
-        try out.Push(CaptureDesc(kind: CaptureKind.Value, src_kind: CaptureSrc.ParentReg, index: 0))
+        if bp.priv_caps[i].class_id != EvalPrivateOwner {
+            fail GenInternal(pos: br.start_pos)
+        }
+        try out.Push(CaptureDesc(kind: CaptureKind.Value, src_kind: CaptureSrc.ParentCapture, index: Trunc[u32](bp.priv_caps[i].parent_priv_idx)))
         try tdz.Push(false)
     }
     return CapturePlan(descs: out.Done()[..], tdz: tdz.Done()[..], this_cap: NoCap, args_cap: NoCap, new_target_cap: NoCap, dynenv_cap: NoCap)
@@ -851,7 +855,7 @@ OrdinalReg(pl: &FnLayout, table: []u32, ord: u32, pos: u32): GenInternal!u32 {
 // key it is defined under; NoAtom otherwise (a named function expression's own name is Prism's
 // FunctionName declaration, 15.2.5 step 3). One scan of each body's nodes; a computed key's name is given at run time
 // instead (SetFunctionName).
-InferNames(a: &Arena, unit: &prism.ParseUnit): OutOfMemory![]u32 from a {
+InferNames(a: &Arena, unit: &prism.ParseUnit, classes: mut ClassUnitPlan): OutOfMemory![]u32 from a {
     n := unit.bodies.Len()
     names := try a.Slice[u32](n)
     for i in 0..n {
@@ -862,8 +866,15 @@ InferNames(a: &Arena, unit: &prism.ParseUnit): OutOfMemory![]u32 from a {
             target := NamingTarget(&b, unit, node) else {
                 continue
             }
-            f := b.nodes[int(UnwrapParens(&b, target.value))]
-            if IsAnonymousFunction(&b, UnwrapParens(&b, target.value)) && int(f.a) < n {
+            id := UnwrapParens(&b, target.value)
+            f := b.nodes[int(id)]
+            if f.kind == prism.NodeKind.ClassExpr || f.kind == prism.NodeKind.ClassDecl {
+                // 15.7.14. A class indexes extra in a and ClassPlan in b. Its
+                // inferred name is not a lexical binding in the class scope.
+                if b.extra[int(f.a)] == prism.NoAtom && int(f.b) < classes.classes.Len() {
+                    classes.classes[int(f.b)].name_atom = target.atom
+                }
+            } else if (IsAnonymousFunction(&b, id) || (f.kind == prism.NodeKind.FunctionDecl && f.b == prism.NoAtom)) && int(f.a) < n {
                 names[int(f.a)] = target.atom
             }
         }
@@ -876,6 +887,12 @@ InferNames(a: &Arena, unit: &prism.ParseUnit): OutOfMemory![]u32 from a {
 // default `x = v` in a pattern.
 NamingTarget(br: &prism.BodyRecord, unit: &prism.ParseUnit, node: prism.AstNode): ?(atom: u32, value: u32) {
     match node.kind {
+        .ReturnStmt {
+            // 15.7.10.1. Prism wraps the initializer in a single return.
+            if br.kind == prism.FunctionKind.ClassFieldInit && br.name_atom != prism.NoAtom && node.a != 0 {
+                return some((atom: br.name_atom, value: node.a))
+            }
+        }
         .DeclItem | .AssignPattern {
             t := br.nodes[int(node.a)]
             if node.b != 0 && (t.kind == prism.NodeKind.BindingIdent || t.kind == prism.NodeKind.IdentRef) {
@@ -902,13 +919,7 @@ NamingTarget(br: &prism.BodyRecord, unit: &prism.ParseUnit, node: prism.AstNode)
         .ExportDefaultDecl {
             def_atom := unit.atoms.Lookup("default")
             if def_atom != prism.NoAtom {
-                inner := br.nodes[int(node.a)]
-                if inner.kind == prism.NodeKind.FunctionDecl && inner.b == prism.NoAtom {
-                    return some((atom: def_atom, value: node.a))
-                }
-                if inner.kind != prism.NodeKind.FunctionDecl && inner.kind != prism.NodeKind.ClassDecl {
-                    return some((atom: def_atom, value: node.a))
-                }
+                return some((atom: def_atom, value: node.a))
             }
         }
         _ {}

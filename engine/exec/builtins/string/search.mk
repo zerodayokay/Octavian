@@ -560,11 +560,41 @@ EndsWithSteps(env: mut runtime.Env, r: &Rooted): word.Value {
     return word.BoxBool(RegionMatches(env, r, end - n))
 }
 
+// The search position is already a number and both strings are primitive.
+// On ASCII text the inclusive UTF-16 bound is also a byte index. A first
+// call on a rope takes the flattening path below and may leave a thin cell.
+AsciiLastIndexOf(env: &runtime.Env, fp: u64): ?word.Value {
+    pos := runtime.Arg(env, fp, 1)
+    if !word.IsInt32(pos) { return none }
+    receiver := runtime.ThisArg(env, fp)
+    key := runtime.Arg(env, fp, 0)
+    if !word.IsString(receiver) || !word.IsString(key) { return none }
+    cells := env.s.Cells()
+    needle := cells.AsciiBytes(word.RefIndex(key)) else { return none }
+    hay := cells.AsciiBytes(word.RefIndex(receiver)) else { return none }
+    if hay.Len() > int(0x7FFF_FFFF) { return none }
+    last := hay.Len() - needle.Len()
+    if last < 0 { return some(word.BoxInt32(-1)) }
+    p := int(word.UnboxInt32(pos))
+    top := if p < 0 { 0 } else if p > last { last } else { p }
+    if needle.Len() == 0 { return some(word.BoxInt32(Trunc[i32](top))) }
+    var end := top + 1
+    for end > 0 {
+        at := simd.LastIndexByte(hay[..end], needle[0]) else { break }
+        if needle.Len() == 1 || simd.Equal(hay[at..at + needle.Len()], needle) {
+            return some(word.BoxInt32(Trunc[i32](at)))
+        }
+        end = at
+    }
+    return some(word.BoxInt32(-1))
+}
+
 // ECMA-262 22.1.3.11 String.prototype.lastIndexOf (sec-string.prototype.lastindexof)
 /// String.prototype.lastIndexOf as a native function over the frame at `fp`: its result, or a sentinel with
 /// `cx.pending` set.
 export StringProtoLastIndexOf(env: mut runtime.Env, fp: u64): word.Value {
     // 1-3. S and searchStr.
+    if fast := AsciiLastIndexOf(&*env, fp) { return fast }
     return Search(env, fp, LastIndexOfSteps)
 }
 

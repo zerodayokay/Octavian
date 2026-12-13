@@ -197,40 +197,39 @@ W1bLoad(
     ctx: u64,
     env: mut runtime.Env,
     module_id: u32,
-    out_source: mut List[u8],
-    out_kind: mut u8,
+    payload: mut HostModuleSource,
 ): HostModuleStatus {
     _ = ctx
     _ = env
     if module_id == W1bModPrecompiled {
         h := host else { return HostModuleStatus.Unsupported }
         st := h.Get[W1bHostState]()
-        *out_kind = HostModuleKindLuma
+        payload.kind = HostModuleKind.Luma
         for b in st.precompiled_luma {
-            out_source.Push(b) else { return HostModuleStatus.Unsupported }
+            payload.bytes.Push(b) else { return HostModuleStatus.Unsupported }
         }
         return HostModuleStatus.Ok
     }
     var src: str = ""
     if module_id == W1bModRoute {
         src = W1bLiveRouteSrc
-        *out_kind = HostModuleKindTs
+        payload.kind = HostModuleKind.Ts
     } else if module_id == W1bModBarrel {
         src = W1bBarrelSrc
-        *out_kind = HostModuleKindTs
+        payload.kind = HostModuleKind.Ts
     } else if module_id == W1bModOrder {
         if h := host {
             st := h.Get[W1bHostState]()
             _ = st.order_loads.FetchAdd(1, atomic.AcqRel)
         }
         src = W1bOrderSrc
-        *out_kind = HostModuleKindTs
+        payload.kind = HostModuleKind.Ts
     } else if module_id == W1bModMoney {
         src = W1bMoneySrc
-        *out_kind = HostModuleKindTs
+        payload.kind = HostModuleKind.Ts
     } else if module_id == W1bModPage {
         src = W1bPageSrc
-        *out_kind = HostModuleKindTs
+        payload.kind = HostModuleKind.Ts
     } else if module_id == W1bModDynamic {
         var ver: u32 = 1
         if h := host {
@@ -242,26 +241,26 @@ W1bLoad(
         } else {
             "export interface DynDto { ver: \"v1\"; count: Int; }"
         }
-        *out_kind = HostModuleKindTs
+        payload.kind = HostModuleKind.Ts
     } else if module_id == W1bModCycleA {
         if h := host {
             st := h.Get[W1bHostState]()
             _ = st.cycle_a_loads.FetchAdd(1, atomic.AcqRel)
         }
         src = "import type { B } from \"./cycle_b.ts\"; export interface A { b: B; }"
-        *out_kind = HostModuleKindTs
+        payload.kind = HostModuleKind.Ts
     } else if module_id == W1bModCycleB {
         if h := host {
             st := h.Get[W1bHostState]()
             _ = st.cycle_b_loads.FetchAdd(1, atomic.AcqRel)
         }
         src = "import type { A } from \"./cycle_a.ts\"; export interface B { a: A; }"
-        *out_kind = HostModuleKindTs
+        payload.kind = HostModuleKind.Ts
     } else {
         return HostModuleStatus.Unsupported
     }
     for b in src.AsBytes() {
-        out_source.Push(b) else { return HostModuleStatus.Unsupported }
+        payload.bytes.Push(b) else { return HostModuleStatus.Unsupported }
     }
     return HostModuleStatus.Ok
 }
@@ -383,13 +382,13 @@ W1bInsideBody(w: mut Inside, ctx: mut &W1bCase) {
     p.Check(W1aStrEq(w, c.a, v_fmt, "$42"))
     p.Check(v_meta == word.True)
 
-    // 2. Direct `EvalModuleWithId` (`ModuleEvaluationWithId` path) also resolves live cross-file `import type`!
+    // 2. Direct `EvalModule` (`ModuleEvaluation` path) also resolves live cross-file `import type`!
     eval_src := """
         import type { CreateOrder } from "../dto/index.ts";
         function schema(d) { return d; }
         globalThis.__w1b_eval_b64 = schema<CreateOrder>().__vxsp_b64;
     """
-    _ = w.EvalModuleWithId("routes/direct.ts", eval_src, W1bModRoute) else {
+    _ = w.EvalModule("routes/direct.ts", eval_src, W1bModRoute) else {
         p.Check(false)
         return
     }
@@ -405,7 +404,7 @@ W1bInsideBody(w: mut Inside, ctx: mut &W1bCase) {
         function schema(d) { return d; }
         globalThis.__w1b_anon_b64 = schema<CreateOrder>().__vxsp_b64;
     """
-    _ = w.EvalModule("routes/anon.ts", anon_src) else {
+    _ = w.EvalModule("routes/anon.ts", anon_src, 0) else {
         p.Check(false)
         return
     }
@@ -531,7 +530,7 @@ W1bInsideBody(w: mut Inside, ctx: mut &W1bCase) {
         p.Check(false)
         return
     }
-    _ = w.LoadLumaModule("routes/off.ts", luma_off_route) else {
+    _ = w.LoadLumaModule(luma_off_route, 0) else {
         p.Check(false)
         return
     }
@@ -548,7 +547,7 @@ W1bInsideBody(w: mut Inside, ctx: mut &W1bCase) {
 
     // 4. Adversarial live failures: cross-file cycle, missing export, missing module -> all fail cleanly with JS exception!
     var cyc_rej := false
-    _ = w.EvalModule("bad_cyc.ts", "import type { A } from './cycle_a.ts'; function schema(d){return d;} schema<A>();") else {
+    _ = w.EvalModule("bad_cyc.ts", "import type { A } from './cycle_a.ts'; function schema(d){return d;} schema<A>();", 0) else {
         cyc_rej = true
     }
     p.Check(cyc_rej)
@@ -558,14 +557,14 @@ W1bInsideBody(w: mut Inside, ctx: mut &W1bCase) {
     _ = w.TakeException()
 
     var miss_sym_rej := false
-    _ = w.EvalModule("bad_sym.ts", "import type { Ghost } from '../dto/order.ts'; function schema(d){return d;} schema<Ghost>();") else {
+    _ = w.EvalModule("bad_sym.ts", "import type { Ghost } from '../dto/order.ts'; function schema(d){return d;} schema<Ghost>();", 0) else {
         miss_sym_rej = true
     }
     p.Check(miss_sym_rej)
     _ = w.TakeException()
 
     var miss_mod_rej := false
-    _ = w.EvalModule("bad_mod.ts", "import type { Ghost } from '../dto/missing.ts'; function schema(d){return d;} schema<Ghost>();") else {
+    _ = w.EvalModule("bad_mod.ts", "import type { Ghost } from '../dto/missing.ts'; function schema(d){return d;} schema<Ghost>();", 0) else {
         miss_mod_rej = true
     }
     p.Check(miss_mod_rej)

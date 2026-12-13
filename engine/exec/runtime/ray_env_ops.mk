@@ -1,18 +1,6 @@
-// Why: Tier 0 Ray executes global/keyed ICs, object allocation, closure cells, inline
-// Ray-to-Ray calls, and safepoints directly inside $pnone without NeedsEnv exits.
-// What: RayEnvOps, FastCallPush, FastGetGlobalHit/Miss, FastSetGlobalHit/Miss,
-// FastGetKeyedHit/Miss, FastSetKeyedHit/Miss, FastNewObject, FastLd*/St*Cell*,
-// TryPushFastRayCall, PopFastRayReturn, NeedsSafepoint, and Safepoint.
-// How: pairs zero-alloc fast-hit checks with slow misses that flush registers before
-// allocating or calling generic fallbacks.
-
-// Live Tier 0 Ray `$pnone` runtime fast-path operations:
-// - Monomorphic `GlobalCell` ICs (`FastGetGlobalHit`/`MissGetGlobal`, `FastSetGlobalHit`/`MissSetGlobal`)
-// - 4-shape polymorphic dense-array ICs (`FastGetKeyedHit`/`MissGetKeyed`, `FastSetKeyedHit`/`MissSetKeyed` + `TryUndictionary`)
-// - `NewObject` with `shape.SlackTracker` (`FastNewObject`)
-// - Inline closure/local cell ops (`FastLdCapture`, `FastLdCell`, `FastStCell`, `FastLdLocalCell`, `FastStLocalCell`)
-// - Inline Ray-to-Ray call/return frame helpers (`TryPushFastRayCall`, `PopFastRayReturn`)
-// - Safepoint + interrupt poll (`FastEnvPoll`)
+// Ray handles indexed access, globals, allocation, closure cells, direct
+// calls and safepoints here. A miss flushes the live interpreter registers
+// before a helper can invoke script or collect.
 
 import ic
 import oct_front.lumen
@@ -37,10 +25,11 @@ import std.runtime
 /// Namespace type passed into `gen gens.RayDispatchEnv(rt.Rt, runtime.RayRt, runtime.RayEnvOps)`.
 export struct RayEnvOps {}
 
-/// Result of attempting a fast inline Ray-to-Ray call.
+/// An inline Ray call either pushed a frame, completed with a value
+/// (including an exception), or left the operands alone for the slow call.
 export struct FastCallPush {
     export ok: bool
-    export threw: bool
+    export result: ?word.Value
     export callee_fp: u64
     export callee_fn: u32
     export callee_regs: u32
@@ -49,12 +38,18 @@ export struct FastCallPush {
 
 const FastCallMiss: FastCallPush = FastCallPush(
     ok: false,
-    threw: false,
+    result: none,
     callee_fp: 0,
     callee_fn: 0,
     callee_regs: 0,
     same_fn: false,
 )
+
+CompletedCall(result: word.Value): FastCallPush {
+    var completed := FastCallMiss
+    completed.result = some(result)
+    return completed
+}
 
 // ============================================================================================================
 // 1. Monomorphic GlobalCell ICs (`GetGlobal` / `SetGlobal`)
@@ -62,7 +57,7 @@ const FastCallMiss: FastCallPush = FastCallPush(
 
 // Local inlined Fibonacci slot hash (avoids cross-module `ic.SiteSlot` call under `--lto=off`).
 InlineSlot(fn_index: u32, pc: u32, mask: u32): int {
-    h := ((u64(fn_index) << 32) | u64(pc)) *% 0x9E37_79B9_7F4A_7C15
+    h := ((u64(fn_index) << 32) | u64(pc)) *% ic.SiteSlotMultiplier
     return Cast[int](Trunc[u32](h >> 32) & mask)
 }
 
@@ -203,7 +198,7 @@ ValueFitsElemCell(cell_type: u8, val: word.Value): bool {
     return !word.IsSentinel(val) && !word.IsInternalSpecial(val)
 }
 
-/// Zero-allocation fast-hit path for `GetKeyed` across dense `Int32` / `Ref32` / `Double` / `Any` stores.
+/// Non-allocating GetKeyed across dense stores and fixed numeric TypedArrays.
 /// Returns `none` on hole, out-of-bounds, non-Int32 key, or shape miss so `GenericGetKeyed` walks the prototype chain.
 export RayEnvOps.FastGetKeyedHit(
     env: mut Env,
@@ -212,7 +207,17 @@ export RayEnvOps.FastGetKeyedHit(
     obj_val: word.Value,
     key_val: word.Value,
 ): ?word.Value {
+    if word.IsString(obj_val) && word.IsInt32(key_val) {
+        raw := word.UnboxInt32(key_val)
+        if raw < 0 { return none }
+        b := IndexedAscii(&*env, obj_val, Trunc[u32](raw)) else { return none }
+        return CachedAsciiUnit(&*env, b)
+    }
     if !word.IsObject(obj_val) || !word.IsInt32(key_val) {
+        if word.IsString(key_val) {
+            atom := ComputedPropertyAtom(env.s.Cells(), key_val) else { return none }
+            return RayGetPropertyHit(env, fn_index, pc, obj_val, atom)
+        }
         return none
     }
     raw_i := word.UnboxInt32(key_val)
@@ -229,12 +234,21 @@ export RayEnvOps.FastGetKeyedHit(
     }
     obj := word.RefIndex(obj_val)
     cells := env.s.Cells()
-    sid := cells.bt.CellLoadShapeId(cells.c, obj, cage.ObjectHeaderBytes)
+    receiver := cells.bt.ReadCell(cells.c, obj, cage.ObjectHeaderBytes) else { return none }
+    sid := receiver.U32(cage.OffShapeId)
     idx := Trunc[u32](raw_i)
-    var h := HeapOf(mut *env.s)
-    sv := elements.ReadStore(&h, obj)
+    if site.buf_shape_id != 0 && site.count == 1 {
+        hit := CachedTypedRead(env, &site, obj, sid, idx) else { return none }
+        env.jobs.ray_ic.keyed_hits = env.jobs.ray_ic.keyed_hits +% 1
+        return some(hit)
+    }
+    kind := receiver.U8(cage.OffAux8) & cage.KindMask
+    store_idx := receiver.U32(cage.OffElements)
+    if store_idx == 0 || !elements.IsLatticeKind(kind) { return none }
+    hdr := cells.bt.ReadCell(cells.c, store_idx, elements.StoreHeaderBytes) else { return none }
+    sv := elements.LatticeView(&hdr, store_idx, kind)
     slot_idx := sv.start +% idx
-    if idx >= sv.len || slot_idx >= sv.cap {
+    if idx >= sv.len || slot_idx < sv.start || slot_idx >= sv.cap {
         return none
     }
     n := Cast[int](site.count)
@@ -243,7 +257,8 @@ export RayEnvOps.FastGetKeyedHit(
         if e.shape_id != sid || e.elem_kind != sv.kind {
             continue
         }
-        val := elements.ReadSlot(&h, &sv, slot_idx) else {
+        reader := hdr.Resize(sv.size) else { return none }
+        val := elements.ReadStoreSlot(&reader, &sv, slot_idx) else {
             return none
         }
         env.jobs.ray_ic.keyed_hits = env.jobs.ray_ic.keyed_hits +% 1
@@ -252,17 +267,8 @@ export RayEnvOps.FastGetKeyedHit(
     return none
 }
 
-const RayTaOffBuffer: u64 = cage.ObjectHeaderBytes
-const RayTaOffByteOffset: u64 = cage.ObjectHeaderBytes +% 8
-const RayTaCellMinBytes: u64 = cage.ObjectHeaderBytes +% 32
-const RayBufOffMeta: u64 = cage.ObjectHeaderBytes
-const RayBufOffExt: u64 = cage.ObjectHeaderBytes +% 8
-const RayBufCellMinBytes: u64 = cage.ObjectHeaderBytes +% 16
-const RayBufFlagDetached: u64 = u64(1) << 31
-const RayBufFlagResizable: u64 = u64(1) << 63
-const RayBufFlagNonHeapMask: u64 = (u64(1) << 34) | (u64(1) << 35) | (u64(1) << 37)
+const NonHeapBacking: u64 = FlagBufferExternalMem | FlagBufferDataStore | FlagBufferHostExt
 
-// Attempts to attach a dense-lattice or unshared TypedArray keyed IC entry without collecting (CS38).
 TryAttachRayKeyed(
     cells: string.Cells,
     ss: &shape.ShapeSpace,
@@ -280,7 +286,7 @@ TryAttachRayKeyed(
         return
     }
     sid := cells.bt.CellLoadShapeId(cells.c, obj, cage.ObjectHeaderBytes)
-    rec := ss.GetShape(sid)
+    rec := ss.Table().Ref(sid).Header()
     if !rec.IsValid() || (rec.flags & (shape.ShapeFlagDictionary | shape.ShapeFlagUnstable)) != 0 {
         return
     }
@@ -299,19 +305,19 @@ TryAttachRayKeyed(
             is_array: false,
             writable: true,
         ))
-        buf_w := cells.bt.CellLoadValue(cells.c, obj, RayTaCellMinBytes, RayTaOffBuffer)
-        byte_off := cells.bt.CellLoadValue(cells.c, obj, RayTaCellMinBytes, RayTaOffByteOffset)
+        buf_w := cells.bt.CellLoadValue(cells.c, obj, TypedArrayCellBytes, OffTaBuffer)
+        byte_off := cells.bt.CellLoadValue(cells.c, obj, TypedArrayCellBytes, OffTaByteOffset)
         if word.IsObject(buf_w) && byte_off <= ic.KeyedIcMaxByteOff {
             buf_idx := word.RefIndex(buf_w)
             if HasValidRayHeader(cells.bt, buf_idx) {
                 buf_sid := cells.bt.CellLoadShapeId(cells.c, buf_idx, cage.ObjectHeaderBytes)
-                buf_rec := ss.GetShape(buf_sid)
+                buf_rec := ss.Table().Ref(buf_sid).Header()
                 if buf_rec.IsValid() && buf_rec.instance_type == cell.InstanceArrayBuffer {
-                    meta := cells.bt.CellLoadValue(cells.c, buf_idx, RayBufCellMinBytes, RayBufOffMeta)
-                    ext := cells.bt.CellLoadValue(cells.c, buf_idx, RayBufCellMinBytes, RayBufOffExt)
+                    meta := cells.bt.CellLoadValue(cells.c, buf_idx, ArrayBufferFullCellBytes, OffBufferMeta)
+                    ext := cells.bt.CellLoadValue(cells.c, buf_idx, ArrayBufferFullCellBytes, OffBufferExt)
                     store_idx := cells.bt.CellLoadRef32(cells.c, buf_idx, cage.ObjectHeaderBytes, cage.OffElements)
-                    if (meta & (RayBufFlagDetached | RayBufFlagResizable)) == 0 &&
-                        (ext & RayBufFlagNonHeapMask) == 0 && store_idx != 0 {
+                    if (meta & (FlagBufferDetached | FlagBufferResizable)) == 0 &&
+                        (ext & NonHeapBacking) == 0 && store_idx != 0 {
                         ray_ic.AttachTypedArrayBuffer(slot, fn_index, pc, buf_sid, Trunc[u32](byte_off))
                         return
                     }
@@ -321,7 +327,7 @@ TryAttachRayKeyed(
         ray_ic.AttachTypedArrayBuffer(slot, fn_index, pc, 0, ic.KeyedIcNoByteOff)
         return
     }
-    if !IsPlainRayIcShape(&rec) {
+    if !IsPlainRayIcType(rec.instance_type, rec.flags) {
         return
     }
     is_array := rec.instance_type == shape.InstanceArray
@@ -358,22 +364,28 @@ export RayEnvOps.MissGetKeyed(
     k_reg: u32,
 ): word.Value {
     runtime.Cold()
-    env.jobs.ray_ic.keyed_misses = env.jobs.ray_ic.keyed_misses +% 1
     obj_val := env.vs.ReadReg(fp, o_reg)
     key_val := env.vs.ReadReg(fp, k_reg)
-    res := GenericGetKeyed(env, obj_val, key_val)
+    if word.IsObject(obj_val) && word.IsString(key_val) {
+        if atom := ComputedPropertyAtom(env.s.Cells(), key_val) {
+            if value := TryCallGetter(env, fn_index, pc, obj_val, atom, true) { return value }
+        }
+    }
+    env.jobs.ray_ic.keyed_misses = env.jobs.ray_ic.keyed_misses +% 1
+    res := GenericGetKeyed(env, env.vs.ReadReg(fp, o_reg), env.vs.ReadReg(fp, k_reg))
     if !word.IsSentinel(res) {
         k_after := env.vs.ReadReg(fp, k_reg)
         if word.IsInt32(k_after) && word.UnboxInt32(k_after) >= 0 {
             TryAttachRayKeyed(env.s.Cells(), env.ss, mut env.jobs.ray_ic, fn_index, pc, env.vs.ReadReg(fp, o_reg), false)
+        } else if atom := ComputedPropertyAtom(env.s.Cells(), k_after) {
+            TryAttachRayGetNamed(env.s.Cells(), env.ss, mut *env.realm, &env.names, mut *env.jobs, fn_index, pc, env.vs.ReadReg(fp, o_reg), atom, true)
         }
     }
     return res
 }
 
-/// Zero-allocation in-place fast-hit path for `SetKeyed` across dense `Int32`/`Ref32`/`Double`/`Any` stores.
-/// Only writes existing non-hole slots (`idx < sv.len` and non-hole when holey) matching the store's cell kind
-/// so prototype setters and element widening/growth are never bypassed.
+/// Fixed numeric views, in-place dense writes and exact-end array appends. Only appends re-check the
+/// inherited indexed properties. Holes, growth and widening use the generic path.
 export RayEnvOps.FastSetKeyedHit(
     env: mut Env,
     fn_index: u32,
@@ -383,6 +395,10 @@ export RayEnvOps.FastSetKeyedHit(
     val: word.Value,
 ): bool {
     if !word.IsObject(obj_val) || !word.IsInt32(key_val) {
+        if word.IsObject(obj_val) && word.IsString(key_val) {
+            atom := ComputedPropertyAtom(env.s.Cells(), key_val) else { return false }
+            return RaySetPropertyHit(env, fn_index, pc, obj_val, val, atom)
+        }
         return false
     }
     raw_i := word.UnboxInt32(key_val)
@@ -399,18 +415,25 @@ export RayEnvOps.FastSetKeyedHit(
     }
     obj := word.RefIndex(obj_val)
     cells := env.s.Cells()
-    sid := cells.bt.CellLoadShapeId(cells.c, obj, cage.ObjectHeaderBytes)
-    kind := cells.bt.CellLoadAux8(cells.c, obj, cage.ObjectHeaderBytes) & cage.KindMask
-    store_idx := cells.bt.CellLoadRef32(cells.c, obj, cage.ObjectHeaderBytes, cage.OffElements)
-    if store_idx == 0 {
-        return false
+    receiver := cells.bt.ReadCell(cells.c, obj, cage.ObjectHeaderBytes) else { return false }
+    sid := receiver.U32(cage.OffShapeId)
+    if site.buf_shape_id != 0 && site.count == 1 {
+        if !CachedTypedWrite(&*env, &site, obj, sid, Trunc[u32](raw_i), val) {
+            return false
+        }
+        env.jobs.ray_ic.keyed_hits = env.jobs.ray_ic.keyed_hits +% 1
+        return true
     }
+    kind := receiver.U8(cage.OffAux8) & cage.KindMask
+    store_idx := receiver.U32(cage.OffElements)
+    if store_idx == 0 || !elements.IsLatticeKind(kind) { return false }
     idx := Trunc[u32](raw_i)
-    store_len := cells.bt.CellLoadRef32(cells.c, store_idx, elements.StoreHeaderBytes, elements.OffStoreLength)
-    store_cap := cells.bt.CellLoadRef32(cells.c, store_idx, elements.StoreHeaderBytes, elements.OffStoreCapacity)
-    store_start := cells.bt.CellLoadRef32(cells.c, store_idx, elements.StoreHeaderBytes, elements.OffStoreStart)
+    header := cells.bt.ReadCell(cells.c, store_idx, elements.StoreHeaderBytes) else { return false }
+    store_len := header.U32(elements.OffStoreLength)
+    store_cap := header.U32(elements.OffStoreCapacity)
+    store_start := header.U32(elements.OffStoreStart)
     slot_idx := store_start +% idx
-    if idx >= store_len || slot_idx >= store_cap {
+    if idx > store_len || slot_idx < store_start || slot_idx >= store_cap {
         return false
     }
     n := Cast[int](site.count)
@@ -422,6 +445,16 @@ export RayEnvOps.FastSetKeyedHit(
         cell_kind := elements.CellOf(kind)
         if !ValueFitsElemCell(cell_kind, val) {
             return false
+        }
+        if idx == store_len {
+            if !e.is_array || !TryAppendElement(env, obj, sid, idx, val) {
+                return false
+            }
+            if site.append_array_proto == 0 {
+                ObservePackedAppend(env, InlineSlot(fn_index, pc, u32(ic.KeyedIcCap - 1)), sid, kind)
+            }
+            env.jobs.ray_ic.keyed_hits = env.jobs.ray_ic.keyed_hits +% 1
+            return true
         }
         store_size := elements.LatticeStoreBytes(kind, store_cap)
         // Non-allocating direct in-place element write via `barrier` / `bt`.
@@ -494,13 +527,24 @@ export RayEnvOps.MissSetKeyed(
     env.jobs.ray_ic.keyed_misses = env.jobs.ray_ic.keyed_misses +% 1
     obj_val := env.vs.ReadReg(fp, o_reg)
     key_val := env.vs.ReadReg(fp, k_reg)
-    val := env.vs.ReadReg(fp, v_reg)
-    res := GenericSetKeyed(env, obj_val, key_val, val, strict)
+    var before_sid: u32 = 0
+    if word.IsString(key_val) && word.IsObject(obj_val) {
+        obj := word.RefIndex(obj_val)
+        cells := env.s.Cells()
+        if HasValidRayHeader(cells.bt, obj) {
+            before_sid = cells.bt.CellLoadShapeId(cells.c, obj, cage.ObjectHeaderBytes)
+        }
+        if atom := ComputedPropertyAtom(cells, key_val) {
+            if answer := TryGrowProperty(env, fp, fn_index, pc, o_reg, v_reg, atom, before_sid, true) { return answer }
+        }
+    }
+    res := GenericSetKeyed(env, env.vs.ReadReg(fp, o_reg), env.vs.ReadReg(fp, k_reg), env.vs.ReadReg(fp, v_reg), strict)
     if word.IsSentinel(res) {
         return res
     }
-    // `GenericSetKeyed` returns only boolean `True`/`False` when non-sentinel; keep as `bool` across `TryUndictionary`.
-    ok_bool := res == word.True
+    // GenericSetKeyed returns the assignment value, not a success bit.
+    // Validate the resulting descriptor and reload the rooted value
+    // after any conversion of the element store.
     o_after := env.vs.ReadReg(fp, o_reg)
     k_after := env.vs.ReadReg(fp, k_reg)
     if word.IsObject(o_after) && word.IsInt32(k_after) && word.UnboxInt32(k_after) >= 0 {
@@ -510,8 +554,26 @@ export RayEnvOps.MissSetKeyed(
             _ = elements.TryUndictionary(mut h, obj_idx) else {}
         }
         TryAttachRayKeyed(env.s.Cells(), env.ss, mut env.jobs.ray_ic, fn_index, pc, env.vs.ReadReg(fp, o_reg), true)
+    } else if before_sid != 0 {
+        if atom := ComputedPropertyAtom(env.s.Cells(), env.vs.ReadReg(fp, k_reg)) {
+            TryAttachRaySetNamed(env, fn_index, pc, env.vs.ReadReg(fp, o_reg), atom, before_sid, true)
+        }
     }
-    return word.BoxBool(ok_bool)
+    return env.vs.ReadReg(fp, v_reg)
+}
+
+// Interned strings are pinned and carry their array-index status (HS1).
+// Never intern or run ToPropertyKey speculatively. Arbitrary computed
+// values, numeric strings and symbols retain the ordinary keyed path.
+ComputedPropertyAtom(cells: string.Cells, key: word.Value): ?u32 {
+    if !word.IsString(key) {
+        return none
+    }
+    atom := word.RefIndex(key)
+    if atom == 0 || (cells.Flags(atom) & (string.FlagAtom | string.FlagArrayIndex)) != string.FlagAtom {
+        return none
+    }
+    return some(atom)
 }
 
 // ============================================================================================================
@@ -546,7 +608,11 @@ export RayEnvOps.FastNewObject(env: mut Env, fn_index: u32, pc: u32): word.Value
     alloc := sites[slot].tracker.BeginAlloc()
     env.jobs.ray_ic.RecordNewObjShape(fn_index, pc, rid, alloc.root_shape)
     env.jobs.ray_ic.last_alloc_site = Trunc[u32](slot)
-    env.jobs.ray_ic.has_last_alloc = !sites[slot].tracker.IsSettled()
+    if sites[slot].tracker.IsSettled() {
+        env.s.agent_cx.flags = env.s.agent_cx.flags & ~cx.FlagTrackSlack
+    } else {
+        env.s.agent_cx.flags = env.s.agent_cx.flags | cx.FlagTrackSlack
+    }
     rec := env.ss.GetShape(alloc.root_shape)
     var h := HeapOf(mut *env.s)
     o := closure.NewObjectCell(mut h, alloc.root_shape, &rec, elements.KindPackedInt32, &closure.NoSlots) else err {
@@ -567,25 +633,7 @@ FastCaptureOf(cells: string.Cells, vs: &stack.VmStack, fp: u64, cap_idx: u32): w
     if !word.IsObject(f) {
         return word.Undefined
     }
-    f_idx := word.RefIndex(f)
-    k := cells.bt.CellLoadRef32(cells.c, f_idx, closure.OffHomeObject, closure.OffCaptureCount)
-    if k == 1 {
-        cap0 := cells.bt.CellLoadValue(cells.c, f_idx, closure.CaptureOffset(1), closure.CaptureOffset(0))
-        if word.IsObject(cap0) {
-            c0_idx := word.RefIndex(cap0)
-            if cells.bt.CellLoadShapeId(cells.c, c0_idx, cage.CellHeaderBytes) == closure.CaptureListLayout {
-                n := cells.bt.CellLoadRef32(cells.c, c0_idx, closure.OffCaptureListWords, closure.OffCaptureListCount)
-                if cap_idx >= n {
-                    return word.Undefined
-                }
-                return cells.bt.CellLoadValue(cells.c, c0_idx, closure.CaptureListBytes(n), closure.OffCaptureListWords +% (u64(cap_idx) << 3))
-            }
-        }
-    }
-    if cap_idx >= k {
-        return word.Undefined
-    }
-    return cells.bt.CellLoadValue(cells.c, f_idx, closure.CaptureOffset(k), closure.CaptureOffset(cap_idx))
+    return closure.LoadCaptureAny(cells.c, cells.bt, word.RefIndex(f), cap_idx)
 }
 
 // Non-collecting local cell read through `cells`.
@@ -671,10 +719,10 @@ export RayEnvOps.TryPushFastRayCall(
         return FastCallMiss
     }
     f_idx := word.RefIndex(callee_val)
-    cells := env.s.Cells()
-    sid := cells.bt.CellLoadShapeId(cells.c, f_idx, cage.ObjectHeaderBytes)
-    rec := env.ss.GetShape(sid)
-    // Fast guard: plain sync JS function closure (not Proxy, Bound, ClassConstructor, Generator, Async, or cross-realm).
+    header := env.s.bt.ReadCell(env.s.c, f_idx, cage.ObjectHeaderBytes) else { return FastCallMiss }
+    rec := env.ss.Table().Ref(header.U32(cage.OffShapeId)).Header()
+    // Accept ordinary sync functions and builtin methods. Bound and
+    // exotic calls must preserve their target's argument and realm rules.
     t := rec.instance_type
     if (rec.flags & shape.ShapeFlagCallable) == 0 ||
         !cell.IsFunctionType(t) ||
@@ -685,12 +733,12 @@ export RayEnvOps.TryPushFastRayCall(
         t == cell.InstanceAsyncGeneratorFunction {
         return FastCallMiss
     }
-    var h := HeapOf(mut *env.s)
-    callee_rid := closure.FunctionRealmId(&h, f_idx)
+    callee := header.Resize(closure.OffHomeObject) else { return FastCallMiss }
+    callee_rid := callee.U32(closure.OffFunctionRealm)
     if callee_rid != 0 && callee_rid != env.realm.Id() {
         return FastCallMiss
     }
-    callee_fn := closure.FunctionIndex(&h, f_idx)
+    callee_fn := callee.U32(closure.OffFunctionIndex)
     if callee_fn == env.natives.ScopeIndex() {
         return FastCallMiss
     }
@@ -707,7 +755,14 @@ export RayEnvOps.TryPushFastRayCall(
         }
     }
     if e.Kind() != trusted.CodeKindRay {
-        return FastCallMiss
+        if e.Kind() != trusted.CodeKindNative || t != cell.InstanceMethodFunction ||
+            rec.internal_words != Trunc[u8](closure.FunctionInternalWords(1)) ||
+            callee.U32(closure.OffCaptureCount) != 1 { return FastCallMiss }
+        result := TryAsyncRequestCall(env, &callee, callee_fn, this_val, caller_fp, first_arg_reg, argc) else {
+            return FastCallMiss
+        }
+        RayRt.Cov(&*env.s.agent_cx, CovCall)
+        return CompletedCall(result)
     }
     // Verify image is present before pushing.
     if env.code.States().Verified(callee_fn).IsNone() {
@@ -723,18 +778,18 @@ export RayEnvOps.TryPushFastRayCall(
     RayRt.Cov(&*env.s.agent_cx, CovCall)
     if env.s.agent_cx.js_depth >= env.s.agent_cx.js_depth_limit {
         _ = ThrowIn(env, ErrorKind.RangeError, "Maximum call stack size exceeded")
-        return FastCallPush(ok: false, threw: true, callee_fp: 0, callee_fn: 0, callee_regs: 0, same_fn: false)
+        return CompletedCall(word.Exc)
     }
     callee_fp := env.s.agent_cx.vm_sp
     bytes := stack.LumenFrameBytes(arity, regs, u64(argc))
     if bytes > Room(&*env.s.agent_cx, callee_fp) {
         var rh := roots.Heap.NewRunning(mut *env.s.agent_cx, env.pk, &*env.code) else {
             _ = InternalIn(env)
-            return FastCallPush(ok: false, threw: true, callee_fp: 0, callee_fn: 0, callee_regs: 0, same_fn: false)
+            return CompletedCall(word.Exc)
         }
         if word.IsSentinel(GrowVmStack(mut rh, mut *env.vs, callee_fp, bytes)) {
             MaterializePendingError(env)
-            return FastCallPush(ok: false, threw: true, callee_fp: 0, callee_fn: 0, callee_regs: 0, same_fn: false)
+            return CompletedCall(word.Exc)
         }
     }
     cf := CallFrame(
@@ -758,7 +813,7 @@ export RayEnvOps.TryPushFastRayCall(
     env.jobs.ray_ic.inline_calls = env.jobs.ray_ic.inline_calls +% 1
     return FastCallPush(
         ok: true,
-        threw: false,
+        result: none,
         callee_fp: callee_fp,
         callee_fn: callee_fn,
         callee_regs: total_regs,

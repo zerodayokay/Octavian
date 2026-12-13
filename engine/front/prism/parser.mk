@@ -259,7 +259,8 @@ BodyBuilder.Freeze(self): BodyRecord from self {
         dup_param_pos, has_strict_param_err, strict_param_err_pos, strict_fn_name_err,
         strict_fn_name_err_pos, declared_param_count, length_count, uses, has_with,
         needs_home_object, nodes, extra, params_node, imports, exports, private_uses,
-        enclosing_class_idx, cover_errs, active_labels, active_label_is_loop, ts_param_props, ..
+        enclosing_class_idx, cover_errs, active_labels, active_label_is_loop, ts_param_props,
+        allow_new_target, allow_super_prop, allow_super_call, forbids_arguments, ..
     ) := self
     // Parse-time state, left to the arena.
     _ = cover_errs
@@ -293,6 +294,10 @@ BodyBuilder.Freeze(self): BodyRecord from self {
         uses_new_target: uses.new_target,
         uses_super_prop: uses.super_prop,
         uses_super_call: uses.super_call,
+        allow_new_target: allow_new_target,
+        allow_super_prop: allow_super_prop,
+        allow_super_call: allow_super_call,
+        forbids_arguments: forbids_arguments,
         has_direct_eval: uses.direct_eval,
         has_sloppy_direct_eval: uses.sloppy_direct_eval,
         has_with: has_with,
@@ -418,7 +423,7 @@ struct Parser {
     prev_tok: Token
     out: ParseOutput
     // Every body by id; their lists become the records' slices when the parse ends (FreezeBodies).
-    bodies: List[BodyBuilder]
+    bodies: BodyBuilders
     // The body being parsed; its parent link leads back out of it.
     cur_body_idx: int
     // Every class by id, and the private names each declares.
@@ -498,6 +503,8 @@ Parser.New(a: &Arena, src: Source, opts: ParseOptions): ParseResultError!Parser 
     )
     eval_atom := try out.atoms.Intern("eval")
     arguments_atom := try out.atoms.Intern("arguments")
+    _ = try out.atoms.Intern("this")
+    _ = try out.atoms.Intern("new.target")
     proto_atom := try out.atoms.Intern("__proto__")
     default_atom := try out.atoms.Intern("default")
     constructor_atom := try out.atoms.Intern("constructor")
@@ -516,7 +523,7 @@ Parser.New(a: &Arena, src: Source, opts: ParseOptions): ParseResultError!Parser 
     root_body.allow_super_call = opts.allow_super_call
     root_body.forbids_arguments = opts.in_class_field_init
     root_body.allow_return = src.goal == ParseGoal.FunctionGoal
-    var bodies := List[BodyBuilder].New(a)
+    var bodies := BodyBuilders.New(a)
     try bodies.Push(root_body)
 
     first_tok := try lex.NextToken(LexGoal.HashbangOrRegExp)
@@ -564,8 +571,8 @@ Parser.New(a: &Arena, src: Source, opts: ParseOptions): ParseResultError!Parser 
 }
 
 // Every body's record, by id: each builder's lists become the record's slices.
-FreezeBodies(a: &Arena, builders: mut List[BodyBuilder]): OutOfMemory![]BodyRecord from a *builders into a {
-    var out := List[BodyRecord].New(a)
+FreezeBodies(a: &Arena, builders: mut BodyBuilders): OutOfMemory![]BodyRecord from a *builders into a {
+    var out := try List[BodyRecord].WithCapacity(a, builders.Len())
     // Builders are by id, so popping them gives the records last id first.
     for b := builders.Pop() {
         try out.Push(b.Freeze())
@@ -577,13 +584,15 @@ FreezeBodies(a: &Arena, builders: mut List[BodyBuilder]): OutOfMemory![]BodyReco
 
 // Every class's private names, by id.
 FreezeClasses(a: &Arena, metas: &List[ClassMeta], decls: mut List[List[PrivateNameDecl]]): OutOfMemory![]ClassPrivateInfo from a *decls into a {
-    var out := List[ClassPrivateInfo].New(a)
+    var out := try List[ClassPrivateInfo].WithCapacity(a, metas.Len())
     for d := decls.Pop() {
         m := metas.Items()[decls.Len()]
         try out.Push(ClassPrivateInfo(
             class_id: m.class_id,
             parent_class_id: m.parent_class_id,
             owner_body_id: m.owner_body_id,
+            start_pos: m.start_pos,
+            end_pos: m.end_pos,
             decls: d.Done()[..],
         ))
     }
@@ -594,6 +603,8 @@ FreezeClasses(a: &Arena, metas: &List[ClassMeta], decls: mut List[List[PrivateNa
 
 // A class's place among the classes of the source.
 struct ClassMeta {
+    start_pos: u32
+    end_pos: u32
     class_id: u32
     parent_class_id: i32
     owner_body_id: u32
@@ -601,12 +612,12 @@ struct ClassMeta {
 
 // The body being parsed.
 Parser.CurBody(&self): &BodyBuilder from self {
-    return &self.bodies.Items()[self.cur_body_idx]
+    return self.bodies.At(self.cur_body_idx)
 }
 
 Parser.CurBodyMut(mut self): mut BodyBuilder from self {
     i := self.cur_body_idx
-    return mut self.bodies.ItemsMut()[i]
+    return self.bodies.AtMut(i)
 }
 
 // Records an early error found while parsing or analysing a body (ranked deterministically at completion).
@@ -623,7 +634,7 @@ Parser.ScratchPush(mut self, v: u32): OutOfMemory!void {
 // returns where they start; the scratch stack is back at `mark`.
 Parser.ScratchToExtra(mut self, mark: int): OutOfMemory!u32 {
     i := self.cur_body_idx
-    b := mut self.bodies.ItemsMut()[i]
+    b := self.bodies.AtMut(i)
     start := Trunc[u32](b.extra.Len())
     for v in self.scratch.Items()[mark..] {
         try b.extra.Push(v)

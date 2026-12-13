@@ -1,84 +1,72 @@
 # Code style
 
-This page defines how Mk code in Octavian is written and reviewed. It builds on [Mk's own style rules](https://github.com/zerodayokay/Mk-Lang/blob/main/doc/style.md) with rules specific to an embedded, garbage-collected JavaScript engine.
+An allocation can move an object. A getter can run JavaScript. A helper can finish a marking packet while the agent enters its final pause. Use comments and tests to tell the next reader which assumptions still hold at those points.
 
-There are two kinds of rule: **mechanical** rules checked automatically by tools, and **judged** rules upheld by authors and reviewers.
+## Keep each file focused
+
+Write the engine and shell in Mk. Keep each `.mk` file at or below 1,000 lines. Split by responsibility. A bytecode verifier and a bytecode printer can share definitions without sharing a source file.
+
+Follow [Mk's style guide](https://github.com/zerodayokay/Mk-Lang/blob/main/doc/style.md). Format the files you touched and check the full trees before merging.
 
 ```sh
-mk fix --canonical       # rewrite to canonical Mk forms
-mk fmt                   # format all files
-mk fmt --check engine    # check formatting without modifying files
-./oct_perimeter          # enforce unsafe perimeter and block ceilings
-./oct_lint               # enforce layering, GC root safety, lock table, and Io rules
+mk fmt ./engine/exec
+mk fmt --check engine
+mk fmt --check cmd
+mk fmt --check tools
 ```
 
-## 1. File headers and comments
+Use `mk fix --canonical` to apply Mk's canonical forms. Review the diff. Prefer `if` and `match` value arms, `for x in iter`, `e else { default }`, linear `FreeEach` and `Replace`, and `{e}` when formatting errors.
 
-Every source file starts with a header of three labelled parts:
+## Explain the invariant
 
-```go
-// Why: <the problem this file solves in one or two concise lines>
-// What: <the types, functions, and tables this file provides, by name>
-// How: <the implementation approach and any subtle invariants>
+Start each Mk file with a three-part header. This example describes the queue that holds jobs until a host checkpoint.
+
+```mk
+// Why: A job can outlive the stack frame that enqueued it.
+// What: The pending job queue and its root visitor.
+// How: The collector visits pending entries and the consumer clears each slot.
 ```
 
-Comment rules:
+Document exported functions, types and constants with `///`. Say who owns a returned value, how long it remains valid, which paths allocate and what an error means. Put the history of a change in the commit message. Keep issue numbers, plans and review notes out of source comments.
 
-- **Explain the code as it is.** Comments state invariants, algorithms, complexity bounds, or reasons the code itself cannot express.
-- **No history or tracking chatter.** Never cite issue numbers, tickets, plans, code reviews, or change history in source comments. Version control holds history.
-- **Cite specifications precisely.** ECMAScript algorithms cite the ECMA-262 section or abstract operation name and step numbers. Any intentional divergence from the specification is marked `// OCT: <reason>`.
-- **Document exported APIs.** Exported types, constants, and functions carry `///` doc comments stating behavior, error conditions, and allocation/lifetime rules concisely.
+When implementing a specification algorithm, name the abstract operation or section and the relevant steps. Mark an intentional divergence with `// OCT:` and a reason. Name each test after the behavior it checks. Put native tests in `tests_*.mk`.
 
-## 2. Mechanical rules
+## Root before calling out
 
-| Rule | Enforced by | What it requires |
-|---|---|---|
-| Formatting | `mk fmt --check` | Four-space indentation, canonical spacing, braces on opening line. |
-| Canonical forms | `mk fix --canonical` | Value arms (`if`/`match`), `for x in iter`, `e else { default }`, linear `FreeEach`/`Replace`, `{e}` error formatting. |
-| Unsafe perimeter | `oct_perimeter` | `unsafe`, `extern`, and `asm` appear only in `tools/perimeter/modules.txt` and never exceed `tools/perimeter/counts.txt`. |
-| Downward layering | `pkg.mk` + `oct_lint` | A workspace member imports only lower layers; modules within a member obey the layer DAG with zero upward imports. |
-| GC root safety | `oct_lint` | Never hold an unrooted `word.Value` or heap cell index across a call that may allocate or collect; root values in `runtime.Temps` (`ReserveTop`/`ReserveTopWith`) and reload after any potentially collecting call. |
-| Lock hierarchy | `oct_lint` | Every lock field or variable (`atomic.Spin`, `Mutex`, `RwLock`) carries `// lock <name>` matching a row of [doc/concurrency.md](concurrency.md#lock-hierarchy). |
-| `Io` isolation | `oct_lint` | `Io` appears only in `engine/api` and above (outside `tools/lint/io-allowed.txt`). |
-| Shared memory | `oct_lint` | All `SharedArrayBuffer` byte reads/writes route through `oct_heap.shared_mem`, never plain raw loads or mixed-width `Atomic[T]`. |
+A local `word.Value` can hold a reference to a moving heap cell. Treat every allocation, conversion, getter, proxy trap and call into JavaScript as a potential collection point.
 
-## 3. Judged rules
+1. Reserve VM stack slots with `runtime.ReserveTop` or `runtime.ReserveTopWith`. Use initialized slots for values that must stay alive during reservation.
+2. Pair the reservation with `defer runtime.Release(env, t)`.
+3. Reload from the live slot with `t.Load(&*env.vs, slot)` after any operation that might collect.
+4. Obtain a fresh byte view after a call that can move a string or detach or resize a buffer. A slice borrowed from the old storage can be stale.
 
-### Zero `unsafe` in engine core
+See [how collection works](./memory.md) for an example with two references to the same object. Hosts use [handles](./embedding-mk.md) for the same reason.
 
-Write parser, bytecode, interpreter, object model, built-in, GC algorithm, compiler, and public API code in safe Mk. Inside the 14 perimeter modules:
+## Keep dependencies one-way
 
-- Keep each `unsafe` block to the smallest possible expression or statement.
-- Write a reason string naming the exact safety invariant and where it is established:
+The [workspace manifest](../pkg.mk) declares the permitted dependencies. Import lower layers only. Lower layers reach compilers through hooks. Keep OS calls in `engine/platform` and pass state such as `&Arena`, `mut runtime.Env`, `&Cluster` and `Io` explicitly. Don't add mutable global state. The [Io allowlist](../tools/lint/io-allowed.txt) records the narrow exceptions below the API.
 
-```go
-unsafe "idx is bounds-checked against self.len and base is 8-byte aligned by Cage.Reserve" {
-    ...
-}
-```
+The core parser, interpreter, object model, collector algorithms, compilers and Mk API use safe Mk. Confine `unsafe`, `extern` and `asm` to the [perimeter](../tools/perimeter/modules.txt). Keep every unsafe expression small and give it a reason string naming the invariant and where the code establishes it. Use a safe library operation whenever possible. Raising a [ceiling](../tools/perimeter/counts.txt) or adding a module requires explicit review and justification.
 
-### Panic-free input handling
+## Make sharing explicit
 
-No JavaScript, TypeScript, JSX, RegExp, JSON, bytecode, snapshot, wire payload, CDP message, or C ABI call may trigger a panic.
+Each lock declaration has a `// lock <name>` comment and a matching entry in the [lock hierarchy](./concurrency.md#lock-hierarchy). For an atomic access, explain the memory order and the operation it pairs with. For relaxed access, explain why no additional ordering is needed.
 
-- Return explicit Mk errors or throw JavaScript exception values (`runtime.ThrowIn` / `word.Exc`) on malformed input, overflow, recursion depth exhaustion, or out-of-memory conditions.
-- Use `Panic(...)` or `.Must()` only on unreachable internal invariants off any untrusted input path, with a comment explaining why the invariant cannot fail.
+Use `oct_heap.shared_mem` for shared buffer bytes. Mixing ordinary reads with atomic writes, or combining overlapping atomics of different widths, can make a test pass on one architecture and fail on another.
 
-### Explicit context and zero hidden globals
+## Handle bad input
 
-- Pass state (`&Arena`, `mut runtime.Env`, `&Cluster`, `Io`) explicitly as arguments. Do not introduce unapproved module-level mutable state.
-- Direct OS calls belong exclusively in `engine/platform`.
+Source text, Wasm, JSON, regular expressions, cache bytes, snapshots, inspector messages and C API arguments can all be malformed. Return a status, an explicit Mk error or a JavaScript exception. Check length arithmetic, recursion and allocation failures.
 
-### Moving-GC root discipline
+Reserve `Panic` and `.Must()` for internal invariants. State why untrusted input cannot violate the invariant. A test that only checks valid input leaves that claim untested.
 
-`Halo` is a moving collector: any allocation or JavaScript call can evacuate nursery or old-space cells and invalidate raw cell indices.
+## Regenerate derived files
 
-- Reserve temporary VM-stack slots with `runtime.ReserveTop` / `runtime.ReserveTopWith` and `defer runtime.Release(env, t)`.
-- Always reload rooted values with `t.Load(&*env.vs, slot)` after any call that may allocate, invoke a getter/proxy, or trigger GC.
-- Never cache a raw `[]u8` slice over a JS string or `ArrayBuffer` across a call that may collect or run script.
+| File | Owner |
+| --- | --- |
+| [C header](../engine/capi/octavian.h) | `oct_header generate`, followed by `oct_header check` |
+| [Helios matchers](../engine/jit/helios/matcher.mk) | `oct_helios_rules --root .`, followed by `oct_helios_rules --check` |
+| [Compiler stamp](../cmd/octavian/version/version.mk) | `oct_ci stamp` after a change to `MK_VERSION` |
+| Package manifests | [Workspace layout](../tools/workspace/layout.py) |
 
-### File size and modularity
-
-- Keep each `.mk` source file focused on one concept and at most **1,000 lines**.
-- When a file grows to hold two distinct concerns, split it along clean module boundaries instead of letting god-files accumulate.
-- Keep tests (`tests_*.mk`) idiomatic and name every `test "..."` block after the exact behavior or invariant it checks.
+Ray's dispatch code is generated at compile time. Change the Spectrum definitions or generator and rebuild. Run the [verification commands](./building.md#before-merging) before submitting.

@@ -237,48 +237,18 @@ DifferenceInstantIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps, is_since: 
     if !GetOptionsObject(env, t, runtime.Arg(&*env, fp, 1), InstOptsSlot) {
         return word.Exc
     }
-    // 5-8. Read difference settings strictly alphabetically: largestUnit, roundingIncrement, roundingMode, smallestUnit.
-    var largest := GetTimeUnitOption(env, t, InstOptsSlot, "largestUnit", true, false) else {
-        return word.Exc
-    }
-    inc := GetRoundingIncrementOption(env, t, InstOptsSlot) else {
-        return word.Exc
-    }
-    mode := GetRoundingModeOption(env, t, InstOptsSlot, RoundingMode.Trunc) else {
-        return word.Exc
-    }
-    var smallest := GetTimeUnitOption(env, t, InstOptsSlot, "smallestUnit", false, false) else {
-        return word.Exc
-    }
-    if smallest == TemporalUnit.Unset {
-        smallest = TemporalUnit.Nanosecond
-    }
-    if largest == TemporalUnit.Unset || largest == TemporalUnit.Auto {
-        // LargerOfTwoTemporalUnits(smallestUnit, "second") -> smaller enum ordinal.
-        largest = if u8(smallest) < u8(TemporalUnit.Second) { smallest } else { TemporalUnit.Second }
-    }
-    if u8(largest) > u8(smallest) {
-        return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "smallestUnit cannot be larger than largestUnit")
-    }
-    max_inc: ?i64 = match smallest {
-        .Hour { some(24) }
-        .Minute { some(60) }
-        .Second { some(60) }
-        _ { some(1_000) }
-    }
-    if !ValidateTemporalRoundingIncrement(env, inc, max_inc, false) {
-        return word.Exc
-    }
+    settings := GetDifferenceSettings(env, t, InstOptsSlot,
+        TemporalUnit.Hour, TemporalUnit.Nanosecond, TemporalUnit.Second) else { return word.Exc }
     // Compute exact signed difference and round/balance without f64 math.
     raw_diff := if is_since {
         ns1.Sub(ns2) else { return runtime.InternalIn(env) }
     } else {
         ns2.Sub(ns1) else { return runtime.InternalIn(env) }
     }
-    rounded := RoundTimeDurationToIncrement(raw_diff, inc, smallest, mode) else {
+    rounded := RoundTimeDurationToIncrement(raw_diff, settings.inc, settings.smallest, settings.mode) else {
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Duration rounding out of range")
     }
-    bal := BalanceTimeDuration(rounded, largest) else {
+    bal := BalanceTimeDuration(rounded, settings.largest) else {
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Duration balance out of range")
     }
     dur := DurationRecord(
@@ -343,9 +313,6 @@ InstantRoundIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
         u := ParseTemporalUnit(b) else {
             return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Invalid Temporal rounding unit")
         }
-        if !IsTimeUnit(u) {
-            return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Unit is not valid for Temporal.Instant.prototype.round")
-        }
         smallest = u
     } else {
         if !GetOptionsObject(env, t, t.Load(&*env.vs, InstArgSlot), InstOptsSlot) {
@@ -357,9 +324,12 @@ InstantRoundIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
         mode = GetRoundingModeOption(env, t, InstOptsSlot, RoundingMode.HalfExpand) else {
             return word.Exc
         }
-        smallest = GetTimeUnitOption(env, t, InstOptsSlot, "smallestUnit", false, true) else {
+        smallest = GetTemporalUnitOption(env, t, InstOptsSlot, "smallestUnit", true) else {
             return word.Exc
         }
+    }
+    if !IsTimeUnit(smallest) {
+        return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Invalid unit for rounding a Temporal.Instant")
     }
     // 10. Validate increment divides NsPerDay / unitNs (`inclusive: true`).
     unit_ns := UnitNanoseconds(smallest) else {
@@ -417,11 +387,8 @@ InstantToStringIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value 
     mode := GetRoundingModeOption(env, t, InstOptsSlot, RoundingMode.Trunc) else {
         return word.Exc
     }
-    smallest := GetTimeUnitOption(env, t, InstOptsSlot, "smallestUnit", false, false) else {
+    smallest := GetTemporalUnitOption(env, t, InstOptsSlot, "smallestUnit", false) else {
         return word.Exc
-    }
-    if smallest == TemporalUnit.Hour {
-        return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "smallestUnit 'hour' is not valid in Temporal.Instant.prototype.toString")
     }
     tz_raw := GetOptionProperty(env, t, InstOptsSlot, "timeZone")
     if word.IsSentinel(tz_raw) {
@@ -435,6 +402,9 @@ InstantToStringIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value 
         tz_opt = some(tz)
     }
 
+    if smallest != TemporalUnit.Unset && u8(smallest) < u8(TemporalUnit.Minute) {
+        return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Invalid smallestUnit for Temporal string precision")
+    }
     sp := ResolveSecondsStringPrecision(smallest, frac)
     rounded := RoundTemporalInstant(ns, sp.increment, sp.unit, mode) else {
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Instant rounding overflow")

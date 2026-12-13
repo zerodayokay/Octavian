@@ -15,7 +15,7 @@ import std.build
 // `CellWriteBytes` for nursery/primitive cells (exact BR4 `InitValue` fallback on old-space spill with refs).
 // - Small arrays (<= 64 elements) and large arrays (> 64 elements, collected in 64-element nursery chunks) allocate their
 // final lattice store ONCE with exact `cap == count` and narrowest E5 kind, keeping arrays like `keys.json`'s
-// 2,000-object array (`8,024 <= 8,192` `MediumMaxBytes`) in the nursery with zero large-space promotion and writing
+// 2,000-object array (8,024 bytes) in the nursery with zero large-space promotion and writing
 // nursery/primitive stores via bulk `CellWriteBytes`.
 
 /// Writes little-endian 32-bit word `w` into `dst[off..off+4]`.
@@ -67,6 +67,20 @@ AllocFastObj16(env: mut runtime.Env, vt: &runtime.Temps, vbuf: []word.Value, vba
         rec := env.ss.GetShape(sid)
         // INVARIANT O1: fast JSON objects use ordinary shapes with 0 internal words and exact bucket inline_cap.
         Assert(rec.internal_words == 0 && u32(rec.inline_cap) == inline_cap && u32(rec.prop_count) == count)
+    }
+    if inline_cap == 4 {
+        var body := [u64(0), word.Undefined, word.Undefined, word.Undefined, word.Undefined]
+        for j in 0..count {
+            slot := vbase +% u64(j)
+            body[1 + Cast[int](j)] = if (ref_mask & (u64(1) << j)) != 0 {
+                vt.Load(&*env.vs, slot)
+            } else {
+                vbuf[Cast[int](slot)]
+            }
+        }
+        if fresh := runtime.TryFreshObject(env.s.c, &*env.s.bt, mut *env.s.nursery, mut *env.s.agent_cx, sid, &body) {
+            return fresh
+        }
     }
     var h := runtime.HeapOf(mut *env.s)
     idx := h.Alloc(size, sid, elements.KindPackedInt32) else {
@@ -299,6 +313,20 @@ Parser.MaterializeArray(
 ): word.Value {
     sid := self.ArrayRootShape(env) else {
         return word.Exc
+    }
+    if count != 0 && count == cap && count <= u32(runtime.SmallArraySlots) {
+        var values: [runtime.SmallArraySlots]word.Value = [word.Undefined; runtime.SmallArraySlots]
+        for j in 0..count {
+            slot := vbase +% u64(j)
+            values[Cast[int](j)] = if (ref_mask & (u64(1) << j)) != 0 {
+                self.val_temps.Load(&*env.vs, slot)
+            } else {
+                self.val_buf[Cast[int](slot)]
+            }
+        }
+        if fresh := runtime.TryFreshPackedArray(env.s.c, &*env.s.bt, mut *env.s.nursery, mut *env.s.agent_cx, sid, values[..Cast[int](count)]) {
+            return fresh
+        }
     }
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)

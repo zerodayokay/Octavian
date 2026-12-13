@@ -46,6 +46,22 @@ export struct PrivateNameDecl {
     export pos: u32
 }
 
+/// A private identifier inherited by direct eval, before interning.
+export struct EvalPrivateName {
+    /// The identifier without its leading hash.
+    export name: str
+    /// The lexical function's private capture slot.
+    export capture: u32
+}
+
+/// An outer private name expressed in the parsed unit's atom space.
+export struct EvalPrivateBinding {
+    /// The identifier atom in the eval source.
+    export atom: u32
+    /// The slot in the caller closure containing its private identity.
+    export capture: u32
+}
+
 /// Private identifier reference inside a class body or nested body.
 export struct PrivateNameUse {
     /// Atom id of the private name (without `#`).
@@ -64,6 +80,10 @@ export struct ClassPrivateInfo {
     export parent_class_id: i32
     /// Owning body id.
     export owner_body_id: u32
+    /// Byte range from the class keyword through the closing brace.
+    export start_pos: u32
+    /// Exclusive end of the class definition in the source text.
+    export end_pos: u32
     /// Declared private names in this class.
     export decls: []PrivateNameDecl
 }
@@ -122,6 +142,14 @@ export struct BodyRecord {
     export uses_super_prop: bool
     /// True iff `super(...)` appears in this body.
     export uses_super_call: bool
+    /// Direct eval inherits the syntactic context of the enclosing non-arrow.
+    export allow_new_target: bool
+    /// A method or class initializer permits SuperProperty references.
+    export allow_super_prop: bool
+    /// A derived constructor permits SuperCall.
+    export allow_super_call: bool
+    /// Class field initializers and static blocks ban references to arguments.
+    export forbids_arguments: bool
     /// True iff a direct `eval(...)` call appears directly in this body.
     export has_direct_eval: bool
     /// True iff a sloppy direct `eval(...)` call appears directly in this body.
@@ -402,7 +430,7 @@ export struct NameResolution {
     /// True iff the binding is a named function expression's own name (DeclKind.FunctionName): immutable, but a
     /// sloppy write to it does nothing (15.2.5 step 3's non-strict immutable binding).
     export is_fn_name: bool
-    /// Body index that declared the resolved binding (`-1` for `Global`/`Dynamic`).
+    /// Body index that declared the resolved binding, or -1 for an unresolved name.
     export decl_body_id: i32
     /// Declaration kind of the resolved binding (`DeclKind.Var` for `Global`/`Dynamic`).
     export decl_kind: DeclKind
@@ -452,6 +480,8 @@ export struct BodyScope {
 
 /// Complete output of parsing, early-error checking, and scope analysis for a compilation unit.
 export view struct ParseUnit {
+    /// The bytes indexed by node spans and the line table, including eval whitespace.
+    export source_bytes: []u8
     /// Interned identifier/property atoms.
     export atoms: AtomTable
     /// Decoded literal values.
@@ -462,6 +492,8 @@ export view struct ParseUnit {
     export bodies: []BodyRecord
     /// Class private-name declaration records across the unit.
     export classes: []ClassPrivateInfo
+    /// The private environment inherited by direct eval, empty for other goals.
+    export eval_privates: []EvalPrivateBinding
     /// Per-function-body scope & closure analysis results (1:1 with `bodies`).
     export scopes: []BodyScope
     /// All diagnostics collected across all phases.
@@ -503,4 +535,11 @@ export BodyScope.ResolutionOf(&self, node_idx: u32): ?NameResolution {
         return none
     }
     return some(self.resolutions[int(ri)])
+}
+
+/// Statement indices in a parsed body's top-level Program.
+export BodyRecord.ProgramItems(&self): []u32 from self {
+    span := int(self.nodes[0].a)
+    len := int(self.extra[span])
+    return self.extra[span + 1..span + 1 + len]
 }

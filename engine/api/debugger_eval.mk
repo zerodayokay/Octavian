@@ -446,11 +446,8 @@ export StopCpuProfilerJsonMeta(env: &runtime.Env, meta: mut DebugSessionMeta, a:
     var syms := profiler.CodeSymbolTable.New(a)
     for rec in meta.scripts.Items() {
         u := meta.ScriptUrl(&rec)
-        var fi: u32 = rec.fn_start
-        end_fn := rec.fn_start +% rec.fn_count
-        for fi < end_fn {
+        for fi in meta.ScriptFunctions(&rec) {
             syms.RegisterFnUrl(fi, u) else {}
-            fi = fi +% 1
         }
     }
     cl := env.s.Cells()
@@ -581,19 +578,4 @@ export GetPinnedDebugObject(env: &runtime.Env, pin: u64): word.Value {
 /// Releases a generation-tagged pinned CDP `RemoteObject` handle.
 export ReleaseDebugObject(env: mut runtime.Env, pin: u64) {
     _ = runtime.UnpinJobRootGen(env, pin)
-}
-
-/// Pins `val` strongly in `self.env.jobs` for CDP `RemoteObject.objectId`.
-export Inside.PinDebugObject(mut self, val: word.Value): ?u64 {
-    return runtime.PinJobRootGen(mut self.env, val)
-}
-
-/// Reads a generation-tagged pinned CDP `RemoteObject` by handle on `Inside`.
-export Inside.GetPinnedDebugObject(&self, pin: u64): word.Value {
-    return runtime.GetPinnedJobRootGen(&self.env, pin)
-}
-
-/// Releases a generation-tagged pinned CDP `RemoteObject` handle on `Inside`.
-export Inside.ReleaseDebugObject(mut self, pin: u64) {
-    _ = runtime.UnpinJobRootGen(mut self.env, pin)
 }

@@ -1,4 +1,5 @@
 import oct_front.lumen
+import oct_heap.cage
 import oct_heap.roots
 import oct_heap.stack
 import oct_heap.trusted
@@ -49,6 +50,18 @@ export Call(env: mut Env, f: word.Value, this: word.Value, args: []word.Value): 
     return Invoke(env, f, this, word.Undefined, args, NoRun, false)
 }
 
+/// Call the JavaScript receiver of Function.prototype.call. Its frame
+/// already roots and stores the complete argument list. Skip the first
+/// argument (thisArg) and let the normal dispatcher check callability.
+export CallFromNativeFrame(env: mut Env, fp: u64): word.Value {
+    n := ArgCount(&*env, fp)
+    argc := if n > 0 { n -% 1 } else { u32(0) }
+    first := Trunc[u32](stack.CellArgsBase - stack.CellThis) +% 1
+    run := ArgRun(fp: fp, first: first, count: argc)
+    RayRt.Cov(&*env.s.agent_cx, CovCall)
+    return Invoke(env, ThisArg(&*env, fp), Arg(&*env, fp, 0), word.Undefined, &NoArgs, run, false)
+}
+
 // ECMA-262 7.3.14 Construct (sec-construct)
 /// Constructs with `f`, `args` and `new_target` (`f` itself when the caller has no other): the new object, or EXC
 /// or TERM with `cx.pending` set.
@@ -89,6 +102,28 @@ export const NoRun: ArgRun = ArgRun(fp: 0, first: 0, count: 0)
 // The shared body of Call and Construct: resolve the bound chain (ECMA-262 10.4.1.1 and 10.4.1.2, a loop), push the
 // target's frame with the bound arguments then `args` and `run` (CT1), and run it by kind.
 Invoke(env: mut Env, f: word.Value, this: word.Value, new_target: word.Value, args: []word.Value, run: ArgRun, construct: bool): word.Value {
+    // Direct JS calls reserve their frame (or traced constructor arguments)
+    // before any operation can collect. Bound functions still need Resolve.
+    if NativeRoom(env.s.agent_cx.stack_limit, tuning.RecursionReserveBytes) {
+        k := Classify(&*env, f, construct)
+        ordinary := Resolved(target: f, kind: k, this: this, new_target: if construct { new_target } else { word.Undefined }, levels: 0, extra: 0)
+        match k {
+            Kind.Compiled(fn_index, entry) {
+                if env.tier.IsSome() && !env.pk.Has(InterruptStepBit) {
+                    if construct { return ConstructCompiled(env, f, &ordinary, args, run, fn_index, entry) }
+                    return EnterJit(env, &ordinary, args, run, fn_index, entry)
+                }
+                return CallRay(env, f, &ordinary, args, run, fn_index, entry.Arity(), entry.Regs(), construct)
+            }
+            Kind.Native(fn_index) {
+                return CallNative(env, f, &ordinary, args, run, fn_index, construct)
+            }
+            Kind.Ray(fn_index, arity, regs) {
+                return CallRay(env, f, &ordinary, args, run, fn_index, arity, regs, construct)
+            }
+            _ {}
+        }
+    }
     f_r := elements.PushWordRoot(env.root_scope, f)
     defer f_r.Pop()
     this_r := elements.PushWordRoot(env.root_scope, this)
@@ -113,6 +148,9 @@ InvokeResolved(env: mut Env, f: word.Value, r: &Resolved, args: []word.Value, ru
             return ThrowIn(env, ErrorKind.TypeError, if construct { "not a constructor" } else { "not a function" })
         }
         Kind.ClassCall {
+            // A class used as a function throws after entering the callee realm.
+            prev := SwitchEnvToCalleeRealm(env, r.target)
+            defer RestoreEnvFromCalleeRealm(env, prev)
             return ThrowIn(env, ErrorKind.TypeError, "class constructor cannot be invoked without 'new'")
         }
         Kind.Ray(fn_index, arity, regs) {
@@ -151,14 +189,13 @@ InvokeResolved(env: mut Env, f: word.Value, r: &Resolved, args: []word.Value, ru
 Resolve(env: mut Env, f: word.Value, this: word.Value, new_target: word.Value, construct: bool): vm.Error!Resolved {
     var r := Resolved(target: f, kind: Kind.NotCallable, this: this, new_target: new_target, levels: 0, extra: 0)
     for {
-        r.kind = Classify(env, r.target, construct)
+        r.kind = Classify(&*env, r.target, construct)
         match r.kind {
             Kind.Bound {}
             Kind.Compiled(fn_index, entry) {
                 // Keep bound-function chains, stepping agents (`InterruptStepBit`), and no-tier environments on Ray.
-                // For `[[Construct]]`, enter compiled Tier 2 Helios (`O1`/`O2`) directly (`W4B`), while keeping Tier 1
-                // Glint constructors on Ray where `$pnone` inline `FastSetNamedHit` avoids Glint's `GenericOp` overhead.
-                if r.levels != 0 || env.tier.IsNone() || env.pk.Has(InterruptStepBit) || (construct && entry.Kind() == trusted.CodeKindFnGlint) {
+                // A Glint entry can also dispatch an agent-local Helios body.
+                if r.levels != 0 || env.tier.IsNone() || env.pk.Has(InterruptStepBit) {
                     r.kind = Kind.Ray(fn_index: fn_index, arity: entry.Arity(), regs: entry.Regs())
                 }
                 return r
@@ -213,29 +250,27 @@ export TryPushRayCall(env: mut Env, f: word.Value, this: word.Value, args: []wor
 }
 
 /// What `f` is for a [[Call]] (or a [[Construct]], `construct`): one shape read, and for a function one entry read.
-Classify(env: mut Env, f: word.Value, construct: bool): Kind {
+Classify(env: &Env, f: word.Value, construct: bool): Kind {
     if !word.IsObject(f) {
         return Kind.NotCallable
     }
-    f_r := elements.PushWordRoot(env.root_scope, f)
-    defer f_r.Pop()
-    var h := HeapOf(mut *env.s)
-    o := LookObj(&h, env.ss, word.RefIndex(f_r.Get()))
-    t := o.rec.instance_type
+    object := env.s.bt.ReadCell(env.s.c, word.RefIndex(f), cage.ObjectHeaderBytes) else { return Kind.NotCallable }
+    rec := env.ss.GetShape(object.U32(cage.OffShapeId))
+    t := rec.instance_type
     if t == cell.InstanceProxy {
         if construct {
-            if (o.rec.flags & shape.ShapeFlagConstructor) == 0 {
+            if (rec.flags & shape.ShapeFlagConstructor) == 0 {
                 return Kind.NotCallable
             }
             return Kind.Proxy
         }
-        if (o.rec.flags & shape.ShapeFlagCallable) == 0 && !IsCallable(env, f_r.Get()) {
+        if (rec.flags & shape.ShapeFlagCallable) == 0 && !CallableTarget(env, f) {
             return Kind.NotCallable
         }
         return Kind.Proxy
     }
     need := if construct { shape.ShapeFlagConstructor } else { shape.ShapeFlagCallable }
-    if (o.rec.flags & need) == 0 {
+    if (rec.flags & need) == 0 {
         return Kind.NotCallable
     }
     if t == cell.InstanceBoundFunction {
@@ -248,10 +283,11 @@ Classify(env: mut Env, f: word.Value, construct: bool): Kind {
     if !construct && t == cell.InstanceClassConstructor {
         return Kind.ClassCall
     }
-    idx := closure.FunctionIndex(&h, word.RefIndex(f_r.Get()))
+    fn_cell := object.Resize(closure.OffCaptureCount) else { return Kind.Internal }
+    idx := fn_cell.U32(closure.OffFunctionIndex)
     // SharedStruct constructors always carry `env.natives.ScopeIndex()` as their function index (`shared_struct.mk`);
     // gate the extra shape/capture check so regular JS and native calls skip `SharedStructShapeOfCtor` (`O09`).
-    if idx == env.natives.ScopeIndex() && SharedStructShapeOfCtor(&*env, f_r.Get()).IsSome() {
+    if idx == env.natives.ScopeIndex() && SharedStructShapeOfCtor(env, f).IsSome() {
         return Kind.SharedStruct
     }
     e := env.code.GetFunction(idx) else {
@@ -278,13 +314,14 @@ Classify(env: mut Env, f: word.Value, construct: bool): Kind {
 // else 0), writes the bound arguments then `args` then `run` into it (CT1.1: before any safepoint), and returns its
 // base; EXC with a RangeError pending when the depth or the VM stack refuses it (CT1.6, CT1.7).
 PushCallee(env: mut Env, f: word.Value, r: &Resolved, args: []word.Value, run: ArgRun, fn_index: u32, arity: u16, regs: u16, return_state: u64): ?u64 {
-    f_r := elements.PushWordRoot(env.root_scope, f)
-    defer f_r.Pop()
     argc := r.extra +% Cast[u64](args.Len()) +% u64(run.count)
     if argc > u64(MaxArgs) {
         _ = ThrowIn(env, ErrorKind.RangeError, "too many arguments")
         return none
     }
+    // Only a bound prefix needs the outer function after the push.
+    bound := elements.PushWordRoot(env.root_scope, if r.extra != 0 { f } else { word.Undefined })
+    defer bound.Pop()
     fp := env.s.agent_cx.vm_sp
     callee_realm_addr := CalleeRealmAddr(env, r.target)
     frame := CallFrame(
@@ -301,7 +338,9 @@ PushCallee(env: mut Env, f: word.Value, r: &Resolved, args: []word.Value, run: A
     if word.IsSentinel(PushIn(env, &frame)) {
         return none
     }
-    WriteBoundArgs(env, f_r.Get(), r, fp)
+    if r.extra != 0 {
+        WriteBoundArgs(env, bound.Get(), r, fp)
+    }
     RjeWriteArgs(mut *env.vs, fp, r.extra, args, run)
     return some(fp)
 }
@@ -309,13 +348,12 @@ PushCallee(env: mut Env, f: word.Value, r: &Resolved, args: []word.Value, run: A
 // Returns the trusted-space realm record address for callable `target` (CT12.1), reading its owning realm id from
 // `closure.OffFunctionRealm` when installed and syncing `env.realm` if it belongs to another peer realm of this agent.
 CalleeRealmAddr(env: mut Env, target: word.Value): uint {
-    if !word.IsObject(target) {
+    if env.realm.SecondaryRealmCount() == 0 || !word.IsObject(target) {
         return env.s.agent_cx.realm
     }
     f_idx := word.RefIndex(target)
-    var h := HeapOf(mut *env.s)
-    rid := closure.FunctionRealmId(&h, f_idx)
-    if rid == 0 || rid == env.realm.Id() {
+    rid := FunctionOwner(&*env, f_idx)
+    if rid == env.realm.Id() {
         return env.s.agent_cx.realm
     }
     if env.realm.HasRealm(rid) {
@@ -330,13 +368,16 @@ CalleeRealmAddr(env: mut Env, target: word.Value): uint {
 
 // Restores `env.realm` and `env.global_object` when a cross-realm closure call finishes (`CT12.5`).
 SwitchEnvToCalleeRealm(env: mut Env, target: word.Value): ?u32 {
-    if !word.IsObject(target) {
+    if env.realm.SecondaryRealmCount() == 0 || !word.IsObject(target) {
         return none
     }
     f_idx := word.RefIndex(target)
-    var h := HeapOf(mut *env.s)
-    rid := closure.FunctionRealmId(&h, f_idx)
-    if rid == 0 || rid == env.realm.Id() || !env.realm.HasRealm(rid) {
+    rid := FunctionOwner(&*env, f_idx)
+    return SwitchToFunctionRealm(env, rid)
+}
+
+SwitchToFunctionRealm(env: mut Env, rid: u32): ?u32 {
+    if rid == env.realm.Id() || !env.realm.HasRealm(rid) {
         return none
     }
     if env.realm.Subspace() == 0 {
@@ -420,64 +461,6 @@ WriteBoundArgs(env: mut Env, f: word.Value, r: &Resolved, fp: u64) {
     }
 }
 
-FillProxyArgs(env: mut Env, f: word.Value, r: &Resolved, args: []word.Value, run: ArgRun, out: mut []word.Value) {
-    var at := r.extra
-    var b := f
-    for _ in 0..r.levels {
-        var h := HeapOf(mut *env.s)
-        bi := word.RefIndex(b)
-        list := exotic.BoundArguments(&h, bi)
-        at = at -% u64(list.len)
-        for j in 0..list.len {
-            v := elements.ReadSlot(&h, &list, j) else { word.Undefined }
-            out[Cast[int](at +% u64(j))] = v
-        }
-        b = exotic.BoundTarget(&h, bi)
-    }
-    off := Cast[int](r.extra)
-    for j in 0..args.Len() {
-        out[off + j] = args[j]
-    }
-    run_off := off + args.Len()
-    for j in 0..u64(run.count) {
-        out[run_off + Cast[int](j)] = env.vs.ReadReg(run.fp, run.first +% Trunc[u32](j))
-    }
-}
-
-CallProxy(env: mut Env, f: word.Value, r: &Resolved, args: []word.Value, run: ArgRun, construct: bool): word.Value {
-    if r.levels == 0 && run.count == 0 {
-        if construct {
-            return ProxyConstructHook(env, r.target, args, r.new_target)
-        }
-        return ProxyCallHook(env, r.target, r.this, args)
-    }
-    total := r.extra +% Cast[u64](args.Len()) +% u64(run.count)
-    if total > u64(MaxArgs) {
-        return ThrowIn(env, ErrorKind.RangeError, "Maximum call stack size exceeded")
-    }
-    n := Cast[int](total)
-    if n <= 64 {
-        var stack_buf: [64]word.Value = [word.Undefined; 64]
-        FillProxyArgs(env, f, r, args, run, mut stack_buf[0..n])
-        if construct {
-            return ProxyConstructHook(env, r.target, stack_buf[0..n], r.new_target)
-        }
-        return ProxyCallHook(env, r.target, r.this, stack_buf[0..n])
-    }
-    var sc := env.scratch.Sub() else {
-        return InternalIn(env)
-    }
-    defer sc.Free()
-    buf := sc.Slice[word.Value](n) else {
-        return Fault(env, OutOfMemory)
-    }
-    FillProxyArgs(env, f, r, args, run, buf)
-    if construct {
-        return ProxyConstructHook(env, r.target, buf[..], r.new_target)
-    }
-    return ProxyCallHook(env, r.target, r.this, buf[..])
-}
-
 // ECMA-262 10.2.1 [[Call]] and 10.2.2 [[Construct]] of an ECMAScript function object (sec-ecmascript-function-
 // objects-call-thisargument-argumentslist, sec-ecmascript-function-objects-construct-argumentslist-newtarget), Ray's
 // side: the frame is pushed, the prologue run and the body run through Ray's entry (03 4.1.2 step 3).
@@ -504,38 +487,58 @@ CallRay(env: mut Env, f: word.Value, r: &Resolved, args: []word.Value, run: ArgR
     }
     // [[Construct]] allocates thisArgument before the push: F, the target and newTarget wait in temporaries across it,
     // and thisArgument across the body, read back after Run's pop).
-    // OCT: `args`, a caller's list, is held across the allocation; script's `new` passes its arguments in `run`.
-    t := ReserveTopWith(env, &[f, r.target, r.new_target, word.Undefined]) else {
+    // Reflect.construct and spread calls may supply a native slice. Root that
+    // slice through prototype getters and field initializers just like compiled
+    // construction. Register runs remain in their caller's traced frame.
+    t := ReserveTopWith2(env, &[f, r.target, r.new_target, word.Undefined], args) else {
         return word.Exc
     }
     defer Release(env, t)
-    return ConstructRay(env, &t, r, args, run, fn_index, arity, regs, &ray)
+    return ConstructRay(env, &t, r, args.Len(), run, fn_index, arity, regs, &ray)
+}
+
+// ECMA-262 10.2.2 [[Construct]] steps 4-11. Return from the callee's
+// context before validating its result. The popped frame still holds this
+// until another call, so copy it immediately into the caller's traced slot.
+RunDerivedBody(env: mut Env, t: &Temps, r: &Resolved, nargs: int, run: ArgRun, fn_index: u32, arity: u16, regs: u16, ray: &RayEntry): word.Value {
+    prev := SwitchEnvToCalleeRealm(env, t.Load(&*env.vs, 1))
+    defer RestoreEnvFromCalleeRealm(env, prev)
+    var rr := *r
+    rr.target = t.Load(&*env.vs, 1)
+    rr.new_target = t.Load(&*env.vs, 2)
+    rr.this = closure.TdzSpecial
+    fp := PushCalleeTemps(env, &rr, t, nargs, run, fn_index, arity, regs) else {
+        return word.Exc
+    }
+    Prologue(mut *env.vs, fp, arity, regs, Trunc[u32](env.vs.ReadFrameCell(fp, stack.CellArgc)))
+    res := ray.RunIn(env, fp, 0)
+    if !word.IsUndefined(res) {
+        return res
+    }
+    // Save the binding, including an uninitialized one. ConstructRay
+    // tests it after restoring the caller's realm (10.2.2 step 15).
+    ctx := ContextOf(&*env, fp)
+    var bound_this := ReceiverBinding(env, fp, &ctx)
+    if ctx.SharedThis() {
+        bound_this = LoadCellIn(env, bound_this, false)
+    }
+    if word.IsSentinel(bound_this) {
+        return bound_this
+    }
+    t.Store(mut *env.vs, 3, bound_this)
+    return word.Undefined
 }
 
 // CallRay's [[Construct]] with F, the target, newTarget and thisArgument in temporaries 0 to 3 of `t`.
-ConstructRay(env: mut Env, t: &Temps, r: &Resolved, args: []word.Value, run: ArgRun, fn_index: u32, arity: u16, regs: u16, ray: &RayEntry): word.Value {
+ConstructRay(env: mut Env, t: &Temps, r: &Resolved, nargs: int, run: ArgRun, fn_index: u32, arity: u16, regs: u16, ray: &RayEntry): word.Value {
     var is_derived := false
     if img := env.code.States().Verified(fn_index) {
         if info := lumen.ImageFunction(img.Bytes()) {
             is_derived = info.kind == lumen.FunctionKind.DerivedCtor
         }
     }
-    prev_realm := SwitchEnvToCalleeRealm(env, t.Load(&*env.vs, 1))
-    defer RestoreEnvFromCalleeRealm(env, prev_realm)
     if is_derived {
-        // ECMA-262 10.2.2 [[Construct]] derived branch: `this` starts unbound (`TdzSpecial`) until `super()`.
-        var rr := *r
-        rr.target = t.Load(&*env.vs, 1)
-        rr.new_target = t.Load(&*env.vs, 2)
-        rr.this = closure.TdzSpecial
-        callee_f := t.Load(&*env.vs, 0)
-        fp := PushCallee(env, callee_f, &rr, args, run, fn_index, arity, regs, 0) else {
-            return word.Exc
-        }
-        Prologue(mut *env.vs, fp, arity, regs, Trunc[u32](env.vs.ReadFrameCell(fp, stack.CellArgc)))
-        res := ray.RunIn(env, fp, 0)
-        // Read frame's `r0` immediately after pop (no allocation occurred since `Return` popped `fp`).
-        bound_this := env.vs.ReadReg(fp, 0)
+        res := RunDerivedBody(env, t, r, nargs, run, fn_index, arity, regs, ray)
         if word.IsSentinel(res) || word.IsObject(res) {
             return res
         }
@@ -545,14 +548,18 @@ ConstructRay(env: mut Env, t: &Temps, r: &Resolved, args: []word.Value, run: Arg
         if !word.IsUndefined(res) {
             return ThrowIn(env, ErrorKind.TypeError, "Derived constructors may only return object or undefined")
         }
+        bound_this := t.Load(&*env.vs, 3)
         if closure.IsTdz(bound_this) {
             return ThrowIn(env, ErrorKind.ReferenceError, "Must call super constructor in derived class before accessing 'this' or returning from derived constructor")
         }
         return bound_this
     }
+    prev_realm := SwitchEnvToCalleeRealm(env, t.Load(&*env.vs, 1))
+    defer RestoreEnvFromCalleeRealm(env, prev_realm)
     // 10.2.2 3. If kind is base: a. Let thisArgument be ? OrdinaryCreateFromConstructor(newTarget,
     // "%Object.prototype%").
-    this := OrdinaryCreateFromConstructor(env, t.Load(&*env.vs, 2), realm.IntrinsicId.ObjectProto)
+    width := ReceiverCapacity(env, fn_index, arity)
+    this := CreateReceiver(env, t.Load(&*env.vs, 2), realm.IntrinsicId.ObjectProto, width)
     if word.IsSentinel(this) {
         return this
     }
@@ -566,7 +573,7 @@ ConstructRay(env: mut Env, t: &Temps, r: &Resolved, args: []word.Value, run: Arg
     rr.target = t.Load(&*env.vs, 1)
     rr.new_target = t.Load(&*env.vs, 2)
     rr.this = t.Load(&*env.vs, 3)
-    fp := PushCallee(env, t.Load(&*env.vs, 0), &rr, args, run, fn_index, arity, regs, 0) else {
+    fp := PushCalleeTemps(env, &rr, t, nargs, run, fn_index, arity, regs) else {
         return word.Exc
     }
     Prologue(mut *env.vs, fp, arity, regs, Trunc[u32](env.vs.ReadFrameCell(fp, stack.CellArgc)))
@@ -596,24 +603,24 @@ ConstructCompiled(
     fn_index: u32,
     entry: trusted.CodeTableEntry,
 ): word.Value {
+    if NeedsRayConstructor(&*env, fn_index, entry) {
+        return CallRay(env, f, r, args, run, fn_index, entry.Arity(), entry.Regs(), true)
+    }
     t := ReserveTopWith2(env, &[f, r.target, r.new_target, word.Undefined], args) else {
         return word.Exc
     }
     defer Release(env, t)
-    var is_derived := false
-    if img := env.code.States().Verified(fn_index) {
-        if info := lumen.ImageFunction(img.Bytes()) {
-            is_derived = info.kind == lumen.FunctionKind.DerivedCtor
-        }
-    }
-    if is_derived {
-        return CallRay(env, t.Load(&*env.vs, 0), r, args, run, fn_index, entry.Arity(), entry.Regs(), true)
-    }
     nargs := args.Len()
     prev_realm := SwitchEnvToCalleeRealm(env, t.Load(&*env.vs, 1))
     defer RestoreEnvFromCalleeRealm(env, prev_realm)
     // 10.2.2 3.a. Let thisArgument be ? OrdinaryCreateFromConstructor(newTarget, "%Object.prototype%").
-    this := OrdinaryCreateFromConstructor(env, t.Load(&*env.vs, 2), realm.IntrinsicId.ObjectProto)
+    width := ReceiverCapacity(env, fn_index, entry.Arity())
+    if env.jobs.record_ctor.count != 0 && r.levels == 0 {
+        if fresh := CopyRecord(env, &t, nargs, run, width) {
+            return fresh
+        }
+    }
+    this := CreateReceiver(env, t.Load(&*env.vs, 2), realm.IntrinsicId.ObjectProto, width)
     if word.IsSentinel(this) {
         return this
     }
@@ -632,7 +639,8 @@ ConstructCompiled(
     }
     k := cur_e.Kind()
     var res := word.Undefined
-    if env.tier.IsSome() && (k == trusted.CodeKindFnHeliosO1 || k == trusted.CodeKindFnHeliosO2) {
+    if env.tier.IsSome() && !env.pk.Has(InterruptStepBit) &&
+        (k == trusted.CodeKindFnGlint || k == trusted.CodeKindFnHeliosO1 || k == trusted.CodeKindFnHeliosO2) {
         res = EnterJitConstruct(env, &t, nargs, run, fn_index, cur_e)
     } else {
         ray := env.ray else {
@@ -641,7 +649,7 @@ ConstructCompiled(
         if env.code.States().Verified(fn_index).IsNone() {
             return InternalIn(env)
         }
-        fp := PushCalleeTemps(env, t.Load(&*env.vs, 0), &rr, &t, nargs, run, fn_index, cur_e.Arity(), cur_e.Regs()) else {
+        fp := PushCalleeTemps(env, &rr, &t, nargs, run, fn_index, cur_e.Arity(), cur_e.Regs()) else {
             return word.Exc
         }
         Prologue(mut *env.vs, fp, cur_e.Arity(), cur_e.Regs(), Trunc[u32](env.vs.ReadFrameCell(fp, stack.CellArgc)))
@@ -650,24 +658,31 @@ ConstructCompiled(
     if word.IsSentinel(res) || word.IsObject(res) {
         return res
     }
+    if env.jobs.record_ctor.count != 0 && r.levels == 0 {
+        if guard := LearnRecordShape(&*env, t.Load(&*env.vs, 3), fn_index, width) {
+            env.jobs.record_ctor.guard = guard
+        }
+    }
     return t.Load(&*env.vs, 3)
 }
 
+// Constructor temporaries hold the function, target, new target and receiver first.
+const CtorArgsFirst: u64 = 4
+
 // Writes `t[4..4+nargs]` followed by `run` into callee frame `fp` (reads GC-relocated words straight from `env.vs`).
-WriteArgsFromTemps(vs: mut stack.VmStack, fp: u64, t: &Temps, nargs: int, run: ArgRun) {
+WriteArgsFromTemps(vs: mut stack.VmStack, fp: u64, extra: u64, t: &Temps, nargs: int, run: ArgRun) {
     for i in 0..nargs {
-        vs.WriteFrameCell(fp, stack.CellArgsBase +% Cast[u64](i), t.Load(&*vs, 4 +% Cast[u64](i)))
+        vs.WriteFrameCell(fp, stack.CellArgsBase +% extra +% Cast[u64](i), t.Load(&*vs, CtorArgsFirst +% Cast[u64](i)))
     }
-    at := stack.CellArgsBase +% Cast[u64](nargs)
+    at := stack.CellArgsBase +% extra +% Cast[u64](nargs)
     for j in 0..run.count {
         vs.WriteFrameCell(fp, at +% u64(j), vs.ReadReg(run.fp, run.first +% j))
     }
 }
 
-// Fallback Ray frame push reading rooted `args` from `t[4..4+nargs]` when a constructor demotes to Ray during setup.
-PushCalleeTemps(env: mut Env, f: word.Value, r: &Resolved, t: &Temps, nargs: int, run: ArgRun, fn_index: u32, arity: u16, regs: u16): ?u64 {
-    _ = f
-    argc := Cast[u64](nargs) +% u64(run.count)
+// Push a Ray constructor frame, including any inner-to-outer bound argument prefix.
+PushCalleeTemps(env: mut Env, r: &Resolved, t: &Temps, nargs: int, run: ArgRun, fn_index: u32, arity: u16, regs: u16): ?u64 {
+    argc := r.extra +% Cast[u64](nargs) +% u64(run.count)
     if argc > u64(MaxArgs) {
         _ = ThrowIn(env, ErrorKind.RangeError, "too many arguments")
         return none
@@ -687,7 +702,8 @@ PushCalleeTemps(env: mut Env, f: word.Value, r: &Resolved, t: &Temps, nargs: int
     if word.IsSentinel(PushIn(env, &frame)) {
         return none
     }
-    WriteArgsFromTemps(mut *env.vs, fp, t, nargs, run)
+    WriteBoundArgs(env, t.Load(&*env.vs, 0), r, fp)
+    WriteArgsFromTemps(mut *env.vs, fp, r.extra, t, nargs, run)
     return some(fp)
 }
 
@@ -732,7 +748,7 @@ EnterJitConstruct(
         realm: callee_realm,
     )
     WriteCalleeFrame(mut *env.s.agent_cx, mut *env.vs, fp, bytes, &frame)
-    WriteArgsFromTemps(mut *env.vs, fp, t, nargs, run)
+    WriteArgsFromTemps(mut *env.vs, fp, 0, t, nargs, run)
     res := hooks.Enter(env, Trunc[uint](entry.EntryAddr()), fp)
     env.s.agent_cx.vm_sp = marker
     env.s.agent_cx.lumen_fp = caller_fp
@@ -755,7 +771,7 @@ CallNative(env: mut Env, f: word.Value, r: &Resolved, args: []word.Value, run: A
     fp := PushCallee(env, f, &rr, args, run, fn_index, 0, 0, 0) else {
         return word.Exc
     }
-    res := native(env, fp)
+    res := RunNativeInRealm(env, fp, native)
     _ = PopFrame(mut *env.s.agent_cx, &*env.vs, fp)
     if HeapLost(&*env) {
         return word.Term
@@ -815,38 +831,20 @@ CallWasm(env: mut Env, f: word.Value, r: &Resolved, args: []word.Value, run: Arg
 }
 
 // ECMA-262 10.1.13 OrdinaryCreateFromConstructor (sec-ordinarycreatefromconstructor)
-/// A new ordinary object whose prototype is `constructor`'s `prototype` when that is an object, else the current
-/// realm's `default_proto` (10.1.14 GetPrototypeFromConstructor): the object, or a sentinel (a getter's throw).
+/// A new ordinary object whose prototype is `constructor`'s `prototype` when that is an object, else the
+/// constructor realm's `default_proto` (10.1.14 GetPrototypeFromConstructor): the object, or a sentinel (a getter's throw).
 export OrdinaryCreateFromConstructor(env: mut Env, constructor: word.Value, default_proto: realm.IntrinsicId): word.Value {
     // 2. Let proto be ? GetPrototypeFromConstructor(constructor, intrinsicDefaultProto).
-    // 10.1.14 3. Let proto be ? Get(constructor, "prototype").
-    init_c := [constructor]
-    tc := ReserveTopWith(env, &init_c) else {
-        return word.Exc
+    return CreateReceiver(env, constructor, default_proto, DefaultReceiverSlots)
+}
+
+CreateReceiver(env: mut Env, constructor: word.Value, default_proto: realm.IntrinsicId, width: u8): word.Value {
+    proto := ConstructorPrototype(env, constructor, default_proto)
+    if word.IsSentinel(proto) {
+        return proto
     }
-    defer Release(env, tc)
-    var proto := word.Undefined
-    if word.IsObject(tc.Load(&*env.vs, 0)) {
-        proto = GenericGetNamed(env, tc.Load(&*env.vs, 0), env.names.prototype)
-        if word.IsSentinel(proto) {
-            return proto
-        }
-    }
-    // 3. Return OrdinaryObjectCreate(proto, internalSlotsList): 10.1.14 4.a. If proto is not an Object, let realm be
-    // ? GetFunctionRealm(constructor) and set proto to realm's intrinsic.
-    ctor_now := tc.Load(&*env.vs, 0)
-    if !word.IsObject(proto) && word.IsObject(ctor_now) {
-        c_idx := word.RefIndex(ctor_now)
-        if IsFunctionInstanceType(LookShape(&*env, c_idx).instance_type) {
-            ctor_rid := env.s.bt.CellLoadRef32(env.s.c, c_idx, closure.OffHomeObject, closure.OffFunctionRealm)
-            if ctor_rid != 0 && ctor_rid != env.realm.Id() {
-                if intr := env.realm.GetIntrinsicIn(ctor_rid, default_proto) {
-                    proto = intr
-                }
-            }
-        }
-    }
-    return NewOrdinaryObject(env, proto, default_proto) else err {
+    // 3. Return OrdinaryObjectCreate(proto, internalSlotsList).
+    return NewReceiver(env, proto, default_proto, width) else err {
         Fault(env, err)
     }
 }
@@ -867,6 +865,10 @@ NewOrdinaryObjectWithNull(env: mut Env, proto: word.Value, fallback: realm.Intri
 
 // OrdinaryObjectCreate's object side: the prototype enters the interned root key only after it is stable (S9, S12).
 NewOrdinaryObject(env: mut Env, proto: word.Value, fallback: realm.IntrinsicId): vm.Error!word.Value {
+    return try NewReceiver(env, proto, fallback, DefaultReceiverSlots)
+}
+
+NewReceiver(env: mut Env, proto: word.Value, fallback: realm.IntrinsicId, width: u8): vm.Error!word.Value {
     def_proto := env.realm.GetIntrinsic(fallback)
     proto_idx := if word.IsObject(proto) && proto != def_proto { some(word.RefIndex(proto)) } else { none }
     var h := HeapOf(mut *env.s)
@@ -879,9 +881,24 @@ NewOrdinaryObject(env: mut Env, proto: word.Value, fallback: realm.IntrinsicId):
             owner = env.realm.AgentId()
         }
     }
-    sid := try env.ss.GetOrCreateRootShape(env.agent, shape.MakeRootShapeKey(cell.InstanceOrdinary, key, 4, 0, env.realm.Subspace(), owner))
+    sid := try env.ss.GetOrCreateRootShape(env.agent, shape.MakeRootShapeKey(cell.InstanceOrdinary, key, width, 0, env.realm.Subspace(), owner))
+    // The first word holds the two ref32 halves, the rest are slots.
+    if width > WideReceiverSlots {
+        var wide: [ReceiverSlotLimit + 1]word.Value = [word.Undefined; ReceiverSlotLimit + 1]
+        wide[0] = 0
+        if fresh := TryFreshObject(env.s.c, &*env.s.bt, mut *env.s.nursery, mut *env.s.agent_cx, sid, wide[..1 + Cast[int](width)]) {
+            return fresh
+        }
+    } else {
+        var body: [RecordFieldLimit + 1]word.Value = [word.Undefined; RecordFieldLimit + 1]
+        body[0] = 0
+        if fresh := TryFreshObject(env.s.c, &*env.s.bt, mut *env.s.nursery, mut *env.s.agent_cx, sid, body[..1 + Cast[int](width)]) {
+            return fresh
+        }
+    }
+    var target_heap := HeapOf(mut *env.s)
     rec := env.ss.GetShape(sid)
-    o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedInt32, &closure.NoSlots)
+    o := try closure.NewObjectCell(mut target_heap, sid, &rec, elements.KindPackedInt32, &closure.NoSlots)
     return word.EncodeObject(o.idx) else {
         fail vm.RangeError
     }
@@ -899,10 +916,15 @@ export InternalIn(env: mut Env): word.Value {
 /// True when `v` is an object with a [[Call]] internal method (its shape's callable flag S10, or a Proxy wrapping
 /// a callable target).
 export IsCallable(env: mut Env, v: word.Value): bool {
+    return CallableTarget(&*env, v)
+}
+
+CallableTarget(env: &Env, v: word.Value): bool {
     var cur := v
     for word.IsObject(cur) {
         c_idx := word.RefIndex(cur)
-        rec := LookShape(&*env, c_idx)
+        sid := env.s.bt.CellLoadShapeId(env.s.c, c_idx, cage.ObjectHeaderBytes)
+        rec := env.ss.Table().Ref(sid).Header()
         if (rec.flags & shape.ShapeFlagCallable) != 0 {
             return true
         }
@@ -910,7 +932,7 @@ export IsCallable(env: mut Env, v: word.Value): bool {
             return false
         }
         size := cell.ObjectCellSize(u32(rec.internal_words), u32(rec.inline_cap))
-        cur = env.s.bt.CellLoadValue(env.s.c, c_idx, size, 16)
+        cur = env.s.bt.CellLoadValue(env.s.c, c_idx, size, OffProxyTarget)
     }
     return false
 }

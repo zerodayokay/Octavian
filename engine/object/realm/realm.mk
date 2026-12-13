@@ -179,12 +179,11 @@ linear struct RealmCore {
     proto_cache: [tuning.ProtoLookupCacheCap]ProtoCacheEntry
     /// Live realm prototype-chain validity cell, allocated lazily on first prototype IC/cache store .
     proto_chain_cell: u32
-    /// Monotonic prototype-chain version bumped on every prototype layout or `[[Prototype]]` mutation .
-    proto_version: u64
     /// Cached native `fn_index` of `%RegExp.prototype%.exec` (0 until populated).
     regexp_exec_fn_index: u32
     /// Cached native `fn_index` of `%RegExp.prototype%.test` (0 until populated).
     regexp_test_fn_index: u32
+    regexp_history: RegExpHistory
 }
 
 /// VH B10 ECMAScript Realm record (`01-values-objects.md` VC2, S3, S4, S5, S15).
@@ -291,9 +290,9 @@ RealmCore.New(
         intrinsics_frozen: false,
         proto_cache: [EmptyProtoCacheEntry; tuning.ProtoLookupCacheCap],
         proto_chain_cell: protector.InvalidCellId,
-        proto_version: 1,
         regexp_exec_fn_index: 0,
         regexp_test_fn_index: 0,
+        regexp_history: EmptyRegExpHistory,
     )
 }
 
@@ -1052,7 +1051,7 @@ export Realm.IsAssumptionValid(&self, cell_id: u32): bool {
 
 /// Returns the active realm's monotonic prototype-chain version .
 export Realm.ProtoVersion(&self): u64 {
-    return self.Active().proto_version
+    return self.Active().rec.Get(WordProtoVersion)
 }
 
 /// Returns the cached native `fn_index` of `%RegExp.prototype%.exec` for the active realm (`0` if uncached).
@@ -1093,7 +1092,7 @@ export Realm.EnsureProtoChainCell(mut self): ?u32 {
 /// `proto_version` . Called on any prototype layout or `[[Prototype]]` mutation.
 export Realm.InvalidateProtoChain(mut self, current_epoch: u64): bool {
     core := self.ActiveMut()
-    core.proto_version = core.proto_version +% 1
+    _ = core.rec.Set(WordProtoVersion, core.rec.Get(WordProtoVersion) +% 1)
     if core.proto_chain_cell == protector.InvalidCellId {
         return false
     }
@@ -1533,9 +1532,9 @@ RealmCore.Release(self) {
         intrinsics_frozen,
         proto_cache,
         proto_chain_cell,
-        proto_version,
         regexp_exec_fn_index,
         regexp_test_fn_index,
+        regexp_history,
     ) := self
     _ = realm_id
     _ = subspace_id
@@ -1545,9 +1544,9 @@ RealmCore.Release(self) {
     _ = cells_len
     _ = proto_cache
     _ = proto_chain_cell
-    _ = proto_version
     _ = regexp_exec_fn_index
     _ = regexp_test_fn_index
+    _ = regexp_history
     _ = intrinsics_sealed
     _ = intrinsics_frozen
     global_object.Release()

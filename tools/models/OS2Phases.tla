@@ -1,75 +1,78 @@
 ---------------------------- MODULE OS2Phases ----------------------------
 (***************************************************************************)
-(* 02-heap.md OS2: the phases of an agent's old-space cycle, each a step   *)
-(* of a state machine in the agent's cx (HV3), with the marking helpers    *)
-(* of OS3 and the final pause's bounded retries (OS13). Checked by TLC in  *)
-(* T2 (L2-26; L-183, L-247). Safety: helpers mark only while marking is    *)
-(* on; cx.barrier_state's marking bit is set exactly from the start pause  *)
-(* to the end of the final pause; the evacuating bit only in evacuation;   *)
-(* the final pause finishes with an empty worklist. Liveness: every cycle  *)
-(* that starts ends (the final pause finishes synchronously after         *)
-(* MaxRetries retries, OS2 step 3).                                         *)
+(* Model the private marking handshake in halo/cycle.mk and phases.mk.     *)
+(* The helper's announcement and check are one action here. The scheduler *)
+(* tests in verify/tests_os2_sim.mk interleave the two atomic operations. *)
+(* A cell can be discovered only once during a cycle. External allocation *)
+(* and the wait for the public weak-key decision are outside this model.   *)
 (***************************************************************************)
 EXTENDS Naturals
 
-CONSTANTS Helpers,      \* the marking helper tasks (OS3)
-          MaxRetries,   \* the final pause's retries before it finishes synchronously (4, a target)
-          MaxWork       \* the work the start pause can push
+CONSTANTS Helpers, MaxRetries, MaxWork
+VARIABLES phase, marking, evacuating, work, undiscovered, retries, busy
 
-VARIABLES phase,        \* "idle", "mark", "final", "evacuate", "sweep"
-          marking,      \* cx.barrier_state's marking bit (CT6.5)
-          evacuating,   \* cx.barrier_state's evacuating bit
-          work,         \* cells on the worklist
-          retries,      \* final-pause retries in this cycle
-          busy          \* the helpers inside a marking packet
-
-vars == <<phase, marking, evacuating, work, retries, busy>>
+vars == <<phase, marking, evacuating, work, undiscovered, retries, busy>>
 
 Init == /\ phase = "idle" /\ marking = FALSE /\ evacuating = FALSE
-        /\ work = 0 /\ retries = 0 /\ busy = {}
+        /\ work = 0 /\ undiscovered = 0 /\ retries = 0 /\ busy = {}
 
-\* Step 1, the start pause: roots scanned and pushed, marking switched on.
 StartPause == /\ phase = "idle"
               /\ \E w \in 1..MaxWork : work' = w
+              /\ undiscovered' = MaxWork - work'
               /\ phase' = "mark" /\ marking' = TRUE /\ retries' = 0
               /\ UNCHANGED <<evacuating, busy>>
 
-\* Step 2, concurrent marking: a helper takes a packet, traces, may push more.
+\* A packet can discover any number of previously unmarked cells.
+Trace(queued) == \E pushed \in 0..undiscovered :
+                     /\ work' = queued + pushed
+                     /\ undiscovered' = undiscovered - pushed
+
 HelperBegin(h) == /\ phase = "mark" /\ marking /\ work > 0 /\ h \notin busy
                   /\ busy' = busy \cup {h} /\ work' = work - 1
-                  /\ UNCHANGED <<phase, marking, evacuating, retries>>
+                  /\ UNCHANGED <<phase, marking, evacuating, retries, undiscovered>>
 HelperEnd(h) == /\ h \in busy
-                /\ \E pushed \in 0..1 : work' = IF work + pushed <= MaxWork THEN work + pushed ELSE work
-                /\ busy' = busy \ {h}
+                /\ Trace(work) /\ busy' = busy \ {h}
                 /\ UNCHANGED <<phase, marking, evacuating, retries>>
 
-\* Step 3, the final pause: waits for helpers to finish their packets; finishes or returns to marking.
-FinalPause == /\ phase = "mark" /\ busy = {}
-              /\ IF work = 0 \/ retries >= MaxRetries
-                    THEN /\ phase' = "evacuate" /\ marking' = FALSE /\ evacuating' = TRUE /\ work' = 0
-                         /\ UNCHANGED retries
-                    ELSE /\ work' = work - 1 /\ retries' = retries + 1
-                         /\ UNCHANGED <<phase, marking, evacuating>>
-              /\ UNCHANGED busy
+\* MarkStep drains work on the agent too, including when helpers are off.
+Assist == /\ phase = "mark" /\ work > 0 /\ Trace(work - 1)
+          /\ UNCHANGED <<phase, marking, evacuating, busy, retries>>
 
-\* Step 4, evacuation slices, then step 5, sweeping, then idle.
+\* FinishMarking publishes PhaseFinal before reading Busy. Helpers already
+\* holding a packet may still push work, but no new packet can start.
+BeginFinal == /\ phase = "mark" /\ work = 0 /\ phase' = "final"
+              /\ UNCHANGED <<marking, evacuating, work, undiscovered, retries, busy>>
+
+Retry == /\ phase = "final" /\ busy # {} /\ retries < MaxRetries
+         /\ phase' = "mark" /\ retries' = retries + 1
+         /\ UNCHANGED <<marking, evacuating, work, undiscovered, busy>>
+
+\* Once the retry budget is spent the agent waits in "final". It drains
+\* all remaining work synchronously after the last helper leaves.
+FinishFinal == /\ phase = "final" /\ busy = {}
+               /\ phase' = "evacuate" /\ marking' = FALSE /\ evacuating' = TRUE
+               /\ work' = 0 /\ UNCHANGED <<undiscovered, retries, busy>>
+
 EndEvacuation == /\ phase = "evacuate" /\ phase' = "sweep" /\ evacuating' = FALSE
-                 /\ UNCHANGED <<marking, work, retries, busy>>
+                 /\ UNCHANGED <<marking, work, undiscovered, retries, busy>>
 EndSweep == /\ phase = "sweep" /\ phase' = "idle"
-            /\ UNCHANGED <<marking, evacuating, work, retries, busy>>
+            /\ UNCHANGED <<marking, evacuating, work, undiscovered, retries, busy>>
 
-Next == \/ StartPause \/ FinalPause \/ EndEvacuation \/ EndSweep
+AgentStep == Assist \/ BeginFinal \/ Retry \/ FinishFinal \/ EndEvacuation \/ EndSweep
+Next == \/ StartPause \/ AgentStep
         \/ \E h \in Helpers : HelperBegin(h) \/ HelperEnd(h)
 
-Spec == Init /\ [][Next]_vars /\ WF_vars(FinalPause) /\ WF_vars(EndEvacuation) /\ WF_vars(EndSweep)
+Spec == Init /\ [][Next]_vars /\ WF_vars(AgentStep)
         /\ \A h \in Helpers : WF_vars(HelperEnd(h))
 
-TypeOK == /\ phase \in {"idle", "mark", "evacuate", "sweep"}
-          /\ work \in 0..MaxWork /\ retries \in 0..MaxRetries /\ busy \subseteq Helpers
+TypeOK == /\ phase \in {"idle", "mark", "final", "evacuate", "sweep"}
+          /\ work \in 0..MaxWork /\ undiscovered \in 0..MaxWork
+          /\ work + undiscovered <= MaxWork
+          /\ retries \in 0..MaxRetries /\ busy \subseteq Helpers
 
-MarkingExactlyInMark == marking <=> (phase = "mark")
+MarkingExactlyInMark == marking <=> (phase \in {"mark", "final"})
 HelpersOnlyWhileMarking == busy # {} => marking
 EvacuatingOnlyInEvacuation == evacuating <=> (phase = "evacuate")
-FinishedWithEmptyWorklist == phase \in {"evacuate", "sweep"} => work = 0
+FinishedWithEmptyWorklist == phase \in {"evacuate", "sweep", "idle"} => work = 0
 CycleEnds == (phase = "mark") ~> (phase = "idle")
 =============================================================================

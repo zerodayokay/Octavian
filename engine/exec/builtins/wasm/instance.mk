@@ -1,7 +1,6 @@
 // `WebAssembly.Instance` constructor, `.exports` getter, Exported Wasm Function wrappers & dispatch.
 // 100% pure safe Mk (zero unsafe); strict CS38 moving-GC rooting across every JS/GC boundary.
 
-import builtins.buffer
 import front_wasm = oct_front.wasm
 import oct_heap.cage
 import oct_heap.word
@@ -231,7 +230,7 @@ InstantiateModuleObj(
     // Allocate instance cell + all GC-traced internal holder tables upfront.
     nt := t.Load(&*env.vs, 2)
     proto := if word.IsObject(nt) {
-        buffer.GetProtoFromConstructor(env, nt, realm.IntrinsicId.WebAssemblyInstance)
+        runtime.IntrinsicConstructorPrototype(env, nt, realm.IntrinsicId.WebAssemblyInstance, realm.IntrinsicId.WebAssemblyInstanceProto)
     } else {
         word.Undefined
     }

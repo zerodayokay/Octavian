@@ -761,7 +761,7 @@ export BuildProfileFromCollector(
 
     start_us := stats.start_ns / 1000
     var builder := try ProfileBuilder.New(a, start_us)
-    var lt_cache := LineTableCache.New(a)
+    var lt_cache := runtime.LineTableCache.New(a)
     var frame_buf := List[CallFrameInfo].New(a)
     for s in raw.Items() {
         frame_buf.Clear()

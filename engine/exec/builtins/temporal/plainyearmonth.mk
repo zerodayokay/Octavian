@@ -75,9 +75,8 @@ export TemporalPlainYearMonthFrom(env: mut runtime.Env, fp: u64): word.Value {
 
 PlainYearMonthFromIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     t.Store(mut *env.vs, PymArgSlot, runtime.Arg(&*env, fp, 0))
-    if !GetOptionsObject(env, t, runtime.Arg(&*env, fp, 1), PymOptsSlot) {
-        return word.Exc
-    }
+    // Coerce the input before inspecting options, including their type.
+    t.Store(mut *env.vs, PymOptsSlot, runtime.Arg(&*env, fp, 1))
     res := ToTemporalYearMonth(env, t, PymArgSlot, PymOptsSlot, true) else { return word.Exc }
     return CreateTemporalPlainYearMonth(env, t, res.date, res.calendar, word.Undefined, PymProtoSlot, PymAuxSlot)
 }
@@ -181,15 +180,15 @@ PlainYearMonthWithIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Val
     if month_def && month_raw <= 0 {
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Temporal 'month' must be > 0")
     }
+    if !GetOptionsObject(env, t, runtime.Arg(&*env, fp, 1), PymOptsSlot) {
+        return word.Exc
+    }
+    overflow := GetTemporalOverflowOption(env, t, PymOptsSlot) else { return word.Exc }
     var month := Cast[i64](ym.date.month)
     if month_def || mc_opt.IsSome() {
         month_opt: ?i64 = if month_def { some(month_raw) } else { none }
         month = ResolveMonthAndMonthCode(env, month_opt, mc_opt) else { return word.Exc }
     }
-    if !GetOptionsObject(env, t, runtime.Arg(&*env, fp, 1), PymOptsSlot) {
-        return word.Exc
-    }
-    overflow := GetTemporalOverflowOption(env, t, PymOptsSlot) else { return word.Exc }
     iso := RegulateISODate(year, month, 1, overflow) else {
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Temporal.PlainYearMonth field out of range")
     }
@@ -206,45 +205,28 @@ AddOrSubPlainYearMonthIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps, is_su
     }
     overflow := GetTemporalOverflowOption(env, t, PymOptsSlot) else { return word.Exc }
 
-    total_ns := DurationToTotalTimeNs(&dur) else {
+    // Validate the options first. The operation has no reference day on
+    // which to balance a lower unit, even an integral number of days.
+    time_ns := DurationToTimeNs(&dur) else {
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "PlainYearMonth duration out of range")
     }
-    div_days := total_ns.DivI64(NsPerDay) else {
+    if !dur.weeks.IsZero() || !dur.days.IsZero() || !time_ns.IsZero() {
+        return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "PlainYearMonth arithmetic accepts only years and months")
+    }
+    years := dur.years.ToI64() else {
         return runtime.InternalIn(env)
     }
-    bal_days := div_days.ToI64() else {
-        return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "PlainYearMonth duration out of range")
+    months := dur.months.ToI64() else {
+        return runtime.InternalIn(env)
     }
-    var years := dur.years.ToI64() else {
-        return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "PlainYearMonth duration out of range")
+    sign: i64 = if is_sub { -1 } else { 1 }
+    first := ISODate(year: ym.date.year, month: ym.date.month, day: 1)
+    if !ISODateWithinLimits(first) {
+        return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "PlainYearMonth reference date out of range")
     }
-    var months := dur.months.ToI64() else {
-        return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "PlainYearMonth duration out of range")
-    }
-    var weeks := dur.weeks.ToI64() else {
-        return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "PlainYearMonth duration out of range")
-    }
-    var days := bal_days
-    raw_sign := DurationSign(&dur)
-    eff_sign := if is_sub { -raw_sign } else { raw_sign }
-    if is_sub {
-        years = -years
-        months = -months
-        weeks = -weeks
-        days = -days
-    }
-    inter_day: i32 = if eff_sign < 0 { ISODaysInMonth(ym.date.year, ym.date.month) } else { 1 }
-    inter_date := ISODate(year: ym.date.year, month: ym.date.month, day: inter_day)
-    if !ISODateWithinLimits(inter_date) {
-        return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "PlainYearMonth intermediate date out of range")
-    }
-    next_date := ISODateAddRaw(inter_date, years, months, weeks, days, overflow) else {
+    res := ISODateAdd(first, sign * years, sign * months, 0, 0, overflow) else {
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "PlainYearMonth arithmetic out of range")
     }
-    if !ISODateWithinLimits(next_date) {
-        return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "PlainYearMonth arithmetic out of range")
-    }
-    res := ISODate(year: next_date.year, month: next_date.month, day: 1)
     return CreateTemporalPlainYearMonth(env, t, res, ym.calendar, word.Undefined, PymProtoSlot, PymAuxSlot)
 }
 
@@ -271,28 +253,10 @@ DifferencePlainYearMonthIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps, is_
     if !GetOptionsObject(env, t, runtime.Arg(&*env, fp, 1), PymOptsSlot) {
         return word.Exc
     }
-    // Alphabetical: largestUnit, roundingIncrement, roundingMode, smallestUnit.
-    var largest := GetTemporalUnitOption(env, t, PymOptsSlot, "largestUnit", true, false, true, false) else { return word.Exc }
-    if largest == TemporalUnit.Week || largest == TemporalUnit.Day {
-        return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "largestUnit cannot be week or day for PlainYearMonth")
-    }
-    inc := GetRoundingIncrementOption(env, t, PymOptsSlot) else { return word.Exc }
-    mode := GetRoundingModeOption(env, t, PymOptsSlot, RoundingMode.Trunc) else { return word.Exc }
-    var smallest := GetTemporalUnitOption(env, t, PymOptsSlot, "smallestUnit", true, false, false, false) else { return word.Exc }
-    if smallest == TemporalUnit.Week || smallest == TemporalUnit.Day {
-        return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "smallestUnit cannot be week or day for PlainYearMonth")
-    }
-    if smallest == TemporalUnit.Unset {
-        smallest = TemporalUnit.Month
-    }
-    if largest == TemporalUnit.Unset || largest == TemporalUnit.Auto {
-        largest = LargerOfTwoTemporalUnits(TemporalUnit.Year, smallest)
-    }
-    if u8(largest) > u8(smallest) {
-        return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "smallestUnit cannot be larger than largestUnit")
-    }
-    eff_mode := if is_since { NegateRoundingMode(mode) } else { mode }
-    var dur := RoundYearMonthDifference(ym1.date, ym2.date, largest, smallest, inc, eff_mode) else {
+    settings := GetDifferenceSettings(env, t, PymOptsSlot,
+        TemporalUnit.Year, TemporalUnit.Month, TemporalUnit.Year) else { return word.Exc }
+    eff_mode := if is_since { NegateRoundingMode(settings.mode) } else { settings.mode }
+    var dur := RoundYearMonthDifference(ym1.date, ym2.date, settings.largest, settings.smallest, settings.inc, eff_mode) else {
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "PlainYearMonth difference rounding out of range")
     }
     if is_since {

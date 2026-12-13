@@ -685,13 +685,13 @@ W2cSingleBumpAndDirectBody(env: mut runtime.Env, a: &Arena, ck: mut string.Check
     // `stress != 0` makes `TryBuildFastMatchArraySingleBump` return `none` -> `TryFastExecDirect` MUST return `none`
     // WITHOUT mutating `lastIndex` (stays 0, NOT 3!).
     env.s.agent_cx.stress = 1
-    d_fb := TryFastExecDirect(env, re_g, Str(env, "abc"), false, NExec)
+    d_fb := TryFastExecDirect(env, re_g, Str(env, "abc"), false)
     env.s.agent_cx.stress = 0
     ck.That(d_fb.IsNone())
     ck.That(NumIs(GetProp(env, re_g, "lastIndex"), 0))
 
     // Normal `TryFastExecDirect` succeeds and advances `lastIndex` to 3!
-    d_ok := TryFastExecDirect(env, re_g, Str(env, "abc"), false, NExec)
+    d_ok := TryFastExecDirect(env, re_g, Str(env, "abc"), false)
     ck.That(d_ok.IsSome())
     if arr := d_ok {
         ck.That(StrIs(env, GetElem(env, arr, 0), "abc"))
@@ -778,7 +778,7 @@ W3bNurseryRefillAndFastStampBody(env: mut runtime.Env, a: &Arena, ck: mut string
         }
         cur_re := rt.Load(&*env.vs, 0)
         cur_subj := rt.Load(&*env.vs, 1)
-        got := TryFastExecDirect(env, cur_re, cur_subj, false, NExec)
+        got := TryFastExecDirect(env, cur_re, cur_subj, false)
         ck.That(got.IsSome())
         if arr := got {
             if i == 0 || i == 150 || i == 319 {
@@ -796,7 +796,7 @@ W3bNurseryRefillAndFastStampBody(env: mut runtime.Env, a: &Arena, ck: mut string
     // `TryFastExecDirect` call refills via `Nursery.Request` cleanly without returning `none`!
     env.s.agent_cx.collect_due = 1
     runtime.SafepointIfDue(env)
-    post_gc := TryFastExecDirect(env, rt.Load(&*env.vs, 0), rt.Load(&*env.vs, 1), false, NExec)
+    post_gc := TryFastExecDirect(env, rt.Load(&*env.vs, 0), rt.Load(&*env.vs, 1), false)
     ck.That(post_gc.IsSome())
     if arr := post_gc {
         ck.That(StrIs(env, GetElem(env, arr, 1), "head"))
@@ -806,7 +806,7 @@ W3bNurseryRefillAndFastStampBody(env: mut runtime.Env, a: &Arena, ck: mut string
 
     // 3. `TryPrepDirectRegExp` + `TryStampMatchFromValsRefill` direct `u64` Loc stamping across all short flat lengths
     // (1..9 bytes at both mid-string and end-of-string offsets, testing `PackLeBytes64` masked 64-bit load & byte tail).
-    prep := TryPrepDirectRegExp(&*env, rt.Load(&*env.vs, 0), rt.Load(&*env.vs, 1), false, NExec)
+    prep := TryPrepDirectRegExp(env, rt.Load(&*env.vs, 0), rt.Load(&*env.vs, 1), false)
     ck.That(prep.kind == 2 && prep.code_idx == 77 && prep.has_required && prep.req_byte == 0x40)
     // Verify capture lengths 1, 2, 3, 4, 5, 6, 7, 8, 9 (and end-of-string tail 47..50 = "ail") via `TryStampMatchFromValsRefill`.
     vals_end: [8]u64 = [0, 50 << 1, 47 << 1, 50 << 1, 5 << 1, 45 << 1, 49 << 1, 50 << 1]

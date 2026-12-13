@@ -37,8 +37,12 @@ test "shape table: masked ids, free to the invalid shape, growth by block, one-l
         Assert(!st.FreeShape(InvalidShapeId))
         Assert(!st.FreeShape(1)) // not yet allocated
         // Ids 1 to 255 are the internal layouts', so the cluster's first id is 256 (section 2).
-        id1 := st.AllocShape(TestRecord(0)).Must()
+        var record := TestRecord(0)
+        record.prop_count = 5
+        id1 := st.AllocShape(record).Must()
         Assert(id1 == 256 && id1 == FirstDynamicShapeId && st.Get(id1).IsValid() && st.Get(id1).prototype == 1)
+        Assert(st.Ref(id1).PrototypeWord() == st.Get(id1).prototype)
+        Assert(st.Ref(id1).Header().prop_count == st.Get(id1).prop_count)
         Assert(st.CommittedLen() == 512)
 
         // An id past the committed size reads the entry it masks to, and never touches an uncommitted page.
@@ -60,7 +64,11 @@ test "shape table: masked ids, free to the invalid shape, growth by block, one-l
 
         // A freed id stops being live at once, but its record stays readable until the epoch; ReleaseRetiredShapes then
         // overwrites its slot with the invalid shape and hands the id out again.
+        st.NoteFreshChild(300)
+        Assert(st.FreshChildCount(300) == 1)
         Assert(st.FreeShape(300))
+        st.NoteFreshChild(300)
+        Assert(st.FreshChildCount(300) == 0)
         Assert(st.RefExact(300).IsNone() && st.Get(300).IsValid() && st.Get(300).prototype == 1)
         Assert(!st.FreeShape(300))
         Assert(st.AllocShape(TestRecord(0)).Must() == 521)
@@ -69,6 +77,7 @@ test "shape table: masked ids, free to the invalid shape, growth by block, one-l
         var reused := TestRecord(0)
         reused.prototype = 7
         Assert(st.AllocShape(reused).Must() == 300)
+        Assert(st.FreshChildCount(300) == 0)
         Assert(st.Get(300).prototype == 7 && st.RefExact(300).IsSome() && st.Ref(300).Transitions() == 0)
 
         // An invalid record is refused.
@@ -77,6 +86,33 @@ test "shape table: masked ids, free to the invalid shape, growth by block, one-l
         Assert(refused)
     }
     _ = ts.Teardown(mut res_tbl)
+}
+
+test "shape headers match the full record across retirement and id reuse" {
+    var table := try ShapeTable.New(4096, 16)
+    defer table.Release()
+    Assert(SizeOf[ShapeHeader]() == SizeOf[u64]())
+    Assert(!table.Ref(InvalidShapeId).Header().IsValid())
+    var record := TestRecord(0)
+    // Each field has a distinct value, including high bytes of u16s.
+    record.instance_type = 0x123
+    record.flags = 0x401
+    record.inline_cap = 17
+    record.internal_words = 9
+    record.prop_count = 300
+    // Keep the owner segment alive while the tested slot is recycled.
+    _ = try table.AllocShape(TestRecord(0))
+    id := try table.AllocShape(record)
+    source := table.Ref(id)
+    header := source.Header()
+    full := source.Record()
+    Assert(header.IsValid() && header.instance_type == full.instance_type && header.flags == full.flags)
+    Assert(header.inline_cap == full.inline_cap && header.internal_words == full.internal_words)
+    Assert(header.prop_count == full.prop_count)
+    Assert(table.FreeShape(id) && table.Ref(id).Header().prop_count == record.prop_count)
+    Assert(table.ReleaseRetiredShapes() == 1 && !table.Ref(id).Header().IsValid())
+    Assert(table.AllocShape(TestRecord(0)).Must() == id)
+    Assert(table.Ref(id).Header().instance_type == 1 && table.Ref(id).Header().prop_count == 0)
 }
 
 test "shape table: each owner allocates from its own segments, reopened when ids come back (VH B2)" {

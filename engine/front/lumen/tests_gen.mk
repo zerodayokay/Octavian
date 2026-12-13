@@ -20,7 +20,7 @@ view struct KeepSink {
 }
 
 impl RecordSink for KeepSink {
-    Make(mut self, rec: &CodeRecord): LumenError!u32 {
+    Make(mut self, rec: &CodeRecord, body_id: u32): LumenError!u32 {
         enc := try rec.Encode(self.a)
         try self.recs.Push(enc)
         return Trunc[u32](self.recs.Len())
@@ -440,7 +440,10 @@ test "each code record is made with its function, entry and state record at one 
 // The throwing opcodes the generator never emits (runtime-call/intrinsic forms, Break, HasKeyed,
 // and GetNamedOpt). Every other throwing opcode — including all O05B generator, async, and module
 // opcodes — must appear in the coverage sources below so the source-position test covers it.
-const NeverEmitted: [5]ops.Op = [
+// SuperCall now binds before running field initializers. BindThis remains
+// a verified standalone operation for old records and runtime tests.
+const NeverEmitted: [6]ops.Op = [
+    ops.Op.BindThis,
     ops.Op.GetNamedOpt, ops.Op.HasKeyed, ops.Op.CallIntrinsic, ops.Op.CallRuntime, ops.Op.Break,
 ]
 
@@ -493,7 +496,7 @@ test "every throwing opcode the generator can emit appears in the unit sources (
         "class S extends B { static f = 1; static { this.f += 1; } }",
         "function u(xs) { using r = g(); for (using x of xs) { if (x) break; } }",
         "function ev(a) { eval('1'); eval(...a); return new.target; }",
-        "function misc(o, p) { var x = { __proto__: p }; with (o) { fn(1); } }",
+        "function misc(o, p) { var x = { __proto__: p }; with (o) { fn(1); for (y in x) break; } }",
         "function delg() { return delete gvar; }",
     ]
     for src in o05a_sources {
@@ -528,6 +531,12 @@ test "every throwing opcode the generator can emit appears in the unit sources (
             }
         }
     }
+    eval_src := prism.Source.FromStr(a, "<eval>", "function f() {}", prism.SourceKind.Script, prism.ParseGoal.EvalGoal).Must()
+    eunit := prism.ParseSource(a, eval_src, prism.ParseOptions.Default()).Must()
+    var esink := KeepSink(a: a, recs: List[List[u8]].New(a))
+    eval_index := GenerateScript(a, &eunit, mut esink).Must()
+    root := try RecordOf(a, &esink, eval_index)
+    seen[int(ops.OpCode(ops.Op.InitEvalFunction))] = try HasOp(&root, ops.Op.InitEvalFunction)
     munit := prism.ParseModule(a, "m.mjs", "import { x } from './d.mjs'; export let y = x; export function inc() { y += 1; return import.meta; }", prism.ParseOptions.Default()).Must()
     var msink := KeepSink(a: a, recs: List[List[u8]].New(a))
     _ = GenerateModule(a, &munit, mut msink).Must()

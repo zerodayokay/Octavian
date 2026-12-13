@@ -4,6 +4,8 @@
 //   - `Math.floor(x)` inline: `CheckFunction(callee, %Math.floor%)`, then a Number `x` takes `Float64Floor` and boxes
 //     an Int32 when the floor is one (never `-0`, which `Float64IsInt32` excludes), else a Double; any other `x`
 //     takes the generic `CallJs`, which runs `ToNumber` and may run script.
+//   - `Math.imul` on two Int32 operands and `Number.isNaN` on a Number
+//     lower to pure arithmetic. Guard failures resume at the original call.
 //   - `Array.prototype.push(v)`: a direct 3-argument shim call (`LowHostBuiltinDirect`,
 //     `HeliosClusterBuiltinDirect(cx, callee, this, arg0)`, like `W3B`'s RegExp leaf) that runs the builtin's fast
 //     path with no `VmStack` native frame, no `EnterNative` and no `AdapterCallNative`, after checking the callee is
@@ -38,8 +40,14 @@ export enum LowBuiltin: u8 {
     None
     /// `%Math.floor%`.
     MathFloor
+    /// %Math.imul%.
+    MathImul
+    /// %Number.isNaN%.
+    NumberIsNaN
     /// `%Array.prototype.push%`.
     ArrayPush
+    /// The call method on Function.prototype.
+    FunctionCall
     /// `%String%`.
     String
 }
@@ -51,8 +59,14 @@ export struct LowBuiltinOrds {
     export ready: bool
     /// `%Math.floor%`'s, or `LowNoOrdinal`.
     export floor: u32
+    /// %Math.imul%, or LowNoOrdinal.
+    export imul: u32
+    /// %Number.isNaN%, or LowNoOrdinal.
+    export is_nan: u32
     /// `%Array.prototype.push%`'s, or `LowNoOrdinal`.
     export push: u32
+    /// Function.prototype.call, resolved from the installed builtin table.
+    export call: u32
     /// `%String%`'s, or `LowNoOrdinal`.
     export string: u32
 }
@@ -63,15 +77,27 @@ export const LowNoOrdinal: u32 = 0xFFFF_FFFF
 
 /// The unresolved ordinals (`LowState`'s initial value).
 export LowBuiltinOrdsUnresolved(): LowBuiltinOrds {
-    return LowBuiltinOrds(ready: false, floor: LowNoOrdinal, push: LowNoOrdinal, string: LowNoOrdinal)
+    return LowBuiltinOrds(ready: false, floor: LowNoOrdinal, imul: LowNoOrdinal, is_nan: LowNoOrdinal,
+        push: LowNoOrdinal, call: LowNoOrdinal, string: LowNoOrdinal)
 }
 
-/// The builtins' native ordinals from the generated tables (their indexes in `install.Natives`): O(table rows).
+// Assign the same ordinals as the installer once at build time. The native
+// base is still a property of the current cluster.
+const InstalledBuiltinOrds: LowBuiltinOrds = BuildBuiltinOrds() fuel 4_000_000
+
+/// Native ordinals for the builtins lowered by Helios.
 export LowBuiltinOrdinals(): LowBuiltinOrds {
+    return InstalledBuiltinOrds
+}
+
+BuildBuiltinOrds(): LowBuiltinOrds {
     return LowBuiltinOrds(
         ready: true,
         floor: LowOrdinalOr(table.NativeOrdinalOfMethod(realm.IntrinsicId.Math, "floor")),
+        imul: LowOrdinalOr(table.NativeOrdinalOfMethod(realm.IntrinsicId.Math, "imul")),
+        is_nan: LowOrdinalOr(table.NativeOrdinalOfMethod(realm.IntrinsicId.Number, "isNaN")),
         push: LowOrdinalOr(table.NativeOrdinalOfMethod(realm.IntrinsicId.ArrayProto, "push")),
+        call: LowOrdinalOr(table.NativeOrdinalOfMethod(realm.IntrinsicId.FunctionProto, "call")),
         string: LowOrdinalOr(table.NativeOrdinalOfIntrinsic(realm.IntrinsicId.String)),
     )
 }
@@ -83,7 +109,10 @@ export LowResolveBuiltinOrds(native_base: u32): LowBuiltinOrds {
     return LowBuiltinOrds(
         ready: true,
         floor: LowFnIndexOf(native_base, ords.floor),
+        imul: LowFnIndexOf(native_base, ords.imul),
+        is_nan: LowFnIndexOf(native_base, ords.is_nan),
         push: LowFnIndexOf(native_base, ords.push),
+        call: LowFnIndexOf(native_base, ords.call),
         string: LowFnIndexOf(native_base, ords.string),
     )
 }
@@ -112,6 +141,9 @@ export LowBuiltinOf(ords: &LowBuiltinOrds, target: u32): LowBuiltin {
     if target == ords.floor {
         return LowBuiltin.MathFloor
     }
+    if target == ords.imul { return LowBuiltin.MathImul }
+    if target == ords.is_nan { return LowBuiltin.NumberIsNaN }
+    if target == ords.call { return LowBuiltin.FunctionCall }
     if target == ords.push {
         return LowBuiltin.ArrayPush
     }
@@ -121,7 +153,7 @@ export LowBuiltinOf(ords: &LowBuiltinOrds, target: u32): LowBuiltin {
     return LowBuiltin.None
 }
 
-// Lowers a 1-argument call of a builtin named by the site's single-target profile; false leaves the call to the rest
+// Lowers a builtin named by the site's single-target profile. False leaves the call to the rest
 // of `LowEmitCallOp`. `has_this` distinguishes `Call` (a method call) from `CallUndefThis`.
 LowEmitBuiltinCall[V: ValidityCells](
     st: mut LowState,
@@ -136,7 +168,7 @@ LowEmitBuiltinCall[V: ValidityCells](
     dest: u32,
     has_this: bool,
 ): layout.CompileError!bool {
-    if prof.ntargets != 1 || run.count != 1 {
+    if prof.ntargets != 1 {
         return false
     }
     if !st.builtins.ready {
@@ -144,8 +176,39 @@ LowEmitBuiltinCall[V: ValidityCells](
     }
     target := prof.targets[0]
     kind := LowBuiltinOf(&st.builtins, target)
+    if kind == LowBuiltin.FunctionCall && has_this && run.count > 0 {
+        if b.SiteHolds(helios_ir.CheckKind.Function) || b.SiteHolds(helios_ir.CheckKind.SameRealm) {
+            return false
+        }
+        // The target and its receiver are already in order. Guard the
+        // builtin, then let the ordinary call handle the target, including
+        // proxies, bound functions and the non-callable TypeError case.
+        try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.Function, helios_ir.Op.CheckFunction, callee, u64(target))
+        // A builtin installed during bootstrap can have an implicit primary owner.
+        try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.SameRealm, helios_ir.Op.CheckSameRealm, callee, 1)
+        st.args.Clear()
+        st.args.Push(this_n) else { fail LowOom() }
+        for i in int(run.val)..int(run.val) + int(run.count) {
+            st.args.Push(try b.Reg(i)) else { fail LowOom() }
+        }
+        flags := helios_ir.CallMayCollect | helios_ir.CallMayThrow | helios_ir.CallMayRunScript
+        result := try b.Call(g, helios_ir.Op.CallJs, 0, st.args.Items(), flags, dest)
+        try b.SetReg(int(dest), result)
+        return true
+    }
+    if kind == LowBuiltin.None || kind == LowBuiltin.FunctionCall ||
+        (run.count != 1 && run.count != 2) || (run.count == 2) != (kind == LowBuiltin.MathImul) {
+        return false
+    }
     arg0 := try b.Reg(int(run.val))
     return match kind {
+        .MathImul {
+            arg1 := try b.Reg(int(run.val) + 1)
+            try LowEmitImul(b, g, cells, callee, arg0, arg1, dest, target)
+        }
+        .NumberIsNaN {
+            try LowEmitIsNaN(b, g, cells, callee, arg0, dest, target)
+        }
         .MathFloor {
             if !has_this || b.SiteHolds(helios_ir.CheckKind.Function) {
                 false
@@ -154,17 +217,56 @@ LowEmitBuiltinCall[V: ValidityCells](
             }
         }
         .ArrayPush {
-            if !has_this { false } else { try LowEmitDirectShimCall(st, b, g, LowHostBuiltinDirect, callee, this_n, arg0, dest) }
+            if !has_this { false } else { try LowEmitDirectShimCall(st, b, g, u64(LowHostBuiltinDirect), callee, this_n, arg0, dest) }
         }
         .String {
             if b.SiteHolds(helios_ir.CheckKind.Function) {
-                try LowEmitDirectShimCall(st, b, g, LowHostBuiltinDirect, callee, this_n, arg0, dest)
+                try LowEmitDirectShimCall(st, b, g, u64(LowHostBuiltinDirect), callee, this_n, arg0, dest)
             } else {
                 try LowEmitStringCall(st, b, g, cells, callee, this_n, arg0, dest, target)
             }
         }
-        .None { false }
+        .None | .FunctionCall { false }
     }
+}
+
+// ECMA-262 21.3.2.20 Math.imul (sec-math.imul)
+// On Int32 inputs, ToUint32 preserves all bits. The low word is the
+// signed result, including zero. Neither overflow nor -0 needs an exit.
+LowEmitImul[V: ValidityCells](
+    b: mut Builder, g: mut helios_ir.Graph, cells: &V, callee: helios_ir.NodeId,
+    left: helios_ir.NodeId, right: helios_ir.NodeId, dest: u32, target: u32,
+): layout.CompileError!bool {
+    if b.SiteHolds(helios_ir.CheckKind.Function) || b.SiteHolds(helios_ir.CheckKind.Int32) { return false }
+    try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.Function, helios_ir.Op.CheckFunction, callee, u64(target))
+    tag := u64(u8(helios_ir.TagKind.Int32))
+    try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.Int32, helios_ir.Op.CheckTag, left, tag)
+    try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.Int32, helios_ir.Op.CheckTag, right, tag)
+    blk := b.Block()
+    x := try g.Add(blk, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, &[left])
+    y := try g.Add(blk, helios_ir.Op.UnboxInt32, helios_ir.Rep.Int32, &[right])
+    product := try g.Add(blk, helios_ir.Op.Int32Mul, helios_ir.Rep.Int32, &[x, y])
+    result := try g.Add(blk, helios_ir.Op.BoxInt32, helios_ir.Rep.Tagged, &[product])
+    try b.SetReg(int(dest), result)
+    return true
+}
+
+// ECMA-262 21.1.2.4 Number.isNaN (sec-number.isnan)
+// This predicate never coerces its argument. Non-numeric arguments go
+// to the original call, which also handles a replaced method.
+LowEmitIsNaN[V: ValidityCells](
+    b: mut Builder, g: mut helios_ir.Graph, cells: &V, callee: helios_ir.NodeId,
+    arg: helios_ir.NodeId, dest: u32, target: u32,
+): layout.CompileError!bool {
+    if b.SiteHolds(helios_ir.CheckKind.Function) || b.SiteHolds(helios_ir.CheckKind.Number) { return false }
+    try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.Function, helios_ir.Op.CheckFunction, callee, u64(target))
+    try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.Number, helios_ir.Op.CheckTag, arg, u64(u8(helios_ir.TagKind.Number)))
+    blk := b.Block()
+    x := try g.Add(blk, helios_ir.Op.UnboxFloat64, helios_ir.Rep.Float64, &[arg])
+    test_nan := try g.Add(blk, helios_ir.Op.Float64IsNaN, helios_ir.Rep.Bit, &[x])
+    result := try g.Add(blk, helios_ir.Op.BoxBit, helios_ir.Rep.Tagged, &[test_nan])
+    try b.SetReg(int(dest), result)
+    return true
 }
 
 // ECMA-262 22.1.1.1 String ( value ) (sec-string-constructor-string-value), called (no NewTarget) with one argument:
@@ -217,6 +319,69 @@ LowEmitStringCall[V: ValidityCells](
     return true
 }
 
+/// Staged C-ABI call for a two-argument method loaded from Map.prototype.
+export const LowHostStagedSet: u32 = helios_ir.MachHostStagedSet
+
+// The upper payload of the host-call immediate carries an optional
+// expected native function index. Machine code must guard it on every call.
+const MapSetOrd: u32 = LowOrdinalOr(table.NativeOrdinalOfMethod(realm.IntrinsicId.MapProto, "set")) fuel 2_000_000
+const SetAddOrd: u32 = LowOrdinalOr(table.NativeOrdinalOfMethod(realm.IntrinsicId.SetProto, "add")) fuel 2_000_000
+
+const MapGetOrd: u32 = LowOrdinalOr(table.NativeOrdinalOfMethod(realm.IntrinsicId.MapProto, "get")) fuel 2_000_000
+const MapHasOrd: u32 = LowOrdinalOr(table.NativeOrdinalOfMethod(realm.IntrinsicId.MapProto, "has")) fuel 2_000_000
+const SetHasOrd: u32 = LowOrdinalOr(table.NativeOrdinalOfMethod(realm.IntrinsicId.SetProto, "has")) fuel 2_000_000
+const WeakMapHasOrd: u32 = LowOrdinalOr(table.NativeOrdinalOfMethod(realm.IntrinsicId.WeakMapProto, "has")) fuel 2_000_000
+const WeakSetHasOrd: u32 = LowOrdinalOr(table.NativeOrdinalOfMethod(realm.IntrinsicId.WeakSetProto, "has")) fuel 2_000_000
+
+/// Two-argument Map.set or single-argument Set.add.
+export const HintWrite: u32 = 0
+/// Map.prototype.has.
+export const HintMapHas: u32 = 1
+/// Map.prototype.get.
+export const HintMapGet: u32 = 2
+/// Set.prototype.has.
+export const HintSetHas: u32 = 3
+/// WeakMap.prototype.has.
+export const HintWeakMap: u32 = 4
+/// WeakSet.prototype.has.
+export const HintWeakSet: u32 = 5
+
+LowIndexHint(base: u32, ordinal: u32, kind: u32): u64 {
+    target := LowFnIndexOf(base, ordinal)
+    if target == LowNoOrdinal || target == 0 || target > layout.DescriptorIndexMask { return 0 }
+    return u64(target | (kind << layout.DescriptorKindShift)) << 32
+}
+
+LowSingleHint(base: u32, source: MethodSource, prof: &SiteProfile): u64 {
+    target := if prof.ntargets == 1 { prof.targets[0] } else { LowNoOrdinal }
+    if source == MethodSource.Map || source == MethodSource.MapGet {
+        if target == LowFnIndexOf(base, MapGetOrd) || source == MethodSource.MapGet { return LowIndexHint(base, MapGetOrd, HintMapGet) }
+        return LowIndexHint(base, MapHasOrd, HintMapHas)
+    }
+    if source == MethodSource.Set || source == MethodSource.SetHas {
+        if target == LowFnIndexOf(base, SetHasOrd) || source == MethodSource.SetHas { return LowIndexHint(base, SetHasOrd, HintSetHas) }
+        return LowIndexHint(base, SetAddOrd, HintWrite)
+    }
+    if source == MethodSource.WeakMap { return LowIndexHint(base, WeakMapHasOrd, HintWeakMap) }
+    if source == MethodSource.WeakSet { return LowIndexHint(base, WeakSetHasOrd, HintWeakSet) }
+    return 0
+}
+
+LowEmitStagedSet(
+    base: u32, st: mut LowState, b: mut Builder, g: mut helios_ir.Graph, callee: helios_ir.NodeId,
+    receiver: helios_ir.NodeId, key: helios_ir.NodeId, val: helios_ir.NodeId, dest: u32,
+): layout.CompileError!bool {
+    st.args.Clear()
+    st.args.Push(callee) else { fail LowOom() }
+    st.args.Push(receiver) else { fail LowOom() }
+    st.args.Push(key) else { fail LowOom() }
+    st.args.Push(val) else { fail LowOom() }
+    flags := helios_ir.CallMayCollect | helios_ir.CallMayThrow | helios_ir.CallMayRunScript
+    c := try b.Call(g, helios_ir.Op.CallFast, LowHostEntryBit | LowIndexHint(base, MapSetOrd, HintWrite) | u64(LowHostStagedSet), st.args.Items(), flags, dest)
+    try b.SetReg(int(dest), c)
+    return true
+}
+
 // A direct 3-argument shim call `CallFast(LowHostEntryBit | entry)` on `(callee, this, arg0)`, a full safepoint whose
 // leaf checks the callee itself and falls back to `runtime.Call`: `LowHostBuiltinDirect` or
 // `LowHostRegExpDirect` (`W2C`).
@@ -224,7 +389,7 @@ LowEmitDirectShimCall(
     st: mut LowState,
     b: mut Builder,
     g: mut helios_ir.Graph,
-    entry: u32,
+    entry: u64,
     callee: helios_ir.NodeId,
     this_n: helios_ir.NodeId,
     arg0: helios_ir.NodeId,

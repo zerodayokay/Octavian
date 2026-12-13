@@ -160,7 +160,7 @@ struct RetiredSlotResources {
 export linear view struct ShapeTable {
     slots: vm.TrustedTable[ShapeSlot]
     segs: vm.Reservation
-    free_next: vm.Reservation
+    id_state: vm.Reservation
     owner_open: vm.Reservation
     max_segs: u32
     // A leaf, taken under a transition stripe: it takes no lock, only commits.
@@ -240,15 +240,15 @@ export ShapeTable.New(max_entries: u32, init_entries: u32): vm.Error!ShapeTable 
     max_segs := max_entries / ShapeSegmentSize
     segs := try ReserveFor(u64(max_segs) *% Trunc[u64](SizeOf[ShapeSegment]()))
     onerr segs.Release()
-    free_next := try ReserveFor(u64(max_entries) *% 4)
-    onerr free_next.Release()
+    id_state := try ReserveFor(u64(max_entries) *% 4)
+    onerr id_state.Release()
     owner_open := try ReserveFor(u64(MaxShapeOwners) *% 4)
     onerr owner_open.Release()
     slots := try vm.TrustedTable[ShapeSlot].New(max_entries, init_entries, FreeShapeSlot)
     return ShapeTable(
         slots: slots,
         segs: segs,
-        free_next: free_next,
+        id_state: id_state,
         owner_open: owner_open,
         max_segs: max_segs,
         alloc: atomic.Spin[ShapeAllocState].New(ShapeAllocState(
@@ -316,6 +316,13 @@ export ShapeRef.Record(&self): ShapeRecord {
     return LoadRecord(self.slot)
 }
 
+/// The prototype word of this immutable shape. A prototype guard can
+/// check direct object links without copying descriptors or transitions.
+export ShapeRef.PrototypeWord(&self): u64 {
+    // relaxed; same immutable field as LoadRecord
+    return RecordWord(self.slot, OffRecPrototype >> 3).Load(atomic.Relaxed)
+}
+
 /// The three fields an own-property lookup reads (S13, S14), by two relaxed word loads instead of the whole record:
 /// the hot path stays one masked address and its field loads (trusted-tables Q2-T).
 export ShapeRef.LookupView(&self): ShapeLookupView {
@@ -327,6 +334,35 @@ export ShapeRef.LookupView(&self): ShapeLookupView {
         flags: Trunc[u16](w0 >> (Cast[u64](OffRecFlags) << 3)),
         prop_count: Trunc[u16](w0 >> (Cast[u64](OffRecPropCount) << 3)),
         descriptors: DescArray(addr: wd),
+    )
+}
+
+/// The layout and flags in the first atomic word of a ShapeRecord.
+/// Use Record for the prototype, realm or descriptor pointers.
+export struct ShapeHeader {
+    export instance_type: u16
+    export flags: u16
+    export inline_cap: u8
+    export internal_words: u8
+    export prop_count: u16
+}
+
+/// As with ShapeRecord, the invalid slot has no instance type.
+export ShapeHeader.IsValid(&self): bool {
+    return self.instance_type != 0
+}
+
+/// Read a masked shape's layout with one load. Like LookupView this
+/// reads the immutable fields after publication and retains no pointer.
+export ShapeRef.Header(&self): ShapeHeader {
+    // relaxed; as LoadRecord
+    w := RecordWord(self.slot, 0).Load(atomic.Relaxed)
+    return ShapeHeader(
+        instance_type: Trunc[u16](w >> (Cast[u64](OffRecInstanceType) << 3)),
+        flags: Trunc[u16](w >> (Cast[u64](OffRecFlags) << 3)),
+        inline_cap: Trunc[u8](w >> (Cast[u64](OffRecInlineCap) << 3)),
+        internal_words: Trunc[u8](w >> (Cast[u64](OffRecInternalWords) << 3)),
+        prop_count: Trunc[u16](w >> (Cast[u64](OffRecPropCount) << 3)),
     )
 }
 
@@ -342,6 +378,20 @@ export ShapeRecord.LookupView(&self): ShapeLookupView {
     return ShapeLookupView(flags: self.flags, prop_count: self.prop_count, descriptors: self.descriptors)
 }
 
+const OffRecSubspace: int = mem.OffsetOf[ShapeRecord]("realm_subspace")
+
+/// Read the immutable realm subspace without copying descriptors or
+/// transition data when checking a cached literal shape.
+export ShapeRef.RealmSubspace(&self): u16 {
+    // relaxed; the record is immutable after the shape is published.
+    w := RecordWord(self.slot, OffRecSubspace >> 3).Load(atomic.Relaxed)
+    return Trunc[u16](w >> (Cast[u64](OffRecSubspace & 7) << 3))
+}
+
+const OffRecPrototype: int = mem.OffsetOf[ShapeRecord]("prototype")
+const OffRecInstanceType: int = mem.OffsetOf[ShapeRecord]("instance_type")
+const OffRecInlineCap: int = mem.OffsetOf[ShapeRecord]("inline_cap")
+const OffRecInternalWords: int = mem.OffsetOf[ShapeRecord]("internal_words")
 const OffRecFlags: int = mem.OffsetOf[ShapeRecord]("flags")
 const OffRecPropCount: int = mem.OffsetOf[ShapeRecord]("prop_count")
 const OffRecDescriptors: int = mem.OffsetOf[ShapeRecord]("descriptors")
@@ -386,8 +436,11 @@ ShapeTable.SegmentAddr(&self, seg: u32): u64 {
     return self.segs.Base() +% (u64(seg) *% Trunc[u64](SizeOf[ShapeSegment]()))
 }
 
-ShapeTable.FreeLinkAddr(&self, id: u32): u64 {
-    return self.free_next.Base() +% (u64(id) *% 4)
+// Under alloc, this word is a link while free or retired. The live
+// interval starts with zero and counts uninterned stress transitions.
+// It is outside the immutable shape and requires no additional storage.
+ShapeTable.IdStateAddr(&self, id: u32): u64 {
+    return self.id_state.Base() +% (u64(id) *% 4)
 }
 
 ShapeTable.OwnerOpenAddr(&self, owner: u32): u64 {
@@ -473,7 +526,7 @@ ShapeTable.ClaimSegment(&self, st: mut ShapeAllocState, owner: u32, open_head: u
     seg_bytes := Trunc[u64](SizeOf[ShapeSegment]())
     st.segs_committed = try CommitPrefix(&self.segs, st.segs_committed, u64(seg +% 1) *% seg_bytes)
     limit := (seg +% 1) *% ShapeSegmentSize
-    st.free_committed = try CommitPrefix(&self.free_next, st.free_committed, u64(limit) *% 4)
+    st.free_committed = try CommitPrefix(&self.id_state, st.free_committed, u64(limit) *% 4)
     base := seg *% ShapeSegmentSize
     WriteAt[ShapeSegment](self.SegmentAddr(seg), ShapeSegment(
         owner: owner,
@@ -506,11 +559,12 @@ ShapeTable.TakeId(&self, st: mut ShapeAllocState, owner: u32): vm.Error!u32 {
     var sd := ReadAt[ShapeSegment](seg_addr)
     var id := sd.free_head
     if id != InvalidShapeId {
-        sd.free_head = ReadAt[u32](self.FreeLinkAddr(id))
+        sd.free_head = ReadAt[u32](self.IdStateAddr(id))
     } else {
         id = sd.next_id
         sd.next_id = id +% 1
     }
+    WriteAt[u32](self.IdStateAddr(id), 0)
     sd.active_count = sd.active_count +% 1
     if sd.free_head == InvalidShapeId && sd.next_id >= sd.limit_id {
         // Exhausted: leave the owner's open list until ReleaseRetiredShapes gives it ids back.
@@ -527,7 +581,7 @@ ShapeTable.RollbackTakeId(&self, st: mut ShapeAllocState, id: u32) {
     seg := id / ShapeSegmentSize
     seg_addr := self.SegmentAddr(seg)
     var sd := ReadAt[ShapeSegment](seg_addr)
-    WriteAt[u32](self.FreeLinkAddr(id), sd.free_head)
+    WriteAt[u32](self.IdStateAddr(id), sd.free_head)
     sd.free_head = id
     if sd.active_count > 0 {
         sd.active_count = sd.active_count -% 1
@@ -571,6 +625,30 @@ export ShapeTable.AllocShape(&self, rec: ShapeRecord): vm.Error!u32 {
     return id
 }
 
+/// Charge a successful S16 transition to the parent even though it has no
+/// lookup edge in the transition table. Never overwrite a retired id's link.
+export ShapeTable.NoteFreshChild(&self, parent: u32) {
+    var g := self.alloc.Lock()
+    defer g.Unlock()
+    if self.RefExact(parent).IsSome() {
+        addr := self.IdStateAddr(parent)
+        n := ReadAt[u32](addr)
+        if n < self.MaxLen() {
+            WriteAt[u32](addr, n +% 1)
+        }
+    }
+}
+
+/// Number of uninterned children created in this parent's lifetime (S16).
+export ShapeTable.FreshChildCount(&self, parent: u32): u32 {
+    var g := self.alloc.Lock()
+    defer g.Unlock()
+    if self.RefExact(parent).IsNone() {
+        return 0
+    }
+    return ReadAt[u32](self.IdStateAddr(parent))
+}
+
 /// Frees `shape_id`: it stops being live at once (RefExact), and waits on its segment's retired list, its record still
 /// readable, until ReleaseRetiredShapes runs after the quiescence epoch or full collection.
 /// Edges that name the shape are the caller's to remove first (`ShapeSpace.FreeShape`).
@@ -585,7 +663,7 @@ export ShapeTable.FreeShape(&self, shape_id: u32): bool {
     _ = SlotWord(r.slot +% OffSlotOwnKeys).FetchAnd(~SlotLive, atomic.Release)
     seg_addr := self.SegmentAddr(shape_id / ShapeSegmentSize)
     var sd := ReadAt[ShapeSegment](seg_addr)
-    WriteAt[u32](self.FreeLinkAddr(shape_id), sd.retired_head)
+    WriteAt[u32](self.IdStateAddr(shape_id), sd.retired_head)
     sd.retired_head = shape_id
     WriteAt[ShapeSegment](seg_addr, sd)
     return true
@@ -618,7 +696,7 @@ export ShapeTable.ReleaseRetiredShapes(&self): u32 {
         var cur := sd.retired_head
         for cur != InvalidShapeId {
             self.ClearSlot(cur)
-            link := self.FreeLinkAddr(cur)
+            link := self.IdStateAddr(cur)
             nxt := ReadAt[u32](link)
             WriteAt[u32](link, sd.free_head)
             sd.free_head = cur
@@ -678,7 +756,7 @@ ShapeTable.PopRetiredBatch(&self, batch: mut []RetiredSlotResources): int {
             )
             count += 1
             self.ClearSlot(cur)
-            link := self.FreeLinkAddr(cur)
+            link := self.IdStateAddr(cur)
             nxt := ReadAt[u32](link)
             WriteAt[u32](link, sd.free_head)
             sd.free_head = cur
@@ -847,12 +925,12 @@ export ShapeTable.PlantFlagsForTest(&self, shape_id: u32, bad_flags: u16): bool 
 
 /// Releases the table's reservations.
 export ShapeTable.Release(self) {
-    ShapeTable(slots, segs, free_next, owner_open, max_segs, alloc) := self
+    ShapeTable(slots, segs, id_state, owner_open, max_segs, alloc) := self
     _ = max_segs
     _ = alloc
     slots.Release()
     owner_open.Release()
-    free_next.Release()
+    id_state.Release()
     segs.Release()
 }
 

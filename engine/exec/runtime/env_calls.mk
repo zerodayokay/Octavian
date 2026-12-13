@@ -150,13 +150,19 @@ CreateClosureWithHome(env: mut Env, fp: u64, dest: u32, fn_index: u32, home: wor
     spec := ClosureHeaderOf(&*env, fn_index) else {
         return InternalIn(env)
     }
-    return NewClosure(env, fp, dest, fn_index, home, &spec) else err {
+    var owner := home
+    if spec.lexical_home {
+        ctx := ContextOf(&*env, fp)
+        owner = LexicalCallee(&*env, fp, &ctx)
+    }
+    return NewClosure(env, fp, dest, fn_index, owner, &spec) else err {
         Fault(env, err)
     }
 }
 
 struct ClosureHeader {
     info: lumen.ImageFunctionInfo
+    lexical_home: bool
     t: u16
     n: int
 }
@@ -173,7 +179,8 @@ ClosureHeaderOf(env: &Env, fn_index: u32): ?ClosureHeader {
         return none
     }
     n := lumen.ImageCaptureCount(bytes)
-    return some(ClosureHeader(info: info, t: t, n: n))
+    lexical_home := InheritsHomeObject(info.kind, lumen.ImageFlags(bytes))
+    return some(ClosureHeader(info: info, t: t, n: n, lexical_home: lexical_home))
 }
 
 // Reads capture descriptor `j` of verified function `fn_index` (borrows `env.code` briefly).
@@ -227,18 +234,21 @@ OwnCaptureOf(h: &elements.ObjectHeap, vs: &stack.VmStack, fp: u64, j: u32): word
     if !word.IsObject(f) {
         return word.Undefined
     }
-    return closure.LoadCaptureAny(h, word.RefIndex(f), j)
+    return closure.LoadCaptureAny(h.Cage(), h.Blocks(), word.RefIndex(f), j)
 }
 
 // The function object of CreateClosureAt: supports inline captures (`<= 64`) and overflow CaptureList (`> 64`),
 // records owning realm id in `OffFunctionRealm` (+28), and preserves the HV1-clean lazy `.prototype` (+20).
 NewClosure(env: mut Env, fp: u64, dest: u32, fn_index: u32, home: word.Value, spec: &ClosureHeader): vm.Error!word.Value {
     overflow := spec.n > Cast[int](closure.MaxInlineCaptures)
-    k: u32 = if overflow { 1 } else { Trunc[u32](Cast[u64](spec.n)) }
+    lexical: u32 = if overflow { 1 } else { Trunc[u32](Cast[u64](spec.n)) }
     t := spec.t
+    k := if t == cell.InstanceClassConstructor { lexical +% 1 } else { lexical }
     ctor := t == cell.InstanceFunction
     has_proto := ctor || t == cell.InstanceGeneratorFunction || t == cell.InstanceAsyncGeneratorFunction
-    slots: u8 = if has_proto { 3 } else { 2 }
+    // Class evaluation installs the mandatory prototype after creating
+    // the closure. Leave a slot next to name and length for that write.
+    slots: u8 = if has_proto || t == cell.InstanceClassConstructor { 3 } else { 2 }
     root := try env.ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(t, realm.EncodeIntrinsicProto(realm.IntrinsicId.FunctionProto), slots, Trunc[u8](closure.FunctionInternalWords(k)), env.realm.Subspace(), 0))
     var sid := try env.ss.AddDataProperty(root, env.names.length, FnPropAttrs)
     sid = try env.ss.AddDataProperty(sid, env.names.name, FnPropAttrs)
@@ -277,7 +287,7 @@ NewClosure(env: mut Env, fp: u64, dest: u32, fn_index: u32, home: word.Value, sp
         tcl.Store(mut *env.vs, 1, word.EncodeObjectUnchecked(list_idx))
     }
     var h := HeapOf(mut *env.s)
-    no_caps: [closure.MaxInlineCaptures]word.Value = [word.Undefined; closure.MaxInlineCaptures]
+    no_caps: [closure.MaxClassCaptures]word.Value = [word.Undefined; closure.MaxClassCaptures]
     home_w := tcl.Load(&*env.vs, 0)
     f := try closure.NewFunction(mut h, sid, &rec, fn_index, home_w, no_caps[..Cast[int](k)])
     size := closure.FunctionCellSize(k, u32(rec.inline_cap))
@@ -321,9 +331,17 @@ NewClosure(env: mut Env, fp: u64, dest: u32, fn_index: u32, home: word.Value, sp
     return fw
 }
 
-/// True when `kind` maps to a supported closure instance type for `CreateClosureWithCaptures`.
-export ClosureKindSupported(kind: lumen.FunctionKind): bool {
-    return !ClosureType(kind).IsNone()
+// A method receives its own home during definition. Only an arrow can
+// require the enclosing frame's callee when creating a closure.
+InheritsHomeObject(kind: lumen.FunctionKind, flags: u16): bool {
+    arrow := kind == lumen.FunctionKind.Arrow || kind == lumen.FunctionKind.AsyncArrow
+    return arrow && (flags & lumen.FlagNeedsHomeObject) != 0
+}
+
+/// True if Helios can create this closure from its explicit captures alone.
+export ClosureKindSupported(kind: lumen.FunctionKind, flags: u16): bool {
+    t := ClosureType(kind) else { return false }
+    return t != cell.InstanceClassConstructor && !InheritsHomeObject(kind, flags)
 }
 
 /// Creates a closure for verified function `fn_index` from explicit inline capture words,
@@ -332,7 +350,7 @@ export CreateClosureWithCaptures(env: mut Env, fn_index: u32, caps: []word.Value
     spec := ClosureHeaderOf(&*env, fn_index) else {
         return InternalIn(env)
     }
-    if spec.n != caps.Len() || spec.n > Cast[int](closure.MaxInlineCaptures) {
+    if spec.t == cell.InstanceClassConstructor || spec.lexical_home || spec.n != caps.Len() || spec.n > Cast[int](closure.MaxInlineCaptures) {
         return InternalIn(env)
     }
     return NewClosureWithCaptures(env, fn_index, &spec, caps) else err {

@@ -5,6 +5,7 @@
 import octavian
 import std.atomic
 import std.fs
+import std.websocket
 
 /// Run mode's options.
 export struct RunArgs {
@@ -230,7 +231,7 @@ ValidCommaList(list: str, allowed: []str): bool {
     }
     var start := 0
     for i in 0..list.Len() + 1 {
-        if i == list.Len() || list.Byte(i) == 44 {
+        if i == list.Len() || list.Byte(i) == b',' {
             if !InStrTable(list[start..i], allowed) {
                 return false
             }
@@ -275,10 +276,10 @@ ParseU64Decimal(s: str): ?u64 {
     }
     var acc: u64 = 0
     for b in bs {
-        if b < 48 || b > 57 {
+        if b < b'0' || b > b'9' {
             return none
         }
-        d := u64(b -% 48)
+        d := u64(b -% b'0')
         if acc > (0xFFFF_FFFF_FFFF_FFFF -% d) / 10 {
             return none
         }
@@ -295,7 +296,7 @@ export EffectiveTierMode(config_name: str, tiers_csv: str): octavian.TierMode {
         var has_o2 := false
         var start := 0
         for i in 0..tiers_csv.Len() + 1 {
-            if i == tiers_csv.Len() || tiers_csv.Byte(i) == 44 {
+            if i == tiers_csv.Len() || tiers_csv.Byte(i) == b',' {
                 tok := tiers_csv[start..i]
                 if tok == "glint" {
                     has_glint = true
@@ -404,7 +405,10 @@ export RunClusterOptions(cfg: &BinConfig, parsed: &ParsedArgs): ?octavian.Cluste
 
 // What a run's engine body reads and where it writes the run's status.
 view struct RunJob {
-    sys: &System
+    heap: &Heap
+    fs_mod: &octavian.FsModuleHost
+    out: &ScriptOutput
+    ws: ?&websocket.Conn
     run: &RunArgs
     cluster: octavian.ClusterOptions
     name: str
@@ -412,11 +416,6 @@ view struct RunJob {
     /// `--gc-count`: print the agent's nursery collections on standard error after the run.
     gc_count: bool
     status: atomic.Atomic[u32]
-}
-
-view struct RunScriptArg {
-    job: &RunJob
-    mod_hooks: octavian.HostModuleHooks
 }
 
 /// Runs the script or the test262 worker `parsed` names and returns the shell ExitStatus.
@@ -440,13 +439,30 @@ export RunMode(sys: &System, cfg: &BinConfig, parsed: &ParsedArgs, opts: octavia
         }
     }
     if parsed.run.inspect || parsed.run.inspect_brk {
-        return RunInspectMode(sys, &parsed.run, cluster, opts, name, src)
+        return RunInspectServer(sys, &parsed.run, name, src, cluster, opts, parsed.gc_count, none)
     }
-    var fs_mod := octavian.FsModuleHost.New(sys.heap, name)
+    out := ScriptOutput(arena: sys.arena, io: sys.io, sys: some(sys), events: none)
+    return RunEntry(&out, sys.heap, &parsed.run, name, src, cluster, opts, parsed.gc_count, none)
+}
+
+// The inspector and CLI share the same module loader, time budget,
+// arguments, checkpoint and reporting path. Only the frame driver differs.
+RunEntry(
+    out: &ScriptOutput, heap: &Heap, run: &RunArgs, name: str, src: str,
+    cluster: octavian.ClusterOptions, opts: octavian.Options, gc_count: bool, ws: ?&websocket.Conn,
+): ExitStatus {
+    var fs_mod := octavian.FsModuleHost.New(heap)
     defer fs_mod.Close()
-    job := RunJob(sys: sys, run: &parsed.run, cluster: cluster, name: name, src: src, gc_count: parsed.gc_count, status: atomic.Atomic[u32].New(StatusIndex(ExitStatus.Ok)))
-    arg := RunScriptArg(job: &job, mod_hooks: fs_mod.Hooks())
-    octavian.Run[&RunScriptArg](sys.arena, sys.io, opts, &arg, RunScriptBody) else {
+    if !fs_mod.ResetRoot(out.arena, out.io, name) {
+        out.Diagnostic("octavian: cannot register module entry '{p}'\n", (p: name))
+        return ExitStatus.Usage
+    }
+    job := RunJob(
+        heap: heap, fs_mod: &fs_mod, out: out, ws: ws, run: run,
+        cluster: cluster, name: name, src: src, gc_count: gc_count,
+        status: atomic.Atomic[u32].New(StatusIndex(ExitStatus.Ok)),
+    )
+    octavian.Run[&RunJob](out.arena, out.io, opts, &job, RunScriptBody) else {
         return ExitStatus.Usage
     }
     // relaxed; octavian.Run joined the body that stored it
@@ -470,49 +486,49 @@ StatusOf(code: u32): ExitStatus {
 }
 
 // octavian.Run's body for a script: one cluster, its agent entered, the cluster closed.
-RunScriptBody(e: mut octavian.Engine, sc: &Scope, arg: &RunScriptArg into sc) {
+RunScriptBody(e: mut octavian.Engine, sc: &Scope, job: &RunJob into sc) {
     _ = sc
-    job := arg.job
-    var cl := e.NewCluster(job.sys.arena, job.cluster) else {
-        job.sys.PrintErr("octavian: cannot create a cluster\n") else {}
+    // The agent and its host hooks live for this entry. Keep their
+    // arena separate from HTTP request buffers and the caller's output.
+    var a := Arena.New(job.heap) else {
+        // relaxed; octavian.Run joins this task before reading the status.
+        job.status.Store(StatusIndex(ExitStatus.Usage), atomic.Relaxed)
+        return
+    }
+    defer a.Free()
+    var cl := e.NewCluster(&a, job.cluster) else {
+        job.out.Error("octavian: cannot create a cluster\n")
         // relaxed; pairs with RunMode's relaxed Load, which octavian.Run's join orders after it
         job.status.Store(StatusIndex(ExitStatus.Usage), atomic.Relaxed)
         return
     }
     var j := job
     eff_to := EffectiveTimeoutMs(job.run)
-    if eff_to > 0 {
-        _ = cl.EnterWithTimeout(&*e, job.sys.arena, job.run.seed, eff_to, mut j, RunScriptInside) else {
-            job.sys.PrintErr("octavian: cannot enter the agent\n") else {}
-            // relaxed; pairs with RunMode's relaxed Load, which octavian.Run's join orders after it
-            job.status.Store(StatusIndex(ExitStatus.Usage), atomic.Relaxed)
-        }
-    } else {
-        var hooks := octavian.NoEnterHooks
-        hooks.module_hooks = some(arg.mod_hooks)
-        _ = cl.EnterWithHooks(&*e, job.sys.arena, job.run.seed, hooks, mut j, RunScriptInside) else {
-            job.sys.PrintErr("octavian: cannot enter the agent\n") else {}
-            // relaxed; pairs with RunMode's relaxed Load, which octavian.Run's join orders after it
-            job.status.Store(StatusIndex(ExitStatus.Usage), atomic.Relaxed)
-        }
+    var hooks := octavian.NoEnterHooks
+    hooks.module_hooks = some(job.fs_mod.Hooks())
+    _ = cl.EnterWithHooksAndTimeout(&*e, &a, job.run.seed, hooks, eff_to, mut j, RunScriptInside) else {
+        job.out.Error("octavian: cannot enter the agent\n")
+        // relaxed; pairs with RunMode's relaxed Load, which octavian.Run's join orders after it
+        job.status.Store(StatusIndex(ExitStatus.Usage), atomic.Relaxed)
     }
     cl.Close(e)
 }
 
 // Inside the agent: dump if asked, evaluate the script, drain its jobs, then report heap and tier stats.
-RunScriptInside(w: mut octavian.Inside, job: mut &RunJob) {
+RunScriptInside(w: mut octavian.Inside, job_ref: mut &RunJob) {
+    job := *job_ref
     // relaxed; pairs with RunMode's relaxed Load, which octavian.Run's join orders after it
-    job.status.Store(StatusIndex(RunScriptSteps(w, *job)), atomic.Relaxed)
+    job.status.Store(StatusIndex(RunScriptSteps(w, job)), atomic.Relaxed)
     if job.run.dump_tier_stats {
-        DumpTierStats(&*w, job.sys)
+        DumpTierStats(&*w, job.out)
     }
-    ReportHeap(w, *job)
+    ReportHeap(w, job)
 }
 
 /// Formats and prints live Ray/Glint/Helios/OSR/deopt/Regex-JIT statistics to stderr (`--dump=tier-stats`).
-export DumpTierStats(w: &octavian.Inside, sys: &System) {
+DumpTierStats(w: &octavian.Inside, out: &ScriptOutput) {
     if st := w.TierStats() {
-        sys.PrintErr(
+        out.Diagnostic(
             "tier-stats: glint_fns={gf} glint_entries={ge} helios_fns={hf} inlined_calls={inc} inline_resumes={ir} helios_entries={he} osr_entries={osr} deopts={ex} ic_stubs={ic} rx_compiled={rxc} rx_jit_runs={rxr} budget_ticks={bt}\n",
             (
                 gf: st.glint_fns,
@@ -528,39 +544,59 @@ export DumpTierStats(w: &octavian.Inside, sys: &System) {
                 rxr: st.rx_jit_runs,
                 bt: st.on_budget_calls,
             ),
-        ) else {}
+        )
     } else {
-        sys.PrintErr("tier-stats: mode=lockdown glint_fns=0 glint_entries=0 helios_fns=0 inlined_calls=0 inline_resumes=0 helios_entries=0 osr_entries=0 deopts=0 ic_stubs=0 rx_compiled=0 rx_jit_runs=0 budget_ticks=0\n") else {}
+        out.Error("tier-stats: mode=lockdown glint_fns=0 glint_entries=0 helios_fns=0 inlined_calls=0 inline_resumes=0 helios_entries=0 osr_entries=0 deopts=0 ic_stubs=0 rx_compiled=0 rx_jit_runs=0 budget_ticks=0\n")
     }
 }
 
-// The run's steps and their status (`--timeout`/`--deadline` enforced via `Cluster.EnterWithTimeout` -> status 4).
+// The run's steps and their status (`--timeout`/`--deadline` enforced via `Cluster.EnterWithHooksAndTimeout` -> status 4).
 RunScriptSteps(w: mut octavian.Inside, job: &RunJob): ExitStatus {
-    w.SetScriptArgs(job.run.script_args) else err {
-        return ReportFailure(w, job.sys, err)
+    w.InstallConsole() else {
+        job.out.Error("octavian: cannot initialize the console\n")
+        return ExitStatus.CheckFailed
     }
+    w.SetScriptArgs(job.run.script_args) else err {
+        return ReportFailure(w, job.out, err)
+    }
+    is_mod := job.run.module_mode || octavian.IsModuleEntry(job.name)
     if job.run.dump_bytecode {
-        text := octavian.DumpBytecode(job.sys.arena, job.name, job.src) else {
-            job.sys.PrintErr("octavian: cannot compile '{p}' for --dump\n", (p: job.name)) else {}
+        text := w.DumpBytecode(job.out.arena, job.name, job.src, is_mod) else {
+            job.out.Diagnostic("octavian: cannot compile '{p}' for --dump\n", (p: job.name))
             return ExitStatus.Syntax
         }
-        job.sys.Print("{t}", (t: text)) else {}
+        job.out.Write(text, false)
     }
-    is_mod := job.run.module_mode || job.name.EndsWith(".mjs") || job.name.EndsWith(".mts")
-    _ = (if is_mod {
-        w.EvalModuleWithId(job.name, job.src, 1)
+    if ws := job.ws {
+        status := InspectEntry(w, job, ws, is_mod)
+        if status != ExitStatus.Ok {
+            return status
+        }
     } else {
-        w.Eval(job.name, job.src)
-    }) else err {
-        FlushOutput(w, job.sys)
-        return ReportFailure(w, job.sys, err)
+        _ = (if is_mod {
+            w.EvalModule(job.name, job.src, octavian.FsEntryId)
+        } else {
+            w.Eval(job.name, job.src)
+        }) else err {
+            FlushOutput(w, job.out)
+            return ReportFailure(w, job.out, err)
+        }
     }
-    FlushOutput(w, job.sys)
+    FlushOutput(w, job.out)
     w.MicrotaskCheckpoint() else err {
-        FlushOutput(w, job.sys)
-        return ReportFailure(w, job.sys, err)
+        FlushOutput(w, job.out)
+        return ReportFailure(w, job.out, err)
     }
-    FlushOutput(w, job.sys)
+    FlushOutput(w, job.out)
+    if is_mod {
+        pending := w.ModulePending(octavian.FsEntryId) else err {
+            return ReportFailure(w, job.out, err)
+        }
+        if pending {
+            job.out.Diagnostic("octavian: top-level await did not settle in '{path}'\n", (path: job.name))
+            return ExitStatus.Uncaught
+        }
+    }
     return ExitStatus.Ok
 }
 
@@ -568,43 +604,48 @@ RunScriptSteps(w: mut octavian.Inside, job: &RunJob): ExitStatus {
 /// the heap broken or the checking bins' verifier failed after one.
 ReportHeap(w: mut octavian.Inside, job: &RunJob) {
     if job.gc_count {
-        job.sys.PrintErr("octavian: nursery collections: {n}\n", (n: w.CollectionCount())) else {}
-        job.sys.PrintErr("octavian: blocks held back by prototype pins: {n}\n", (n: w.PrototypePinnedBlocks())) else {}
+        job.out.Diagnostic("octavian: nursery collections: {n}\n", (n: w.CollectionCount()))
+        job.out.Diagnostic("octavian: blocks held back by prototype pins: {n}\n", (n: w.PrototypePinnedBlocks()))
     }
     if w.HeapLost() {
-        job.sys.PrintErr("octavian: the heap failed a check after a collection\n") else {}
+        job.out.Error("octavian: the heap failed a check after a collection\n")
         // relaxed; pairs with RunMode's relaxed Load, which octavian.Run's join orders after it
         job.status.Store(StatusIndex(ExitStatus.CheckFailed), atomic.Relaxed)
     }
 }
 
-/// Writes what the script's host functions wrote (`print`, octavian's host.mk) to standard output, in order before any
-/// report of its failure, and forgets it.
-// OCT: output holding a lone surrogate (WTF-8 that is not UTF-8) is not written: no `str` holds it.
-export FlushOutput(w: mut octavian.Inside, sys: &System) {
-    out := w.Output()
+/// Flush both streams before reporting a failed evaluation. Keep order within each stream.
+FlushOutput(w: mut octavian.Inside, dest: &ScriptOutput) {
+    out := w.OutputText(dest.arena) else {
+        dest.Error("octavian: out of memory formatting output\n")
+        return
+    }
     if out.Len() > 0 {
-        sys.Print("{t}", (t: str.From(out) else { "" })) else {}
+        dest.Write(out, false)
+    }
+    messages := w.DiagnosticText(dest.arena) else {
+        dest.Error("octavian: out of memory formatting diagnostics\n")
+        return
+    }
+    if messages.Len() > 0 {
+        dest.Write(messages, true)
     }
     w.ClearOutput()
 }
 
 /// Reports a failed evaluation on standard error and returns its status: 3 for a throw in phase parse, 1
 /// for an uncaught exception or a refused script, 4 for a termination.
-export ReportFailure(w: mut octavian.Inside, sys: &System, err: octavian.EvalError): ExitStatus {
+ReportFailure(w: mut octavian.Inside, dest: &ScriptOutput, err: octavian.EvalError): ExitStatus {
     f := octavian.FailureOf(err)
     if f == octavian.Failure.ThrewParse || f == octavian.Failure.ThrewResolution || f == octavian.Failure.ThrewRuntime {
-        info := w.Describe(sys.arena, w.TakeException()) else {
-            octavian.ExceptionInfo(error_type: "Error", message: "")
-        }
-        line := octavian.ReportLine(sys.arena, &info) else {
+        line := w.TakeExceptionReport(dest.arena) else {
             "Uncaught exception\n"
         }
-        sys.PrintErr("{l}", (l: line)) else {}
+        dest.Error(line)
     } else if f == octavian.Failure.Refused {
-        sys.PrintErr("octavian: internal error: the engine refused the script\n") else {}
+        dest.Error("octavian: internal error: the engine refused the script\n")
     } else if f == octavian.Failure.OutOfMemory {
-        sys.PrintErr("octavian: out of memory\n") else {}
+        dest.Error("octavian: out of memory\n")
     }
     return match f {
         .ThrewParse { ExitStatus.Syntax }

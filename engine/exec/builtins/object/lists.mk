@@ -2,6 +2,7 @@
 // What: `IndexWord`, `Join`, `NoValues`, `NamedKey`, and `IterableArrayLength`.
 // How: Boxes array indexes as `Int32` below 2^31 or `f64` above, joins strings as ropes, and interns named `PropertyKey` atoms.
 
+import oct_base.bits
 import oct_heap.word
 import oct_object.cell
 import oct_object.prop
@@ -53,5 +54,5 @@ export IterableArrayLength(env: mut runtime.Env, v: word.Value): ?u32 {
         return none
     }
     // An array's length is a Number below 2^32.
-    return some(if word.IsInt32(len) { Cast[u32](word.UnboxInt32(len)) } else { Uint32Of(value.NumberValue(len)) })
+    return some(if word.IsInt32(len) { Cast[u32](word.UnboxInt32(len)) } else { bits.ToUint32(value.NumberValue(len)) })
 }

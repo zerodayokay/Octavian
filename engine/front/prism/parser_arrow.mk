@@ -154,6 +154,7 @@ ArrowParams.NoteStrictErr(mut self, pos: u32) {
 // 15.9.1): each item becomes a binding element.
 Parser.ParseArrowFromExprItems(mut self, head_start: u32, is_async: bool, mark: int): ParseResultError!u32 {
     var params := ArrowParams.New(self.a)
+    var saw_default := false
     end := self.scratch.Len()
     for k in mark..end {
         idx := self.scratch.Items()[k]
@@ -167,10 +168,14 @@ Parser.ParseArrowFromExprItems(mut self, head_start: u32, is_async: bool, mark: 
             try self.RewriteExprAsBindingPattern(nd.a, is_async, mut params)
             self.CurBodyMut().nodes.ItemsMut()[int(idx)].kind = NodeKind.RestElement
         } else {
-            // ExpectedArgumentCount: the parameters before the first non-simple one.
             if nd.kind != NodeKind.IdentRef {
                 params.is_simple = false
-            } else if params.is_simple {
+            }
+            // An initializer inside a destructuring pattern does not
+            // default the parameter, only the outer assignment does.
+            if nd.kind == NodeKind.AssignExpr {
+                saw_default = true
+            } else if !saw_default {
                 params.length += 1
             }
             try self.RewriteExprAsBindingPattern(idx, is_async, mut params)
@@ -231,8 +236,8 @@ Parser.ParseArrowBody(mut self, head_start: u32, is_async: bool, params: mut Arr
 // heads, so they are the run just before the arrow whose heads lie in its head.
 Parser.AdoptParamBodies(mut self, arrow_id: u32, parent_id: u32, head_start: u32) {
     var bi := int(arrow_id) - 1
-    for bi > int(parent_id) && self.bodies.Items()[bi].start_pos >= head_start {
-        rec := mut self.bodies.ItemsMut()[bi]
+    for bi > int(parent_id) && self.bodies.At(bi).start_pos >= head_start {
+        rec := self.bodies.AtMut(bi)
         if rec.parent_body_id == Trunc[i32](parent_id) {
             rec.parent_body_id = Trunc[i32](arrow_id)
         }

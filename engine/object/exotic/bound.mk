@@ -62,6 +62,17 @@ export BoundFunctionCreate(
     return o.idx
 }
 
+/// Attach a freshly filled [[BoundArguments]] store to an unpublished empty bound
+/// function shell. Both the shell and the argument frame may have moved during
+/// allocation of the store, so the caller re-reads them from traced roots first.
+export InstallBoundArguments(h: mut elements.ObjectHeap, f: u32, store: &elements.StoreView): vm.Error!void {
+    if store.kind != elements.KindPackedAny || store.start != 0 || store.len != store.cap ||
+        h.LoadU32(f, BoundFixedEnd, OffBoundArgs) != 0 ||
+        !h.StoreRef32(f, BoundFixedEnd, OffBoundArgs, store.idx) {
+        fail vm.RangeError
+    }
+}
+
 /// Returns bound function `f`'s [[BoundTargetFunction]].
 export BoundTarget(h: &elements.ObjectHeap, f: u32): word.Value {
     return h.LoadValue(f, OffBoundThis, OffBoundTarget)

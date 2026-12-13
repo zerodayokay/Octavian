@@ -33,6 +33,9 @@ const EmptyProxyDesc: PropertyDescriptor = PropertyDescriptor(
 
 /// Function pointers for all 13 Proxy internal methods (ECMA-262 10.5.1–10.5.13).
 export struct ProxyHooks {
+    /// The standard implementation delegates absent get and apply traps
+    /// to the target. Custom dispatch tables can require every callback.
+    export standard_forwarding: bool
     export get_prototype_of: fn(mut Env, word.Value): word.Value
     export set_prototype_of: fn(mut Env, word.Value, word.Value): word.Value
     export is_extensible: fn(mut Env, word.Value): word.Value

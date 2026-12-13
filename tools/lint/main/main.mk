@@ -1,6 +1,6 @@
 // Why: CLI entry point and workspace rule runner for `oct_lint`.
 // What: `MemberScan`, `LintOptions`, `LintRun`, `AuxTables`, `CollectMemberFiles`, `CheckMemberModules`, `LoadAuxTables`, `RunAllRules`, and `Main`.
-// How: Walks workspace manifests and `.mk`/`.s`/data files, runs per-file and query-backed lint rules, and supports `--baseline`, `spec-names`, and `marks` subcommands.
+// How: Walks workspace manifests and `.mk`/`.s`/data files, runs per-file and query-backed lint rules, and supports `spec-names` and `marks` subcommands.
 
 import std.fs
 import std.proc
@@ -270,26 +270,24 @@ RunAllRules(a: &Arena, io: Io, opts: &LintOptions): OutOfMemory!LintRun from a {
     return LintRun(findings: out_findings, spec_rows: aux.spec.rows.Len(), spec_source: aux.spec.source)
 }
 
-const Usage: str = "usage: oct_lint [spec-names | marks] [--root <dir>] [--spec <spec.html>] [--no-query] [--baseline <file>]\n"
+const Usage: str = "usage: oct_lint [spec-names | marks] [--root <dir>] [--spec <spec.html>] [--no-query]\n"
 
 /// Main runs oct_lint over the Octavian workspace (default `.`, or `--root <dir>`); `oct_lint spec-names` writes
 /// tools/lint/spec-names.txt from the pinned ECMA-262 text (`--spec <file>`, else `spec.html` in OCT_ECMA262_DIR,
 /// else in tools/spec.version's `ecma262_checkout_default` from the root). `--no-query` skips the rules that run the
 /// pinned mk: the exports' `mk query sig`, invariant-marks and raw-across-collect. `oct_lint marks` prints the
-/// `// DEFECT` mark report (report_marks.mk), which never fails on what it counts. `--baseline <file>` (baseline.mk)
-/// accepts the carried findings that file lists, per rule and file, and fails only on new ones.
+/// `// DEFECT` mark report (report_marks.mk), which never fails on what it counts.
 export Main(sys: &System) {
     var root := "."
     var spec_arg := ""
     var skip_query := false
     var spec_names := false
     var marks := false
-    var baseline := ""
     args := sys.args
     var i := 1
     for i < args.Len() {
         arg := args[i]
-        if (arg == "--root" || arg == "--spec" || arg == "--baseline") && i + 1 >= args.Len() {
+        if (arg == "--root" || arg == "--spec") && i + 1 >= args.Len() {
             sys.PrintErr("oct_lint: {arg} requires an argument\n", (arg: arg)) else {}
             proc.Exit(2)
         }
@@ -298,9 +296,6 @@ export Main(sys: &System) {
             i += 2
         } else if arg == "--spec" {
             spec_arg = args[i + 1]
-            i += 2
-        } else if arg == "--baseline" {
-            baseline = args[i + 1]
             i += 2
         } else if arg == "--no-query" {
             skip_query = true
@@ -355,16 +350,6 @@ export Main(sys: &System) {
         sys.Print("oct_lint: spec-header's table is not checked against the pinned ECMA-262 text: none at `{p}` (set --spec or {e})\n", (p: run.spec_source.path, e: Ecma262DirEnv)) else {}
     }
     fs_list := run.findings.Items()
-    if baseline.Len() > 0 {
-        ok := ReportAgainstBaseline(sys, fs_list, baseline) else {
-            sys.PrintErr("oct_lint: out of memory\n") else {}
-            proc.Exit(1)
-        }
-        if !ok {
-            proc.Exit(1)
-        }
-        return
-    }
     if fs_list.Len() == 0 {
         sys.Print("oct_lint: ok\n") else {}
         return
@@ -374,4 +359,9 @@ export Main(sys: &System) {
     }
     sys.PrintErr("oct_lint: {n} violation(s)\n", (n: fs_list.Len())) else {}
     proc.Exit(1)
+}
+
+// PrintFinding prints one finding in oct_lint's `<file>:<line>: [<rule>] <message>` form.
+PrintFinding(sys: &System, f: &Finding) {
+    sys.PrintErr("{file}:{line}: [{rule}] {msg}\n", (file: f.file, line: f.line, rule: f.rule, msg: f.message)) else {}
 }

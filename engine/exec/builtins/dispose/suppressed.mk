@@ -28,7 +28,6 @@ AllocSuppressedErrorCell(
     t: &runtime.Temps,
     fp_opt: ?u64,
     obj_slot: u64,
-    scratch_slot: u64,
 ): bool {
     sid := env.ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(cell.InstanceError, realm.EncodeIntrinsicProto(realm.IntrinsicId.ErrorProto), 3, 2, env.realm.Subspace(), 0)) else {
         _ = runtime.InternalIn(env)
@@ -40,18 +39,16 @@ AllocSuppressedErrorCell(
         _ = runtime.InternalIn(env)
         return false
     }
-    if !h.StoreRaw64(o.idx, o.size, errors.OffErrorData, 0) || !h.InitValue(o.idx, o.size, errors.OffErrorValue, word.Undefined) {
+    if !h.StoreRaw64(o.idx, o.size, runtime.OffErrorData, 0) || !h.InitValue(o.idx, o.size, runtime.OffErrorValue, word.Undefined) {
         _ = runtime.InternalIn(env)
         return false
     }
     t.Store(mut *env.vs, obj_slot, word.EncodeObjectUnchecked(o.idx))
-    var frames: [errors.MaxStackFrames]runtime.FramePc = [runtime.FramePc(fn_index: 0, pc: 0); errors.MaxStackFrames]
-    frame_n := if fp := fp_opt {
-        errors.CaptureStackFrames(env, fp, errors.NoOptArg, true, mut frames)
-    } else {
-        runtime.WalkStack(&*env, mut frames)
+    runtime.CaptureErrorFrames(env, o.idx, fp_opt) else {
+        _ = runtime.InternalIn(env)
+        return false
     }
-    return errors.StoreCapturedFrames(env, t, obj_slot, scratch_slot, frames[0..frame_n])
+    return true
 }
 
 /// Initializes prototype, optional `message`, `error`, and `suppressed` on the Error cell in `t[obj_slot]`.
@@ -66,7 +63,7 @@ PopulateSuppressedError(
     obj_slot: u64,
     scratch_slot: u64,
 ): word.Value {
-    if !AllocSuppressedErrorCell(env, t, fp_opt, obj_slot, scratch_slot) {
+    if !AllocSuppressedErrorCell(env, t, fp_opt, obj_slot) {
         return word.Exc
     }
     proto := t.Load(&*env.vs, proto_slot)
@@ -140,7 +137,7 @@ SuppressedErrorIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value 
     // 1. If NewTarget is undefined, let newTarget be the active function object; else let newTarget be NewTarget.
     nt := errors.NewTargetOrCallee(env, fp)
     // 2. Let obj be ? OrdinaryCreateFromConstructor(newTarget, "%SuppressedError.prototype%", « [[ErrorData]] »).
-    if proto := object.PrototypeFrom(env, nt) {
+    if proto := object.PrototypeFrom(env, nt, realm.IntrinsicId.SuppressedErrorProto) {
         if word.IsSentinel(proto) {
             return proto
         }

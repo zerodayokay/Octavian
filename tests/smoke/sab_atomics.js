@@ -1,6 +1,11 @@
 // Smoke (L6-04): SharedArrayBuffer, growable SAB, DataView/TypedArray via shared_mem, Atomics, and spec order.
 // expect-exit: 0
 // expect-stdout: sab_atomics ok
+for (const method of ["wait", "notify", "waitAsync", "pause"]) {
+    const descriptor = Object.getOwnPropertyDescriptor(Atomics, method);
+    if (descriptor.enumerable || !descriptor.configurable || !descriptor.writable ||
+        descriptor.value.name !== method) throw new Error("Atomics descriptor " + method);
+}
 var sab = new SharedArrayBuffer(16, { maxByteLength: 32 });
 var dv = new DataView(sab);
 dv.setUint32(1, 0x01020304, true);

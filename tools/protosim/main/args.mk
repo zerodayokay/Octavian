@@ -32,7 +32,7 @@ export struct Args {
 }
 
 // Default milestone stage used when `--milestone` is omitted.
-const DefaultMilestone: u32 = 3
+const DefaultMilestone: u32 = 8
 
 // A count or seed: decimal, non-negative.
 ParseCount(s: str): ?u64 {
@@ -122,7 +122,7 @@ export ParseArgs(args: []str): ?Args from args {
         i += 2
     }
     // A report of zero seeds would list each simulation as an entry that ran nothing.
-    if command == Command.Report && out.cfg.seeds == 0 {
+    if out.cfg.seeds == 0 && (command == Command.Report || (command == Command.Sim && out.cfg.depth == 0)) {
         return none
     }
     if command == Command.Replay && (out.protocol.Len() == 0 || !have_seed) {

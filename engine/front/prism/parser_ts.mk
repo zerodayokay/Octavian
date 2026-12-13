@@ -235,8 +235,8 @@ Parser.TsSkipAmbientDeclarators(mut self): ParseResultError!void {
 // deferred JSX helper/template reference recorded since it began is dropped with it, so no later patch
 // indexes a dropped body or the body that reuses its slot (`B-2`).
 Parser.TsDropBody(mut self, new_id: u32) {
-    parent := self.bodies.Items()[int(new_id)].parent_body_id
-    jsx_mark := self.bodies.Items()[int(new_id)].saved_jsx
+    parent := self.bodies.At(int(new_id)).parent_body_id
+    jsx_mark := self.bodies.At(int(new_id)).saved_jsx
     for self.bodies.Len() > int(new_id) {
         _ = self.bodies.Pop()
     }

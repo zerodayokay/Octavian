@@ -606,6 +606,16 @@ TryUnrollSingleBlockLoop(
         return false
     }
 
+    // Allow one trip-count constant and two reduction instructions.
+    group_growth := l_insts * extra_copies + 3
+    if factor >= 4 && f.LiveInstCount() + group_growth <= MaxUnrollFuncInsts &&
+        Cast[u32](f.insts.Len()) + group_growth <= f.max_insts && BlockIsPureCompute(&*f, loop_blk) {
+        if next := CountdownValue(&*f, loop_blk, info, then_is_back, back_off) {
+            try UnrollCountdown(a, f, loop_blk, next, back_off, factor)
+            return true
+        }
+    }
+
     old_nv := f.values.Len()
     var mark := a.Slice[u8](old_nv) else { fail WasmIrError.Oom() }
     MarkBlockDefinedVals(&*f, loop_blk, mark)

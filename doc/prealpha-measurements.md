@@ -1,4 +1,6 @@
-# Octavian 0.5.1 pre-alpha measurements
+# Archive · Pre-alpha 2 measurements
+
+This page records the earlier pre-alpha 2 experiment. For the current comparison, see [what changed since pre-alpha 3](./changes.md).
 
 These are **provisional Windows measurements** of two Octavian builds on the same development machine. The unit is a fresh process completing one whole script, including startup, compilation and shutdown. Each script has its own iteration count. Ratios compare medians within a row. No cross-engine timings were collected.
 
@@ -7,8 +9,8 @@ These are **provisional Windows measurements** of two Octavian builds on the sam
 - On 2026-12-12, Windows 11 Pro 10.0.26300, AMD Ryzen 7 9800X3D (8 cores, 16 threads), 64 GiB installed memory, Mk 0.10.0 `004c3ed92597` build `e6ad1087b532b595` and LLVM 21.1.8.
 - Baseline [ed23d7b9](https://github.com/zerodayokay/Octavian/commit/ed23d7b9b3cfac79f2ffe4397cc121d5f94f8d72) and candidate [4460bbf1](https://github.com/zerodayokay/Octavian/commit/4460bbf194d188b66c4342d2b69d680331d2d167) both used the shipping `--release` profile with default LTO settings, no explicit PGO profile, and the default runtime configuration.
 - The machine was shared with ongoing development. Use the results to identify which operations improved, and remeasure small changes on your own target hardware.
-- One unmeasured pair per case warmed filesystem caches. Each of the ten measured pairs alternated baseline-first and candidate-first. The [harness](../tests/bench/paired.py) checks exit status and exact stdout on every run and rejects stderr. It reads the Windows process high-water mark after exit. Peak working set includes the runtime and operating-system pages, so it cannot identify retained JS heap bytes.
-- The [raw samples](prealpha-samples.jsonl) list baseline then candidate. Each sample contains elapsed milliseconds and peak working set in bytes. Fixture names refer to the corresponding files in [tests/bench](../tests/bench).
+- One unmeasured pair per case warmed filesystem caches. Each of the ten measured pairs alternated baseline-first and candidate-first. The [harness](https://github.com/zerodayokay/Octavian/blob/v0.5.1-prealpha.2/tests/bench/paired.py) checks exit status and exact stdout on every run and rejects stderr. It reads the Windows process high-water mark after exit. Peak working set includes the runtime and operating-system pages, so it cannot identify retained JS heap bytes.
+- The [raw samples](./results/prealpha-samples.jsonl) list baseline then candidate. Each sample contains elapsed milliseconds and peak working set in bytes. Fixture names refer to the corresponding files in [tests/bench](../tests/bench).
 
 ## Results
 
@@ -35,7 +37,7 @@ Compact JSON output was effectively flat. The candidate won four of ten pairs fo
 
 ## Reproduction
 
-Run each build from the corresponding checkout using the compiler in [MK_VERSION](../MK_VERSION). These are the commands used in the same working directory before and after applying the changes. For separate checkouts, pass the absolute path of each executable to the harness and run it from the candidate checkout.
+Run each build from the corresponding checkout using the compiler in [MK_VERSION](https://github.com/zerodayokay/Octavian/blob/v0.5.1-prealpha.2/MK_VERSION). These are the commands used in the same working directory before and after applying the changes. For separate checkouts, pass the absolute path of each executable to the harness and run it from the candidate checkout.
 
 ```powershell
 # Baseline

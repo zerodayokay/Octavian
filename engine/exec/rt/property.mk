@@ -200,3 +200,30 @@ export Rt.GenericDeclareGlobals(h: mut roots.Heap, vs: mut stack.VmStack, fp: u6
     _ = code
     return NeedsEnv()
 }
+
+/// Resolve the base when forming a Super Reference Record. Handled by runtime/drive.mk.
+export Rt.GenericLdSuperBase(h: mut roots.Heap, vs: mut stack.VmStack, fp: u64, pc: u32, code: []u8): u64 {
+    _ = h
+    _ = vs
+    _ = fp
+    _ = pc
+    _ = code
+    return NeedsEnv()
+}
+
+/// GetSuperConstructor precedes argument evaluation. Handled by runtime/drive.mk.
+export Rt.GenericLdSuperConstructor(h: mut roots.Heap, vs: mut stack.VmStack, fp: u64, pc: u32, code: []u8): u64 {
+    _ = h
+    _ = vs
+    _ = fp
+    _ = pc
+    _ = code
+    return NeedsEnv()
+}
+
+/// Runtime creates a pinned private identity for the declaring class.
+export Rt.GenericNewPrivateName(h: mut roots.Heap, atom: u32): word.Value {
+    _ = h
+    _ = atom
+    return NeedsEnv()
+}

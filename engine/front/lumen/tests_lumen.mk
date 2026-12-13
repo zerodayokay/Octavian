@@ -1,7 +1,7 @@
 // Why: verify instruction encoding/decoding, constant-pool deduplication, jump relaxation, CodeRecord
 // serialization, and malformed-input handling.
 //
-// What: unit tests covering narrow/wide/extra-wide instruction round-trips, all 159 opcodes, jump
+// What: unit tests covering narrow/wide/extra-wide instruction round-trips, all opcodes, jump
 // boundary convergence, and CodeRecord/ConstPool/SourceMap decoding.
 //
 // How: exercises CodeBuilder, EncodeInstruction, DecodeInstruction, and DecodeCodeRecord on valid edge
@@ -453,7 +453,7 @@ SampleOperandForKind(k: sem.OperandKind, idx: int, scale: u32): Operand {
     }
 }
 
-test "all 159 spectrum.ops.Op shapes encode, decode, and validate operand errors without panic" (sys: &System) {
+test "all spectrum.ops.Op shapes encode, decode, and validate operand errors without panic" (sys: &System) {
     widths := [OperandWidth.Narrow, OperandWidth.Wide, OperandWidth.ExtraWide]
     scales: [3]u32 = [1, 300, 70_000]
     for w_idx in 0..3 {

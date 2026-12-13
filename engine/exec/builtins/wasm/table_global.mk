@@ -2,8 +2,8 @@
 // and JS <-> WebAssembly value conversion helpers (`ToWasmValFromJs`, `ToJsFromWasmVal`).
 // 100% pure safe Mk (zero unsafe); strict CS38 moving-GC rooting throughout.
 
+import oct_base.bits
 import builtins.bigint
-import builtins.buffer
 import builtins.object
 import front_wasm = oct_front.wasm
 import oct_heap.cage
@@ -301,7 +301,7 @@ TableCtorBody(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     }
     t.Store(mut *env.vs, 3, val_norm)
 
-    proto := buffer.GetProtoFromConstructor(env, t.Load(&*env.vs, 0), realm.IntrinsicId.WebAssemblyTable)
+    proto := runtime.IntrinsicConstructorPrototype(env, t.Load(&*env.vs, 0), realm.IntrinsicId.WebAssemblyTable, realm.IntrinsicId.WebAssemblyTableProto)
     if word.IsSentinel(proto) {
         return proto
     }
@@ -487,7 +487,7 @@ ConvertJsToWasmScalarOrRef(env: mut runtime.Env, t: &runtime.Temps, val_slot: u6
     match vt {
         .I32 {
             n := object.ToNumber(env, v) else { return none }
-            return some((lo: u64(Trunc[u32](object.Int32Of(n))), hi: 0))
+            return some((lo: u64(Trunc[u32](bits.ToInt32(n))), hi: 0))
         }
         .I64 {
             i := bigint.ToBigInt64(env, v) else { return none }
@@ -597,7 +597,7 @@ GlobalCtorBody(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
         hi = pair.hi
     }
 
-    proto := buffer.GetProtoFromConstructor(env, t.Load(&*env.vs, 0), realm.IntrinsicId.WebAssemblyGlobal)
+    proto := runtime.IntrinsicConstructorPrototype(env, t.Load(&*env.vs, 0), realm.IntrinsicId.WebAssemblyGlobal, realm.IntrinsicId.WebAssemblyGlobalProto)
     if word.IsSentinel(proto) {
         return proto
     }

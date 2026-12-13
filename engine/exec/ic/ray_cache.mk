@@ -48,6 +48,22 @@ export const PropKindStringLength: u8 = 9
 export const PropKindDefineInline: u8 = 10
 /// Property IC entry kind: `InstanceNativeClass` non-weak `BrandSlot` prototype accessor.
 export const PropKindBrandSlot: u8 = 11
+/// Built-in TypedArray getter. The property slot is checked again on each hit.
+export const PropKindViewGetter: u8 = 12
+/// String primitive, live own data slot on the active realm's String.prototype.
+export const PropKindStringProto: u8 = 13
+/// A new own data property fits the receiver's existing overflow store.
+export const PropKindAddOverflow: u8 = 14
+/// Ordinary own descriptor present, independent of value or attributes.
+export const PropKindOwnPresent: u8 = 15
+/// Ordinary own descriptor missing. Inherited keys do not count.
+export const PropKindOwnMissing: u8 = 16
+/// A checked Map or Set size getter on a prototype.
+export const PropKindCollectionSize: u8 = 17
+/// Current accessor pair at an inline slot. A nonzero hop count identifies its holder.
+export const PropKindGetterInline: u8 = 18
+/// Current accessor pair in the holder's overflow store.
+export const PropKindGetterOverflow: u8 = 19
 
 /// Number of 2-way sets in the Megamorphic Property Cache (power of two; 2 ways * 32B = 64B cache line per set).
 export const MegaPropSets: int = 2048
@@ -100,12 +116,16 @@ export struct PropIcEntry {
     export shape_id: u32
     export cell_size: u32
     export byte_off: u32
+    /// Overflow index for data properties or accessor slot for a view getter.
     export overflow_idx: u32
+    /// Shape of the transition target, or the viewed buffer for a view getter.
     export target_shape_id: u32
     export win_shape_id: u32
     export win_cell_size: u32
     export win_byte_off: u32
     export proto_intrinsic: u16
+    /// Set only on a compiler's feedback copy when the shape holds the holder directly.
+    export object_proto: bool
     export proto_version: u64
     export proto_shapes: [MaxRayProtoHops]u32
     /// Inclusive lower bound of native `BrandSlot` DFS class id range (`PropKindBrandSlot`).
@@ -129,6 +149,7 @@ export const EmptyPropIcEntry: PropIcEntry = PropIcEntry(
     win_cell_size: 0,
     win_byte_off: 0,
     proto_intrinsic: 0,
+    object_proto: false,
     proto_version: 0,
     proto_shapes: [0; MaxRayProtoHops],
     brand_min: 0,
@@ -185,6 +206,10 @@ export struct KeyedIcSite {
     export count: u8
     export megamorphic: bool
     export entries: [RayIcPolyMax]KeyedIcEntry
+    /// A packed append observed an ordinary chain with empty indexed stores.
+    export append_array_proto: u32
+    /// Terminal object prototype of the same chain.
+    export append_object_proto: u32
     /// Observed backing `ArrayBuffer` shape id for monomorphic unshared TypedArray sites (`0` = none/poly).
     export buf_shape_id: u32
     /// Observed `OffTaByteOffset` for monomorphic unshared TypedArray sites (`0xFFFF_FFFF` = polymorphic/invalid).
@@ -198,6 +223,8 @@ export const EmptyKeyedIcSite: KeyedIcSite = KeyedIcSite(
     count: 0,
     megamorphic: false,
     entries: [EmptyKeyedIcEntry; RayIcPolyMax],
+    append_array_proto: 0,
+    append_object_proto: 0,
     buf_shape_id: 0,
     ta_byte_off: 0,
 )
@@ -212,6 +239,7 @@ export align(8) struct MegaPropEntry {
     export writable: bool
     export cell_size: u32
     export byte_off: u32
+    /// Overflow index for data properties or accessor slot for a view getter.
     export overflow_idx: u32
 }
 
@@ -243,9 +271,20 @@ export const EmptyNewObjIcEntry: NewObjIcEntry = NewObjIcEntry(
     shape_id: 0,
 )
 
+/// A recent successful one-argument Array.push. Only immutable shape IDs
+/// and an element representation. No object addresses survive a safepoint.
+export struct PackedPush {
+    export realm_id: u32
+    export sid: u32
+    export array_proto: u32
+    export object_proto: u32
+    export kind: u8
+}
+
 /// Per-agent live Ray Inline Cache store : lazily sized on first probe in the agent's arena.
 /// Contains ZERO heap `word.Value` or cage object indices (safe across moving nursery GC).
 export view struct RayIcCache {
+    export push: ?PackedPush
     export globals: List[GlobalIcEntry]
     export props: List[PropIcSite]
     export keyed: List[KeyedIcSite]
@@ -260,7 +299,6 @@ export view struct RayIcCache {
     export inline_calls: u64
     export inline_returns: u64
     export last_alloc_site: u32
-    export has_last_alloc: bool
     /// Sites the Property IC table gets when first probed: a power of two from
     /// `MinPropIcCap` to `PropIcCap`. Every reader masks with the table's own length.
     export prop_cap: int
@@ -269,6 +307,7 @@ export view struct RayIcCache {
 /// Creates an empty, zero-allocation `RayIcCache` bound to arena `a`.
 export RayIcCache.New(a: &Arena): RayIcCache from a {
     return RayIcCache(
+        push: none,
         globals: List[GlobalIcEntry].New(a),
         props: List[PropIcSite].New(a),
         keyed: List[KeyedIcSite].New(a),
@@ -283,7 +322,6 @@ export RayIcCache.New(a: &Arena): RayIcCache from a {
         inline_calls: 0,
         inline_returns: 0,
         last_alloc_site: 0,
-        has_last_alloc: false,
         prop_cap: PropIcCap,
     )
 }
@@ -301,9 +339,12 @@ export RayIcCache.SetPropCapacity(mut self, cap: int): bool {
     return true
 }
 
+/// Multiplicative hash used by both the IC and native keyed probes.
+export const SiteSlotMultiplier: u64 = 0x9E37_79B9_7F4A_7C15
+
 /// Fibonacci hash mapping `(fn_index, pc)` to a direct-mapped IC table slot.
 export SiteSlot(fn_index: u32, pc: u32, mask: u32): int {
-    h := ((u64(fn_index) << 32) | u64(pc)) *% 0x9E37_79B9_7F4A_7C15
+    h := ((u64(fn_index) << 32) | u64(pc)) *% SiteSlotMultiplier
     return Cast[int](Trunc[u32](h >> 32) & mask)
 }
 
@@ -325,6 +366,39 @@ export RayIcCache.PropSlot(mut self, fn_index: u32, pc: u32): int {
         }
     }
     return SiteSlot(fn_index, pc, Trunc[u32](self.props.Len() - 1))
+}
+
+// The low bit picks the preferred slot of a two-way set. The mask is
+// always at least MinPropIcCap - 1, so toggling that bit stays in range.
+MatchesPropSlot(site: &PropIcSite, fn_index: u32, pc: u32, realm_id: u32, dynamic_key: u32): bool {
+    return site.fn_index == fn_index && site.pc == pc && site.realm_id == realm_id && site.count != 0 &&
+        (dynamic_key == 0 || site.key_atom == dynamic_key)
+}
+
+/// Find an existing property site in either slot. Named accesses use
+/// zero for dynamic_key. Computed accesses require the exact atom.
+export LookupPropSlot(sites: []PropIcSite, fn_index: u32, pc: u32, realm_id: u32, dynamic_key: u32): int {
+    if sites.Len() < 2 || (sites.Len() & 1) != 0 { return -1 }
+    slot := SiteSlot(fn_index, pc ^ dynamic_key, Trunc[u32](sites.Len() - 1))
+    if MatchesPropSlot(&sites[slot], fn_index, pc, realm_id, dynamic_key) { return slot }
+    if MatchesPropSlot(&sites[slot ^ 1], fn_index, pc, realm_id, dynamic_key) { return slot ^ 1 }
+    return -1
+}
+
+/// Reuse an exact site or a vacant neighbor before evicting a live one.
+/// Entries never move, so native callers can guard the preferred slot
+/// directly and recover a collision on the runtime path.
+export RayIcCache.ReservePropSlot(mut self, fn_index: u32, pc: u32, realm_id: u32, dynamic_key: u32): int {
+    slot := self.PropSlot(fn_index, pc ^ dynamic_key)
+    if slot < 0 { return -1 }
+    sites := self.props.Items()
+    if MatchesPropSlot(&sites[slot], fn_index, pc, realm_id, dynamic_key) { return slot }
+    other := slot ^ 1
+    if MatchesPropSlot(&sites[other], fn_index, pc, realm_id, dynamic_key) { return other }
+    if sites[slot].count != 0 && sites[other].count == 0 && !sites[other].megamorphic {
+        return other
+    }
+    return slot
 }
 
 /// Ensures the Keyed-Element IC table is allocated and returns the slot index for `(fn_index, pc)`, or `-1` on OOM.

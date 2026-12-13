@@ -590,7 +590,11 @@ export Builder.Call(mut self, g: mut helios_ir.Graph, op: helios_ir.Op, imm: u64
 // `Call`'s tail for call node `c` just made in the current block: its flags, its lazy state `fs`, and, when it may
 // throw, the sentinel test and its exceptional edge.
 Builder.FinishCall(mut self, g: mut helios_ir.Graph, c: helios_ir.NodeId, flags: u8, fs: helios_ir.FrameStateId): layout.CompileError!helios_ir.NodeId {
-    try g.SetFlags(c, flags)
+    // A callee inlined under a protected call has an explicit EXC target
+    // even if it has no protected ranges of its own.
+    local := (flags & helios_ir.CallMayThrow) != 0 &&
+        (self.cfg.Handler(self.bc) != BuildNoBc || self.frame.exc_block != helios_ir.NoBlock)
+    try g.SetFlags(c, if local { flags | helios_ir.CallLocalHandler } else { flags })
     try g.SetFrameState(c, fs)
     if (flags & helios_ir.CallMayThrow) == 0 {
         return c

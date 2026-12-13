@@ -182,9 +182,8 @@ impl prism.VxTypeResolver for LiveVxTypeResolver {
         }
         var sc := try self.a.Sub()
         defer sc.Free()
-        var src_buf := List[u8].New(&sc)
-        var mod_kind: u8 = HostModuleKindJs
-        st := load_fn(mh.host, mh.ctx, mut *self.env, mid, mut src_buf, mut mod_kind)
+        var payload := HostModuleSource.New(&sc)
+        st := load_fn(mh.host, mh.ctx, mut *self.env, mid, mut payload)
         if st == HostModuleStatus.Terminate {
             self.terminated = true
             return none
@@ -198,8 +197,8 @@ impl prism.VxTypeResolver for LiveVxTypeResolver {
         }
         self.loaded_count += 1
 
-        if mod_kind == HostModuleKindLuma {
-            vxts_opt := cache.ExtractLumaTypeSummary(src_buf.Items()) else {
+        if payload.kind == HostModuleKind.Luma {
+            vxts_opt := cache.ExtractLumaTypeSummary(payload.bytes.Items()) else {
                 return none
             }
             if raw := vxts_opt {
@@ -220,14 +219,14 @@ impl prism.VxTypeResolver for LiveVxTypeResolver {
             return some(prism.VxTypeSummary.Empty())
         }
 
-        if mod_kind == HostModuleKindTs || mod_kind == HostModuleKindTsx {
-            text := str.From(src_buf.Items()) else {
+        if payload.kind == HostModuleKind.Ts || payload.kind == HostModuleKind.Tsx {
+            text := str.From(payload.bytes.Items()) else {
                 return none
             }
             raw := prism.ExtractTsTypeSummaryWithOptions(
                 &sc,
                 text,
-                mod_kind == HostModuleKindTsx,
+                payload.kind == HostModuleKind.Tsx,
                 self.hash_key,
                 self.stack_limit,
                 self.stack_reserve,
@@ -260,12 +259,7 @@ impl prism.VxTypeResolver for LiveVxTypeResolver {
     }
 }
 
-enum LiveVxParseStatus: u8 {
-    Ok
-    ParseErr
-    OtherSyntaxErr
-    Terminated
-}
+type LiveParseError = prism.ParseResultError | ScriptTerminated
 
 // Scoped helper so `LiveVxTypeResolver`'s exclusive loan of `env` ends cleanly before throwing JS errors.
 ParseModuleWithLiveResolver(
@@ -274,28 +268,20 @@ ParseModuleWithLiveResolver(
     src: prism.Source into a,
     opts: prism.ParseOptions,
     mod_id: u32,
-): OutOfMemory!(unit: ?prism.ParseUnit, status: LiveVxParseStatus, err_kind: prism.ParseErrorKind) from a, src {
+): LiveParseError!prism.ParseUnit from a, src {
     var res_arena := try a.Sub()
     defer res_arena.Free()
     var resolver := LiveVxTypeResolver.New(env, &res_arena, mod_id, opts.hash_key, opts.stack_limit, opts.stack_reserve)
     unit := prism.ParseSourceWithTypeResolver(a, src, opts, mut resolver) else err {
         if resolver.terminated {
-            return (unit: none, status: LiveVxParseStatus.Terminated, err_kind: prism.ParseErrorKind.UnexpectedToken)
+            fail ScriptTerminated
         }
-        return match err {
-            OutOfMemory { fail OutOfMemory }
-            prism.ParseError(kind: pk, pos: _, phase: _) {
-                (unit: none, status: LiveVxParseStatus.ParseErr, err_kind: pk)
-            }
-            _ {
-                (unit: none, status: LiveVxParseStatus.OtherSyntaxErr, err_kind: prism.ParseErrorKind.UnexpectedToken)
-            }
-        }
+        fail err
     }
     if resolver.terminated {
-        return (unit: none, status: LiveVxParseStatus.Terminated, err_kind: prism.ParseErrorKind.UnexpectedToken)
+        fail ScriptTerminated
     }
-    return (unit: some(unit), status: LiveVxParseStatus.Ok, err_kind: prism.ParseErrorKind.UnexpectedToken)
+    return unit
 }
 
 // Parses an ES/TypeScript module under `(kind, parse_opts, mod_id)`, wiring a lazy `HostModuleHooks`-backed
@@ -324,24 +310,17 @@ ParseModuleSourceChecked(
     }
     var opts := *parse_opts
     opts.vx_module_id = if mod_id == 0 { try a.Dup(VxLiveAnonRootId) } else { try FormatLiveModId(a, mod_id) }
-    (unit: unit_opt, status, err_kind) := try ParseModuleWithLiveResolver(env, a, src, opts, mod_id)
-    match status {
-        .Terminated { fail ScriptTerminated }
-        .ParseErr {
-            ThrowEarly(env, err_kind)
-            fail ScriptThrow(phase: Phase.Parse)
+    unit := ParseModuleWithLiveResolver(env, a, src, opts, mod_id) else err {
+        match err {
+            OutOfMemory { fail OutOfMemory }
+            ScriptTerminated { fail ScriptTerminated }
+            prism.ParseError(kind: pk, pos, phase: _) { try ThrowEarly(env, a, &src, pk, pos) }
+            prism.LexError(kind: lk, pos) { try ThrowDiagnostic(env, a, &src, ErrorKind.SyntaxError, lk.Message(), pos) }
         }
-        .OtherSyntaxErr {
-            _ = ThrowIn(env, ErrorKind.SyntaxError, "Invalid or unexpected token")
-            fail ScriptThrow(phase: Phase.Parse)
-        }
-        .Ok {}
-    }
-    unit := unit_opt else {
         fail ScriptThrow(phase: Phase.Parse)
     }
     if d := unit.canonical_error {
-        ThrowEarly(env, d.kind)
+        try ThrowEarly(env, a, &src, d.kind, d.pos)
         fail ScriptThrow(phase: Phase.Parse)
     }
     return unit

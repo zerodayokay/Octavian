@@ -287,7 +287,7 @@ MemoryCtorBody(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     shared_b := runtime.ToBoolean(env, shared_w)
     shared := shared_b == word.True
 
-    proto := buffer.GetProtoFromConstructor(env, t.Load(&*env.vs, 0), realm.IntrinsicId.WebAssemblyMemory)
+    proto := runtime.IntrinsicConstructorPrototype(env, t.Load(&*env.vs, 0), realm.IntrinsicId.WebAssemblyMemory, realm.IntrinsicId.WebAssemblyMemoryProto)
     if word.IsSentinel(proto) {
         return proto
     }

@@ -65,9 +65,8 @@ export TemporalPlainDateFrom(env: mut runtime.Env, fp: u64): word.Value {
 
 PlainDateFromIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     t.Store(mut *env.vs, PdArgSlot, runtime.Arg(&*env, fp, 0))
-    if !GetOptionsObject(env, t, runtime.Arg(&*env, fp, 1), PdOptsSlot) {
-        return word.Exc
-    }
+    // Coerce the input before inspecting options, including their type.
+    t.Store(mut *env.vs, PdOptsSlot, runtime.Arg(&*env, fp, 1))
     res := ToTemporalDate(env, t, PdArgSlot, PdOptsSlot, true) else { return word.Exc }
     return CreateTemporalPlainDate(env, t, res.date, res.calendar, word.Undefined, PdProtoSlot, PdAuxSlot)
 }
@@ -347,15 +346,15 @@ PlainDateWithIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     if month_def && month_raw <= 0 {
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Temporal 'month' must be > 0")
     }
+    if !GetOptionsObject(env, t, runtime.Arg(&*env, fp, 1), PdOptsSlot) {
+        return word.Exc
+    }
+    overflow := GetTemporalOverflowOption(env, t, PdOptsSlot) else { return word.Exc }
     var month := Cast[i64](pd.date.month)
     if month_def || mc_opt.IsSome() {
         month_opt: ?i64 = if month_def { some(month_raw) } else { none }
         month = ResolveMonthAndMonthCode(env, month_opt, mc_opt) else { return word.Exc }
     }
-    if !GetOptionsObject(env, t, runtime.Arg(&*env, fp, 1), PdOptsSlot) {
-        return word.Exc
-    }
-    overflow := GetTemporalOverflowOption(env, t, PdOptsSlot) else { return word.Exc }
     iso := RegulateISODate(year, month, day, overflow) else {
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Temporal.PlainDate field out of range")
     }
@@ -383,21 +382,9 @@ DifferencePlainDateIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps, is_since
     if !GetOptionsObject(env, t, runtime.Arg(&*env, fp, 1), PdOptsSlot) {
         return word.Exc
     }
-    // Alphabetical: largestUnit, roundingIncrement, roundingMode, smallestUnit.
-    var largest := GetTemporalUnitOption(env, t, PdOptsSlot, "largestUnit", true, false, true, false) else { return word.Exc }
-    inc := GetRoundingIncrementOption(env, t, PdOptsSlot) else { return word.Exc }
-    mode := GetRoundingModeOption(env, t, PdOptsSlot, RoundingMode.Trunc) else { return word.Exc }
-    var smallest := GetTemporalUnitOption(env, t, PdOptsSlot, "smallestUnit", true, false, false, false) else { return word.Exc }
-    if smallest == TemporalUnit.Unset {
-        smallest = TemporalUnit.Day
-    }
-    if largest == TemporalUnit.Unset || largest == TemporalUnit.Auto {
-        largest = LargerOfTwoTemporalUnits(TemporalUnit.Day, smallest)
-    }
-    if u8(largest) > u8(smallest) {
-        return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "smallestUnit cannot be larger than largestUnit")
-    }
-    dd := CalendarISODateUntil(d1.date, d2.date, largest)
+    settings := GetDifferenceSettings(env, t, PdOptsSlot,
+        TemporalUnit.Year, TemporalUnit.Day, TemporalUnit.Day) else { return word.Exc }
+    dd := CalendarISODateUntil(d1.date, d2.date, settings.largest)
     var dur := DurationRecord(
         years: num.I128.FromI64(dd.years),
         months: num.I128.FromI64(dd.months),
@@ -410,10 +397,10 @@ DifferencePlainDateIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps, is_since
         microseconds: num.I128Zero,
         nanoseconds: num.I128Zero,
     )
-    if smallest != TemporalUnit.Day || inc != 1 {
-        eff_mode := if is_since { NegateRoundingMode(mode) } else { mode }
+    if settings.smallest != TemporalUnit.Day || settings.inc != 1 {
+        eff_mode := if is_since { NegateRoundingMode(settings.mode) } else { settings.mode }
         rel_dt := ISODateTime(date: d1.date, time: MidnightTimeRecord())
-        dur = RoundRelativeDuration(&dur, some(rel_dt), largest, smallest, inc, eff_mode) else {
+        dur = RoundRelativeDuration(&dur, some(rel_dt), settings.largest, settings.smallest, settings.inc, eff_mode) else {
             return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "PlainDate difference rounding out of range")
         }
     }

@@ -5,6 +5,8 @@
 // How: converts keys to PropertyKey (rooting across Object ToPrimitive) and dispatches to
 // access.mk, define.mk, TypedArrays, Proxies, or SharedStructs.
 
+import oct_heap.cx
+import oct_heap.halo
 import oct_heap.word
 import oct_object.elements
 import oct_object.prop
@@ -83,6 +85,9 @@ StringOwn(env: mut Env, s: word.Value, key: prop.PropertyKey): vm.Error!?word.Va
             return some(word.BoxInt32(Trunc[i32](env.s.Cells().Units(word.RefIndex(s_r.Get())))))
         }
         .Index(i) {
+            if b := IndexedAscii(&*env, s_r.Get(), i) {
+                return some(try AsciiUnit(env, b))
+            }
             unit := env.s.Substring(word.RefIndex(s_r.Get()), u64(i), u64(i) +% 1) else {
                 fail OutOfMemory
             }
@@ -435,4 +440,32 @@ HasKeyedRooted(env: mut Env, t: &Temps, key: word.Value): word.Value {
     return HasIn(env, word.RefIndex(t.Load(&*env.vs, 0)), k) else err {
         Fault(env, err)
     }
+}
+
+// A primitive's in-range code unit is an own, immutable property. Cache
+// at most one flat string per ASCII character, never a view of its source.
+// Native readers reload the root from this fixed table after each collection.
+const AsciiCount: int = cx.AsciiUnitCount
+
+IndexedAscii(env: &Env, s: word.Value, i: u32): ?u8 {
+    bytes := env.s.Cells().AsciiBytes(word.RefIndex(s)) else { return none }
+    if Cast[int](i) >= bytes.Len() { return none }
+    b := bytes[Cast[int](i)]
+    return if Cast[int](b) < AsciiCount { some(b) } else { none }
+}
+
+CachedAsciiUnit(env: &Env, b: u8): ?word.Value {
+    v := env.jobs.ascii_units[Cast[int](b)]
+    return if v == word.Undefined { none } else { some(v) }
+}
+
+AsciiUnit(env: mut Env, b: u8): vm.Error!word.Value {
+    if item := CachedAsciiUnit(&*env, b) { return item }
+    s := env.s.NewFlatTrustedAscii(&[b]) else { fail OutOfMemory }
+    v := word.EncodeStringUnchecked(s)
+    env.jobs.ascii_units[Cast[int](b)] = v
+    if halo.NamesNursery(&*env.s.bt, v) {
+        env.trusted_rem.Add(RangeAscii, u32(b))
+    }
+    return env.jobs.ascii_units[Cast[int](b)]
 }

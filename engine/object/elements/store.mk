@@ -4,7 +4,7 @@
 
 import oct_base.bits
 import oct_heap.cage
-import oct_heap.halo
+import oct_heap.trusted
 import oct_heap.word
 import oct_platform.vm
 import tuning
@@ -75,6 +75,12 @@ export ReadStore(h: &ObjectHeap, obj: u32): StoreView {
         return DictStoreView(&t)
     }
     sh := h.ReadCell(idx, StoreHeaderBytes)
+    return LatticeView(&sh, idx, kind)
+}
+
+/// Read a lattice store's length, capacity and window from a checked
+/// header. The same reader can then be resized for ReadStoreSlot.
+export LatticeView(sh: &trusted.CellReader, idx: u32, kind: u8): StoreView {
     cap := sh.U32(OffStoreCapacity)
     return StoreView(
         idx: idx,
@@ -105,22 +111,32 @@ BitmapWordOffset(cap: u32, s: u32): u64 {
 /// Reads slot `s` of the store; none for a hole (E8). Int32 reads box to Int32, Ref32 to Object, and Double and Any
 /// words are returned as stored (every Double store word is safe, E8).
 export ReadSlot(h: &ObjectHeap, sv: &StoreView, s: u32): ?word.Value {
+    return ReadStoreSlot(&h.ReadCell(sv.idx, sv.size), sv, s)
+}
+
+/// Reads a numeric or tagged slot through an already checked store cell.
+/// The reader and header must describe the same live cell. Both expire
+/// before any allocation, safepoint or mutation of the source array.
+export ReadStoreSlot(reader: &trusted.CellReader, sv: &StoreView, s: u32): ?word.Value {
+    if s >= sv.cap {
+        return none
+    }
     c := CellOf(sv.kind)
     off := SlotOffset(c, s)
     if c == CellAny {
-        w := h.LoadValue(sv.idx, sv.size, off)
+        w := reader.Value(off)
         return if w == word.Hole { none } else { some(w) }
     }
     if c == CellDouble {
-        w := h.LoadValue(sv.idx, sv.size, off)
+        w := reader.Value(off)
         return if w == HoleNaN { none } else { some(w) }
     }
-    raw := h.LoadU32(sv.idx, sv.size, off)
+    raw := reader.U32(off)
     if c == CellRef32 {
         return if raw == 0 { none } else { some(word.EncodeObjectUnchecked(raw)) }
     }
     if sv.kind == KindHoleyInt32 {
-        bm := h.LoadU32(sv.idx, sv.size, BitmapWordOffset(sv.cap, s))
+        bm := reader.U32(BitmapWordOffset(sv.cap, s))
         if (bm & (u32(1) << (s & 31))) == 0 {
             return none
         }
@@ -145,25 +161,12 @@ export CopyPackedElements(h: &ObjectHeap, obj: u32, n: u32, out: mut []word.Valu
     r := h.bt.ReadCell(h.c, sv.idx, sv.size) else {
         return false
     }
-    c := CellOf(sv.kind)
+    if sv.start > sv.cap || n > sv.cap -% sv.start {
+        return false
+    }
     for i in 0..n {
-        off := SlotOffset(c, SlotOf(&sv, i))
-        if c == CellAny || c == CellDouble {
-            w := r.Value(off)
-            if (c == CellAny && w == word.Hole) || (c == CellDouble && w == HoleNaN) {
-                return false
-            }
-            out[Cast[int](i)] = w
-        } else {
-            raw := r.U32(off)
-            if c == CellRef32 {
-                if raw == 0 {
-                    return false
-                }
-                out[Cast[int](i)] = word.EncodeObjectUnchecked(raw)
-            } else {
-                out[Cast[int](i)] = bits.TagWord(word.TagInt32, raw)
-            }
+        out[Cast[int](i)] = ReadStoreSlot(&r, &sv, SlotOf(&sv, i)) else {
+            return false
         }
     }
     return true
@@ -247,14 +250,14 @@ InitHole(h: mut ObjectHeap, sv: &StoreView, s: u32): bool {
 
 /// Initializes slots `[from, to)` of a fresh store with holes.
 InitHoles(h: mut ObjectHeap, sv: &StoreView, from: u32, to: u32): bool {
-    var s := from
-    for s < to {
-        if !InitHole(h, sv, s) {
-            return false
-        }
-        s = s +% 1
+    if from >= to { return true }
+    c := CellOf(sv.kind)
+    off := SlotOffset(c, from)
+    if c == CellDouble || c == CellAny {
+        hole := if c == CellDouble { HoleNaN } else { word.Hole }
+        return h.bt.FillRawSlots(h.c, sv.idx, sv.size, off, to - from, hole)
     }
-    return true
+    return h.bt.FillRaw32Slots(h.c, sv.idx, sv.size, off, to - from, 0)
 }
 
 /// Allocates a lattice store of kind `k` with `cap` slots, length `len` and start `start`, with a hole in every slot
@@ -275,12 +278,9 @@ export NewLatticeStore(h: mut ObjectHeap, k: u8, cap: u32, len: u32, start: u32)
         fail vm.RangeError
     }
     if k == KindHoleyInt32 {
-        var w: u32 = 0
-        for w < ((cap +% 31) >> 5) {
-            if !h.StoreRaw32(idx, size, BitmapWordOffset(cap, w << 5), 0) {
-                fail vm.RangeError
-            }
-            w = w +% 1
+        words := (cap +% (PresenceBits - 1)) / PresenceBits
+        if words > 0 && !h.bt.FillRaw32Slots(h.c, idx, size, BitmapWordOffset(cap, 0), words, 0) {
+            fail vm.RangeError
         }
     }
     if !InitHoles(h, &sv, 0, start) || !InitHoles(h, &sv, Trunc[u32](end), cap) {
@@ -315,7 +315,8 @@ SetStoreWindow(h: &ObjectHeap, sv: mut StoreView, start: u32, len: u32): bool {
 /// by value, writing each destination slot once: E5's conversions are ReadSlot's boxing followed by WriteSlot's
 /// encoding (Int32 to Double exactly; Double, Int32 and Ref32 into Any boxed), and a hole becomes the destination's.
 CopyElementsAt(h: mut ObjectHeap, src: &StoreView, dst: &StoreView, n: u32, at: u32): vm.Error!void {
-    if CopySameKindNursery(&*h, src, dst, n, at) {
+    if (src.kind == dst.kind && src.kind != KindHoleyInt32 && CopyPayload(h, src, dst, 0, at, n)) ||
+        ExpandSlots(h, src, dst, n, at) {
         return
     }
     var i: u32 = 0
@@ -332,26 +333,6 @@ CopyElementsAt(h: mut ObjectHeap, src: &StoreView, dst: &StoreView, n: u32, at: 
         }
         i = i +% 1
     }
-}
-
-/// `CopyElementsAt`'s bulk form for a store growing within its kind (an append past capacity copied each
-/// slot with its own HV4 check): when `dst` has `src`'s kind (not holey Int32, whose presence bitmap is laid out by
-/// capacity) and lies in the nursery, every per-slot write above is a plain store of the slot's bytes (a hole is the
-/// same bytes in both stores; `InitValue` and `InitRef32` take no barrier for a nursery cell, BR4; a stored double is
-/// already canonical, so `DoubleBits` keeps it), so one checked span read and one checked span write copy them all,
-/// each from and to the slots its store's window names (`SlotOf`, which counts from the store's `start`).
-/// False, having written nothing, for any other case, which the per-slot loop then copies.
-CopySameKindNursery(h: &ObjectHeap, src: &StoreView, dst: &StoreView, n: u32, at: u32): bool {
-    if n == 0 || src.kind != dst.kind || src.kind == KindHoleyInt32 || !IsLatticeKind(src.kind) ||
-        src.idx == 0 || !halo.IndexInNursery(&*h.bt, dst.idx) {
-        return false
-    }
-    c := CellOf(src.kind)
-    bytes := h.bt.CellBytes(h.c, src.idx, src.size, SlotOffset(c, SlotOf(src, 0)), SlotWidth(c) *% u64(n)) else {
-        return false
-    }
-    // Element `at` of `dst` is slot `dst.start + at` (E11: an unshift's new store opens a front gap).
-    return h.bt.CellWriteBytes(h.c, dst.idx, dst.size, SlotOffset(c, SlotOf(dst, at)), bytes)
 }
 
 /// Replaces `obj`'s store by a fresh one of kind `k` and capacity `cap`, start 0, holding its first `keep <= sv.len`

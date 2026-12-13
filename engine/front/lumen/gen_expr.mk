@@ -189,11 +189,27 @@ FnGen.This(mut self, dst: ?u32): GenError!Val {
         }
         return v
     }
+    if self.lay.derived_this_cell != NoReg {
+        v := try self.Dest(dst)
+        try self.E2(ops.Op.LdLocalCellChecked, OpReg(v.reg), OpReg(self.lay.derived_this_cell))
+        return v
+    }
+    if self.br.kind == prism.FunctionKind.DerivedConstructor {
+        try self.E2(ops.Op.CheckTdz, OpReg(0), try self.AtomK(self.atoms.this_atom))
+    }
     if d := dst {
         try self.Move(d, 0)
         return Val(reg: d, temp: false)
     }
     return Val(reg: 0, temp: false)
+}
+
+// GetThisBinding precedes the evaluation of a computed super key.
+FnGen.CheckSuperReceiver(mut self): GenError!void {
+    if self.br.allow_super_call {
+        v := try self.This(none)
+        self.Release(v)
+    }
 }
 
 // `new.target` (ECMA-262 13.3.12.1): loads frame cell 6 via LdNewTarget, or lexical capture in an arrow.
@@ -241,7 +257,7 @@ FnGen.Unary(mut self, n: prism.AstNode, dst: ?u32): GenError!Val {
         return v
     }
     if op == AstTypeof {
-        return try self.TypeOf(arg, dst)
+        return try self.TypeOf(UnwrapParens(self.br, arg), dst)
     }
     if op == AstDelete {
         return try self.Delete(arg, dst)
@@ -397,11 +413,12 @@ FnGen.Binary(mut self, n: prism.AstNode, dst: ?u32): GenError!Val {
     }
     if self.br.nodes[int(lhs)].kind == prism.NodeKind.PrivateIdentRef {
         ln := self.br.nodes[int(lhs)]
-        cap := try self.PrivateCapture(ln.a, ln.pos)
         o := try self.Expr(rhs, none)
+        k := try self.PrivateKey(ln.a, ln.pos)
+        self.Release(k)
         self.Release(o)
         v := try self.Dest(dst)
-        try self.S3(ops.Op.HasPrivate, OpReg(v.reg), OpReg(o.reg), OpCapture(cap))
+        try self.S3(ops.Op.HasPrivate, OpReg(v.reg), OpReg(o.reg), OpReg(k.reg))
         return v
     }
     return try self.BinaryOf(op, lhs, rhs, dst)
@@ -529,8 +546,18 @@ FnGen.Update(mut self, n: prism.AstNode, dst: ?u32): GenError!Val {
 FnGen.UpdateOf(mut self, n: prism.AstNode, dst: ?u32, postfix: bool): GenError!Val {
     op := if n.a == AstInc { ops.Op.Inc } else { ops.Op.Dec }
     target := UnwrapParens(self.br, n.b)
+    if self.br.nodes[int(target)].kind == prism.NodeKind.CallExpr {
+        return try self.RejectCallTarget(target, dst)
+    }
     if self.br.nodes[int(target)].kind == prism.NodeKind.IdentRef {
         p := try self.PlaceOfRef(target)
+        if p.kind == PlaceKind.Dynamic {
+            v := try self.Dest(dst)
+            ref := try self.ResolveDynamic(&p)
+            try self.UpdateRef(op, v.reg, &ref, postfix)
+            self.CloseRef(&ref)
+            return v
+        }
         if dst.IsNone() && !postfix {
             // `++x` on a register binding is one instruction in place.
             if r := self.DirectTarget(&p) {
@@ -548,12 +575,16 @@ FnGen.UpdateOf(mut self, n: prism.AstNode, dst: ?u32, postfix: bool): GenError!V
     }
     v := try self.Dest(dst)
     ref := try self.OpenRef(target, none)
-    old := try self.RefGet(&ref, none)
-    u := try self.Bump(op, v.reg, old.reg, postfix)
-    try self.RefSet(&ref, u)
-    try self.EndBump(u, v.reg, old)
+    try self.UpdateRef(op, v.reg, &ref, postfix)
     self.CloseRef(&ref)
     return v
+}
+
+FnGen.UpdateRef(mut self, op: ops.Op, dst: u32, ref: &Ref, postfix: bool): GenError!void {
+    old := try self.RefGet(ref, none)
+    u := try self.Bump(op, dst, old.reg, postfix)
+    try self.RefSet(ref, u)
+    try self.EndBump(u, dst, old)
 }
 
 // The update's arithmetic: the result goes to `res`; returns the register holding the value to

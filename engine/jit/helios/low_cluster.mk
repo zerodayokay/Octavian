@@ -9,7 +9,6 @@ import helios_ir
 import oct_exec.ic
 import oct_front.spectrum.ops
 import oct_heap.cage
-import oct_heap.trusted
 import oct_object.cell
 import oct_object.elements
 import oct_object.protector
@@ -103,6 +102,9 @@ export plain view struct LowClusterSource {
     export wasm_inlines: []LowWasmInlineSite
     /// The function index of the cluster's native 0 (`runtime.NativeTable.Index(0)`), or `LowNoOrdinal`.
     export native_base: u32
+    /// Interned name and installed function for the intrinsic length getter.
+    export length_atom: u32
+    export view_length_fn: u32
 }
 
 const EmptyHostFast: []LowHostFastEntry = []
@@ -137,6 +139,8 @@ export LowClusterSource.Empty(): LowClusterSource {
         closures: EmptyClosures,
         wasm_inlines: EmptyWasmInlines,
         native_base: LowNoOrdinal,
+        length_atom: 0,
+        view_length_fn: 0,
     )
 }
 
@@ -202,11 +206,11 @@ impl LowSource for LowClusterSource {
     }
 
     HostEntry(&self, entry: u32): ?LowHostFast {
-        if entry == LowHostBuiltinDirect {
-            // `(callee, this, arg0)`, falling back to `runtime.Call` in the leaf (a full safepoint).
+        if entry == LowHostBuiltinDirect || entry == LowHostStagedSet {
+            // The leaf may need a full runtime call on an incompatible callee or receiver.
             return some(LowHostFast(
                 entry: entry,
-                arity: 1,
+                arity: if entry == LowHostStagedSet { 2 } else { 1 },
                 values: true,
                 flags: helios_ir.CallMayCollect | helios_ir.CallMayThrow | helios_ir.CallMayRunScript,
                 arg_guards: 0,
@@ -267,60 +271,6 @@ impl LowSource for LowClusterSource {
     }
 
     RayPropSite(&self, fn_index: u32, pc: u32, key_atom: u32): ?ic.PropIcSite {
-        // Sentinel `pc == 0xFFFF_FFFE`: discover unmodified primary-realm `%String.prototype%` shapes for inline
-        // `String.prototype.charCodeAt` method loads (`W4B`).
-        if pc == 0xFFFF_FFFE && key_atom != 0 {
-            if self.realm_id != 1 {
-                return none
-            }
-            ss := self.shapes else { return none }
-            meta := LowStringCharCodeAtMeta()
-            if !meta.valid {
-                return none
-            }
-            want_proto := realm.EncodeIntrinsicProto(realm.IntrinsicId.ObjectProto)
-            committed := ss.Table().CommittedLen()
-            scan_lim := if committed < 8192 { committed } else { u32(8192) }
-            var out := ic.EmptyPropIcSite
-            out.fn_index = fn_index
-            out.pc = pc
-            out.key_atom = key_atom
-            out.realm_id = self.realm_id
-            var found: int = 0
-            var sid := trusted.FirstDynamicShapeId
-            for sid < scan_lim && found < ic.RayIcPolyMax {
-                rec := ss.GetShape(sid)
-                if rec.IsValid() && rec.owner == 0 && rec.realm_subspace == 0 &&
-                    rec.instance_type == cell.InstanceStringWrapper &&
-                    rec.prototype == want_proto &&
-                    rec.prop_count == meta.prop_count &&
-                    u16(rec.inline_cap) == meta.prop_count &&
-                    rec.internal_words == 1 &&
-                    // Note: `InstanceStringWrapper` sets `ShapeFlagExoticGet` for integer string indices; `"charCodeAt"`
-                    // is a non-index named property so only `ShapeFlagDictionary` disqualifies `%String.prototype%`.
-                    (rec.flags & shape.ShapeFlagDictionary) == 0 &&
-                    !rec.descriptors.IsNone() {
-                    desc := rec.descriptors.At(meta.slot)
-                    if shape.DescriptorKey(desc) == key_atom &&
-                        (shape.DescriptorAttrs(desc) & shape.AttrAccessor) == 0 &&
-                        shape.DescriptorSlot(desc) == meta.slot {
-                        var ent := ic.EmptyPropIcEntry
-                        ent.kind = ic.PropKindProtoInline
-                        ent.shape_id = sid
-                        ent.byte_off = Trunc[u32](meta.byte_off)
-                        ent.proto_intrinsic = Trunc[u16](realm.IntrinsicIndex(realm.IntrinsicId.StringProto)) +% 1
-                        out.entries[found] = ent
-                        found += 1
-                    }
-                }
-                sid = sid +% 1
-            }
-            if found == 0 {
-                return none
-            }
-            out.count = Trunc[u8](found)
-            return some(out)
-        }
         ric := self.ray_ic else { return none }
         if key_atom == 0 {
             sh := ric.LookupNewObjShape(fn_index, pc, self.realm_id) else { return none }
@@ -341,7 +291,7 @@ impl LowSource for LowClusterSource {
         if ric.props.Len() == 0 {
             return none
         }
-        slot := ic.SiteSlot(fn_index, pc, Trunc[u32](ric.props.Len() - 1))
+        slot := ic.LookupPropSlot(ric.props.Items(), fn_index, pc, self.realm_id, 0)
         if slot < 0 || slot >= ric.props.Len() {
             return none
         }
@@ -426,6 +376,10 @@ impl LowSource for LowClusterSource {
                 lim := if cnt < ic.RayIcPolyMax { cnt } else { ic.RayIcPolyMax }
                 for i in 0..lim {
                     ent := site.entries[i]
+                    if ent.kind == ic.PropKindCollectionSize {
+                        if !PrepareCollectionSize(self, mut site.entries[i]) { return none }
+                        continue
+                    }
                     if (ent.kind == ic.PropKindProtoInline || ent.kind == ic.PropKindProtoOverflow) &&
                         ent.proto_intrinsic == 0 && ent.shape_id != 0 {
                         rec := ss.GetShape(ent.shape_id)
@@ -466,6 +420,7 @@ impl LowSource for LowClusterSource {
                                 }
                             }
                             if chain_ok {
+                                site.entries[i].object_proto = ent.holder_hops == 1 && realm.IsObjectProto(rec.prototype)
                                 site.entries[i].win_byte_off = Trunc[u32](slot) +% 1
                             }
                         }
@@ -530,6 +485,12 @@ impl LowSource for LowClusterSource {
             return none
         }
         return some(site)
+    }
+
+    PackedPushSite(&self): ?ic.PackedPush {
+        ric := self.ray_ic else { return none }
+        hint := ric.push else { return none }
+        return if hint.realm_id == self.realm_id { some(hint) } else { none }
     }
 
     GlobalInfo(&self, fn_index: u32, pc: u32, key_atom: u32): ?LowGlobalInfo {
@@ -603,6 +564,10 @@ impl LowSource for LowClusterSource {
             return none
         }
         return some(blueprint_shape)
+    }
+
+    ViewLength(&self, key_atom: u32, entry: &ic.PropIcEntry): ?LowViewLength {
+        return IntrinsicViewLength(self, key_atom, entry)
     }
 
     BrandAccessor(&self, fn_index: u32, pc: u32): ?LowBrandAccessor {

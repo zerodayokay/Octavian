@@ -67,22 +67,6 @@ export CompilePipelineOptions.Default(mode: helios.PipelineMode, abi: helios_ir.
     )
 }
 
-/// Fast inline hint for a non-configurable, writable, non-accessor `Mutable` `SetGlobal` `CallGeneric` site (`[B-11]`).
-export struct PipeGlobalSetFast {
-    export op_code: u32
-    export ins_pc: u32
-    export next_pc: u32
-    export slot: u32
-    export key_atom: u32
-    export realm_addr: u64
-    // an `LdModuleVar` of an initialized module-owned `const` binding holding a non-reference primitive
-    // reads `fold` (that value word) as a constant instead of calling `HeliosClusterLdModuleVar`.
-    export has_fold: bool
-    export fold: u64
-}
-
-const PipeNoGlobalSets: [0]PipeGlobalSetFast = []
-
 /// Fast inline direct-call hint for a monomorphic pure-scalar WebAssembly Exported Function call site (`W1L`).
 export struct PipeWasmCallFast {
     export ins_pc: u32
@@ -221,7 +205,7 @@ view struct PipeEmitCtx {
     opts: CompilePipelineOptions
     const_realm_id: u32
     mega_table_guarded: bool
-    global_sets: []PipeGlobalSetFast
+    bytecode_sites: []BytecodeSite
     wasm_calls: []PipeWasmCallFast
     exits: &helios.ExitEncoding
     code: masm_x64.Asm
@@ -262,18 +246,14 @@ view struct PipeEmitCtx {
 
 // Emits selected machine code, macros, exit snippets, poll/barrier/alloc/call slow paths, and stack-map table.
 CompileEmitIsel(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFunc, al: &helios_ir.MachAlloc, opts: CompilePipelineOptions): layout.CompileError!PipeEncoded from a {
-    return try CompileEmitIselWithRealm(a, g, f, al, opts, &PipeNoGlobalSets, 0)
+    return try CompileEmitIselWithRealm(a, g, f, al, opts, &NoBytecodeSites, 0)
 }
 
-CompileEmitIselWithGlobals(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFunc, al: &helios_ir.MachAlloc, opts: CompilePipelineOptions, global_sets: []PipeGlobalSetFast): layout.CompileError!PipeEncoded from a {
-    return try CompileEmitIselWithRealm(a, g, f, al, opts, global_sets, 0)
+CompileEmitIselWithRealm(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFunc, al: &helios_ir.MachAlloc, opts: CompilePipelineOptions, bytecode_sites: []BytecodeSite, const_realm_id: u32): layout.CompileError!PipeEncoded from a {
+    return try CompileEmitIselWithWasm(a, g, f, al, opts, bytecode_sites, const_realm_id, &PipeNoWasmCalls)
 }
 
-CompileEmitIselWithRealm(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFunc, al: &helios_ir.MachAlloc, opts: CompilePipelineOptions, global_sets: []PipeGlobalSetFast, const_realm_id: u32): layout.CompileError!PipeEncoded from a {
-    return try CompileEmitIselWithWasm(a, g, f, al, opts, global_sets, const_realm_id, &PipeNoWasmCalls)
-}
-
-CompileEmitIselWithWasm(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFunc, al: &helios_ir.MachAlloc, opts: CompilePipelineOptions, global_sets: []PipeGlobalSetFast, const_realm_id: u32, wasm_calls: []PipeWasmCallFast): layout.CompileError!PipeEncoded from a {
+CompileEmitIselWithWasm(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFunc, al: &helios_ir.MachAlloc, opts: CompilePipelineOptions, bytecode_sites: []BytecodeSite, const_realm_id: u32, wasm_calls: []PipeWasmCallFast): layout.CompileError!PipeEncoded from a {
     try verify_rel.VerifyAlloc(f, al, a)
     try verify_rel.VerifyJ27(f, al)
     exits := try helios.ExitEncode(g, f, al, a)
@@ -350,7 +330,7 @@ CompileEmitIselWithWasm(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFunc, 
         opts: opts,
         const_realm_id: eff_realm_id,
         mega_table_guarded: mega_table_guarded,
-        global_sets: global_sets,
+        bytecode_sites: bytecode_sites,
         wasm_calls: wasm_calls,
         exits: &exits,
         code: code,
@@ -385,10 +365,12 @@ CompileEmitIselWithWasm(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFunc, 
         elem_base_scale: 0,
     )
 
+    var carry_base := false
     for bi in 0..nb {
         b := Trunc[u32](bi)
         ctx.code.enc.Bind(block_labels[bi])
-        ctx.elem_base_valid = false
+        ctx.elem_base_valid = carry_base
+        carry_base = false
         blk := f.BlockAt(b)
         var rbx_live := bi == 0 && opts.default_entry
         var k := 0
@@ -426,6 +408,24 @@ CompileEmitIselWithWasm(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFunc, 
                 k += 3
                 continue
             }
+            if k + 1 < int(blk.ninsts) && PipeCanPairProps(&ctx, ii) {
+                try PipeEmitLoadPropPoly(mut ctx, ii, true)
+                next := ii + 1
+                if rbx_live && (PipeInstClobbersRbx(f, al, ii) || PipeInstClobbersRbx(f, al, next) ||
+                    PipeMovesWriteRbx(al, helios_ir.PointAfter(ii)) || PipeMovesWriteRbx(al, helios_ir.PointBefore(next)) ||
+                    PipeMovesWriteRbx(al, helios_ir.PointAfter(next))) {
+                    rbx_live = false
+                }
+                if ctx.elem_base_valid && (ctx.elem_base_gpr == PipeMasmGpr(al.OperandLoc(f, next, 1).Gpr()) ||
+                    PipeMovesInvalidateElemBase(al, helios_ir.PointAfter(ii), ctx.elem_base_gpr, ctx.elem_base_slot) ||
+                    PipeMovesInvalidateElemBase(al, helios_ir.PointBefore(next), ctx.elem_base_gpr, ctx.elem_base_slot) ||
+                    PipeMovesInvalidateElemBase(al, helios_ir.PointAfter(next), ctx.elem_base_gpr, ctx.elem_base_slot)) {
+                    ctx.elem_base_valid = false
+                }
+                try PipeEmitMovesAt(mut ctx.code.enc, f, al, helios_ir.PointAfter(next))
+                k += 2
+                continue
+            }
             // 4-op `LoadElement(CellAny)` peephole (`W3A`): fuses `IselElemIndex` + `LoadCage64` onto the block-local
             // `r11` `ElemBase` cache (`scale = 3`) without altering `IselRun`'s `MachFunc` shape for `MmaskCheck`.
             if try PipeTryEmitCellAnyLoadElemBase(mut ctx, blk, k, ii) {
@@ -455,9 +455,8 @@ CompileEmitIselWithWasm(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFunc, 
                 k += 3
                 continue
             }
-            // 3-op `TagTest + Test32 + ExitIf` peephole (`W3A`): fuses `TagTest(Int32/Object/String/Symbol/BigInt)` +
-            // `Guard` into `mov d, a; shr d, 32; cmp d32, Hi*; jne exit` with ZERO `r11` clobber (`ElemBase` survives!).
-            if try PipeTryEmitTagGuard3Op(mut ctx, blk, k, ii) {
+            // Branch directly on the operands when the predicate dies here.
+            if try PipeTryEmitGuard3Op(mut ctx, blk, k, ii) {
                 end_ii := ii + 2
                 if rbx_live && (PipeInstClobbersRbx(f, al, ii) || PipeInstClobbersRbx(f, al, end_ii) || PipeMovesWriteRbx(al, helios_ir.PointAfter(end_ii))) {
                     rbx_live = false
@@ -527,6 +526,14 @@ CompileEmitIselWithWasm(a: &Arena, g: &helios_ir.Graph, f: &helios_ir.MachFunc, 
                 try PipeEmitMovesAt(mut ctx.code.enc, f, al, helios_ir.PointAfter(ii))
                 k += 1
                 continue
+            }
+            // Inlining can leave a block boundary between successive reads.
+            // A sole fallthrough with no register moves emits no instructions.
+            // Reuse R11 only along this edge, never across a join or backedge.
+            if ctx.elem_base_valid && info.op == MopX64.Jmp && k + 1 == int(blk.ninsts) &&
+                blk.nsuccs == 1 && bi + 1 < nb && al.EdgeMoves(blk.succs_at).Len() == 0 {
+                to := f.EdgeAt(blk.succs_at).to
+                carry_base = int(to) == bi + 1 && f.BlockAt(to).npreds == 1
             }
             if info.op != MopX64.MemMacro && info.op != MopX64.ExitIf && info.op != MopX64.Exit && info.op != MopX64.LoadPropPoly && info.op != MopX64.LoadPropMega {
                 ctx.elem_base_valid = false
@@ -1215,7 +1222,7 @@ PipeEmitMacroOrTerm(ctx: mut PipeEmitCtx, bi: int, nb: int, blk: &helios_ir.Mach
             try PipeEmitMovesAt(mut ctx.code.enc, f, al, helios_ir.PointAfter(ii))
         }
         .LoadPropPoly {
-            try PipeEmitLoadPropPoly(ctx, ii)
+            try PipeEmitLoadPropPoly(ctx, ii, false)
             try PipeEmitMovesAt(mut ctx.code.enc, f, al, helios_ir.PointAfter(ii))
         }
         .LoadPropMega {

@@ -1,5 +1,5 @@
 // Why: Orchestrates the `oct_ci t0` and `oct_ci t1` validation pipelines across builds, tests, lint, perimeter, headers, imports, and gate logs.
-// What: `GateArgs`, `ParseGateArgs`, `RunStepInDir`, `ResolvePinnedMk`, `RunNegativeTests`, `RunShellVersionCheck`, `RunShellVt3Check`, `RunBinarySentinelCheck`, `RunShippingImportCheck`, `CarriedLintBaseline`, `T1LintCmd`, `RunT0`, and `RunT1`.
+// What: `GateArgs`, `ParseGateArgs`, `RunStepInDir`, `ResolvePinnedMk`, `RunNegativeTests`, `RunShellVersionCheck`, `RunShellVt3Check`, `RunBinarySentinelCheck`, `RunShippingImportCheck`, `RunT0`, and `RunT1`.
 // How: Resolves the pinned `mk` and LLVM tools, builds dev/release/checked/Linux targets into isolated scratch directories, runs `oct_lint`/`oct_perimeter`/`oct_header`/`oct_helios_rules`, checks PE imports and sentinels, and delegates milestone stage jobs to `l1jobs.mk`.
 
 import std.fs
@@ -205,10 +205,10 @@ ResolvePinnedMk(sys: &System, root: str): OutOfMemory!?str from sys.arena {
         return none
     }
     ver_out := str.From(res.stdout) else { "" }
-    if !ContainsSub(ver_out, pin.build) {
+    if !ContainsSub(ver_out, pin.NativeBuild()) {
         sys.PrintErr(
             "oct_ci: mk build id mismatch (expected {w}, got {g})\n",
-            (w: pin.build, g: TrimAll(ver_out)),
+            (w: pin.NativeBuild(), g: TrimAll(ver_out)),
         ) else {}
         return none
     }
@@ -420,11 +420,11 @@ RunShellVersionCheck(sys: &System, root: str, oct_exe: str): OutOfMemory!bool {
         return false
     }
     out_s := str.From(res.stdout) else { "" }
-    if !ContainsSub(out_s, pin.commit) || !ContainsSub(out_s, pin.build) {
+    if !ContainsSub(out_s, pin.commit) || !ContainsSub(out_s, pin.NativeBuild()) {
         sys.Print("FAIL\n") else {}
         sys.PrintErr(
             "  [version] octavian --version output '{o}' missing commit {c} or build {b}\n",
-            (o: TrimAll(out_s), c: pin.commit, b: pin.build),
+            (o: TrimAll(out_s), c: pin.commit, b: pin.NativeBuild()),
         ) else {}
         return false
     }
@@ -796,8 +796,7 @@ RunT0(sys: &System, opts: GateArgs): OutOfMemory!bool {
     tst := [abs_mk, "test", "./..."]
     if !(try RunStepInRoot(sys, "mk test ./...", opts.root, abs_root, tst[..])) { return false }
 
-    // T0 judges oct_lint against the same carried baseline as T1.
-    lint_cmd := try T1LintCmd(sys.arena, dev_dir)
+    lint_cmd := [try JoinPath(sys.arena, dev_dir, "oct_lint.exe")]
     if !(try RunStepInRoot(sys, "oct_lint", opts.root, abs_root, lint_cmd[..])) { return false }
 
     perim_exe := try JoinPath(sys.arena, dev_dir, "oct_perimeter.exe")
@@ -806,16 +805,6 @@ RunT0(sys: &System, opts: GateArgs): OutOfMemory!bool {
 
     sys.Print("oct_ci t0: ALL PASSED\n") else {}
     return true
-}
-
-// The carried oct_lint findings T1 accepts, per rule and file: any other finding,
-// or one past its file's count, still fails the step. The L3 batches C9, C10 and C12 empty the file.
-const CarriedLintBaseline: str = "tests/lint/carried-baseline.txt"
-
-// T1LintCmd returns T1's oct_lint step: the dev build's oct_lint.exe in dev_dir against the carried baseline, run
-// from the workspace root so the baseline's path resolves.
-T1LintCmd(a: &Arena, dev_dir: str): OutOfMemory![3]str from a {
-    return [try JoinPath(a, dev_dir, "oct_lint.exe"), "--baseline", CarriedLintBaseline]
 }
 
 // RunT1 executes the full one-command T1 gate for L0.
@@ -916,7 +905,7 @@ RunT1(sys: &System, opts: GateArgs): OutOfMemory!bool {
     if !(try RunNegativeTests(sys, abs_mk, opts.root)) { return false }
 
     // 8. oct_lint, oct_perimeter, oct_header check (dev + release headers).
-    lint_cmd := try T1LintCmd(sys.arena, dev_dir)
+    lint_cmd := [try JoinPath(sys.arena, dev_dir, "oct_lint.exe")]
     perim_cmd := [try JoinPath(sys.arena, dev_dir, "oct_perimeter.exe")]
     hdr_exe := try JoinPath(sys.arena, dev_dir, "oct_header.exe")
     hdr_dev := [hdr_exe, "check", "--mk-header", try JoinPath(sys.arena, dev_dir, "octavianjs.h")]

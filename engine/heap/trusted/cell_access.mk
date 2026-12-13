@@ -1,5 +1,5 @@
 // Why: strings, scans, and hashes need zero-copy byte spans and atomic aux8/aux16 accessors over live object-cage cells after a single HV4 bounds check.
-// What: BlockTable.CellBytes, CellWriteBytes, MoveBufferBytes, FillRawSlots, CellLoadAux8, CellStoreAux8, CellFetchOrAux8, and CellLoadAux16.
+// What: BlockTable.CellBytes, CellWriteBytes, WriteBufferBytes, MoveBufferBytes, FillRawSlots, StoreRawFields, CellLoadAux8, CellStoreAux8, CellFetchOrAux8, and CellLoadAux16.
 // How: validates the cell and byte range (>= offset 8, excluding word 0) once via CellSpanAddr, asserts in non-Release builds on refusal, and accesses aux8/aux16 atomically at sub-word width.
 
 import cage
@@ -39,6 +39,20 @@ export BlockTable.CellWriteBytes(&self, c: &cage.Cage, idx: u32, cell_size: u64,
     return true
 }
 
+/// Copies a non-overlapping source into a live, unshared ArrayBuffer payload.
+/// The caller establishes agent-local, untraced bytes, no outstanding loan of
+/// the destination and bounds within the current logical length. Reject an
+/// invalid cell span before writing any bytes.
+export BlockTable.WriteBufferBytes(&self, c: &cage.Cage, idx: u32, cell_size: u64, off: u64, src: []u8): bool {
+    addr := self.CellSpanAddr(c, idx, cell_size, off, Cast[u64](src.Len())) else {
+        return false
+    }
+    if src.Len() != 0 {
+        RawCopyBytes(u64(addr), src)
+    }
+    return true
+}
+
 /// Moves bytes between two unshared ArrayBuffer payloads after checking both spans. Returns false
 /// on a refused span. Both cells must hold agent-local, untraced raw data with no live byte loans.
 /// The caller excludes shared storage and passes offsets past the elements headers. The spans may overlap.
@@ -66,9 +80,9 @@ export BlockTable.MoveBufferBytes(
     return true
 }
 
-/// Resets a contiguous range of aligned raw 64-bit slots with one bounds check. The caller
-/// must exclude reference-bearing slots, which require the heap write barrier. Returns false
-/// for a misaligned or out-of-cell range, before any stores occur.
+/// Fill aligned, barrier-free 64-bit slots after a single HV4 check. For a
+/// tagged slot the caller must prove neither SATB nor a remembered-set
+/// update is required. Reject the entire range before the first write.
 export BlockTable.FillRawSlots(&self, c: &cage.Cage, idx: u32, cell_size: u64, off: u64, count: u32, value: u64): bool {
     if off % 8 != 0 {
         return false
@@ -79,6 +93,66 @@ export BlockTable.FillRawSlots(&self, c: &cage.Cage, idx: u32, cell_size: u64, o
     for i in 0..count {
         // relaxed; the same tear-free slot update as CellStoreValue under concurrent marking.
         RawAtomicU64(u64(addr) +% u64(i) *% 8).Store(value, atomic.Relaxed)
+    }
+    return true
+}
+
+/// Patch non-reference fields of one cell. Reject the whole patch if
+/// any field is misaligned or out of bounds. As with FillRawSlots, the
+/// caller must rule out both old and new edges that require barriers.
+export BlockTable.StoreRawFields(
+    &self, c: &cage.Cage, idx: u32, size: u64, offsets: []u64, values: []u64,
+): bool {
+    r := self.ReadCell(c, idx, size) else { return false }
+    return r.StoreRawFields(offsets, values)
+}
+
+/// Update non-reference fields on a checked cell before any allocation,
+/// collection or callback. The caller must exclude edges needing barriers,
+/// just as for BlockTable.StoreRawFields.
+export CellReader.StoreRawFields(&self, offsets: []u64, values: []u64): bool {
+    if offsets.Len() != values.Len() { return false }
+    for off in offsets {
+        if off < cage.CellHeaderBytes || off % InitSlotWidth != 0 || off >= self.size { return false }
+    }
+    for i in 0..offsets.Len() {
+        // relaxed; matches CellStoreValue. Fields are tear-free individually.
+        RawAtomicU64(u64(self.addr) +% offsets[i]).Store(values[i], atomic.Relaxed)
+    }
+    return true
+}
+
+const InitSlotWidth: u64 = 8
+
+/// Initialize an aligned run of 64-bit fields in a newly allocated,
+/// unpublished cell. Callers handling references must finish the range
+/// barrier before publication. No part of a refused span is written.
+export BlockTable.CellInitWords(
+    &self, c: &cage.Cage, idx: u32, cell_size: u64, off: u64, words: []u64,
+): bool {
+    count := Cast[u64](words.Len())
+    if off % InitSlotWidth != 0 || count > cell_size / InitSlotWidth { return false }
+    addr := self.CellSpanAddr(c, idx, cell_size, off, count * InitSlotWidth) else {
+        return false
+    }
+    for i in 0..words.Len() {
+        RawWrite[u64](u64(addr) +% Cast[u64](i) *% InitSlotWidth, words[i])
+    }
+    return true
+}
+
+const Raw32SlotWidth: u64 = 4
+
+/// Like FillRawSlots for 32-bit fields. The relaxed atomic width matches
+/// the ordinary field store, including at an odd slot in a ref32 array.
+export BlockTable.FillRaw32Slots(&self, c: &cage.Cage, idx: u32, cell_size: u64, off: u64, count: u32, value: u32): bool {
+    if off % Raw32SlotWidth != 0 { return false }
+    addr := self.CellSpanAddr(c, idx, cell_size, off, u64(count) * Raw32SlotWidth) else {
+        return false
+    }
+    for i in 0..count {
+        // relaxed; the same tear-free write as a single compressed reference.
+        RawAtomicU32(u64(addr) +% u64(i) *% Raw32SlotWidth).Store(value, atomic.Relaxed)
     }
     return true
 }
@@ -161,4 +235,35 @@ export BlockTable.CellLoadAux16(&self, c: &cage.Cage, idx: u32, cell_size: u64):
     }
     // relaxed; as CellCasAux16: hash16 is a cache, a rope's depth is written before publication (O2, O5)
     return RawAtomicU16(u64(addr)).Load(atomic.Relaxed)
+}
+
+/// Copy a sized, nonoverlapping cell during evacuation. The collector
+/// already validated the source header to compute its layout. Validate
+/// the destination once before initializing either header or payload.
+export BlockTable.CopyEvacuated(
+    &self, c: &cage.Cage, from_idx: u32, to: u32, header: &CellReader, bytes: u64, gc: u8,
+): bool {
+    src := header.Resize(bytes) else { return false }
+    if src.addr != Trunc[uint](c.DecodeOffset(from_idx, 0)) { return false }
+    dst := self.ReadCell(c, to, bytes) else { return false }
+    gap := if dst.addr >= src.addr { dst.addr -% src.addr } else { src.addr -% dst.addr }
+    if u64(gap) < bytes { return false }
+    // relaxed, matching CellLoadAux16 while the collector owns this source.
+    aux := RawAtomicU16(u64(src.addr) +% cage.OffAux16).Load(atomic.Relaxed)
+    InitWord0At(dst.addr, src.U32(cage.OffShapeId), src.U8(cage.OffAux8), gc, aux)
+    if bytes > cage.CellHeaderBytes {
+        payload := self.ReaderBytes(&src, cage.CellHeaderBytes, bytes -% cage.CellHeaderBytes) else { return false }
+        RawCopyBytes(u64(dst.addr) +% cage.CellHeaderBytes, payload)
+    }
+    return true
+}
+
+/// Install a forwarding pointer while the collector owns the source
+/// header. The shape field is published before the forwarded bit (O6).
+export CellReader.PublishForward(&self, to: u32): bool {
+    if self.size < cage.CellHeaderBytes || to == 0 { return false }
+    StoreAtomicU32(self.addr, to, true)
+    // relaxed, matching CellFetchOrGc after the shape field release store.
+    _ = RawAtomicU8(u64(self.addr) +% cage.OffGc).FetchOr(cage.GcForwarded, atomic.Relaxed)
+    return true
 }

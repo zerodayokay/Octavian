@@ -278,7 +278,10 @@ TryLowerEnvOp(g: &Gen, ar: &Arena, lg: &LoopGen, op: ops.Op): ?EnvOpArm {
                 },
             ))
         }
-        ops.Op.SetNamed {
+        ops.Op.SetNamed | ops.Op.DefineNamed {
+            // Both instructions use the same operands. A definition can take
+            // the inline transition but must never fall back to assignment.
+            hit := g.Ident(if op == ops.Op.DefineNamed { "FastDefineNamedHit" } else { "FastSetNamedHit" })
             some(EnvOpArm(
                 has_leaf: true,
                 narrow: quote {
@@ -288,12 +291,18 @@ TryLowerEnvOp(g: &Gen, ar: &Arena, lg: &LoopGen, op: ops.Op): ?EnvOpArm {
                     }
                     o := u32(code[Cast[int](u64(ip) +% 1)])
                     vr := u32(code[Cast[int](u64(ip) +% 3)])
-                    if $eops.FastSetNamedHit(mut *fr.env, fr.fn_index, ip, regs[Cast[int](o)], regs[Cast[int](vr)]) {
+                    if $eops.$hit(mut *fr.env, fr.fn_index, ip, regs[Cast[int](o)], regs[Cast[int](vr)]) {
                         become $ntbl[Cast[int](code[Cast[int](next_u64)])](Trunc[u32](next_u64), code, regs, fr)
                     }
                     become $slow_fn(ip, code, regs, fr)
                 },
-                slow: quote {
+                slow: if op == ops.Op.DefineNamed { quote {
+                    $flush(&*regs, fr)
+                    fr.thrown = ip
+                    fr.env.s.agent_cx.lumen_pc = ip
+                    fr.call_action = $act_env
+                    return sem.FallbackWord
+                } } else { quote {
                     $flush(&*regs, fr)
                     fr.env.s.agent_cx.lumen_pc = ip
                     o := u32(code[Cast[int](u64(ip) +% 1)])
@@ -308,7 +317,7 @@ TryLowerEnvOp(g: &Gen, ar: &Arena, lg: &LoopGen, op: ops.Op): ?EnvOpArm {
                     }
                     next_u64 := u64(ip) +% 5
                     become $ntbl[Cast[int](code[Cast[int](next_u64)])](Trunc[u32](next_u64), code, regs, fr)
-                },
+                } },
             ))
         }
         ops.Op.GetKeyed {
@@ -381,6 +390,35 @@ TryLowerEnvOp(g: &Gen, ar: &Arena, lg: &LoopGen, op: ops.Op): ?EnvOpArm {
                 },
             ))
         }
+        ops.Op.NewArrayFromRun {
+            some(EnvOpArm(
+                has_leaf: false,
+                narrow: quote {
+                    next_u64 := u64(ip) +% 5
+                    if runtime.Unlikely(next_u64 >= Cast[u64](code.Len())) {
+                        become $bad(ip, code, regs, fr)
+                    }
+                    d := u32(code[Cast[int](u64(ip) +% 1)])
+                    first := u32(code[Cast[int](u64(ip) +% 2)])
+                    count := u32(code[Cast[int](u64(ip) +% 3)])
+                    if v := $eops.TryArrayLiteral(mut *fr.env, &*regs, d, first, count) {
+                        if runtime.Unlikely(word.IsSentinel(v)) {
+                            fr.thrown = ip
+                            fr.env.s.agent_cx.lumen_pc = ip
+                            return v
+                        }
+                        regs[Cast[int](d)] = v
+                        become $ntbl[Cast[int](code[Cast[int](next_u64)])](Trunc[u32](next_u64), code, regs, fr)
+                    }
+                    $flush(&*regs, fr)
+                    fr.thrown = ip
+                    fr.env.s.agent_cx.lumen_pc = ip
+                    fr.call_action = $act_env
+                    return sem.FallbackWord
+                },
+                slow: quote {},
+            ))
+        }
         ops.Op.NewObject {
             some(EnvOpArm(
                 has_leaf: false,
@@ -389,9 +427,18 @@ TryLowerEnvOp(g: &Gen, ar: &Arena, lg: &LoopGen, op: ops.Op): ?EnvOpArm {
                     if runtime.Unlikely(next_u64 >= Cast[u64](code.Len())) {
                         become $bad(ip, code, regs, fr)
                     }
+                    d := u32(code[Cast[int](u64(ip) +% 1)])
+                    if fresh := $eops.TryFreshLiteral(mut *fr.env, fr.fn_index, ip, d, Trunc[u32](next_u64), code, &*regs) {
+                        if runtime.Unlikely(word.IsSentinel(fresh.value)) {
+                            fr.thrown = ip
+                            fr.env.s.agent_cx.lumen_pc = ip
+                            return fresh.value
+                        }
+                        regs[Cast[int](d)] = fresh.value
+                        become $ntbl[Cast[int](code[Cast[int](fresh.after)])](fresh.after, code, regs, fr)
+                    }
                     $flush(&*regs, fr)
                     fr.env.s.agent_cx.lumen_pc = ip
-                    d := u32(code[Cast[int](u64(ip) +% 1)])
                     v := $eops.FastNewObject(mut *fr.env, fr.fn_index, ip)
                     $reload(regs, fr)
                     if runtime.Unlikely(word.IsSentinel(v)) {
@@ -591,10 +638,24 @@ TryLowerEnvOp(g: &Gen, ar: &Arena, lg: &LoopGen, op: ops.Op): ?EnvOpArm {
                         fr.call_regs = push.callee_regs
                         return sem.FallbackWord
                     }
-                    if push.threw {
-                        fr.thrown = ip
-                        fr.env.s.agent_cx.lumen_pc = ip
-                        return word.Exc
+                    if result := push.result {
+                        if runtime.Unlikely(word.IsSentinel(result)) {
+                            fr.thrown = ip
+                            fr.env.s.agent_cx.lumen_pc = ip
+                            return result
+                        }
+                        // The call flushed its operands. The result is now
+                        // newer than the caller's VM stack copy.
+                        regs[Cast[int](d)] = result
+                        fr.regs_flushed = false
+                        if runtime.Unlikely($eops.NeedsSafepoint(&*fr.env)) {
+                            $flush(&*regs, fr)
+                            fr.thrown = Trunc[u32](next_u64)
+                            fr.call_next_pc = Trunc[u32](next_u64)
+                            fr.call_action = $act_poll
+                            return sem.FallbackWord
+                        }
+                        become $ntbl[Cast[int](code[Cast[int](next_u64)])](Trunc[u32](next_u64), code, regs, fr)
                     }
                     fr.thrown = ip
                     fr.call_action = $act_env

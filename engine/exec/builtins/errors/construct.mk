@@ -46,7 +46,7 @@ MakeErrorCell(env: mut runtime.Env, fallback: realm.IntrinsicId): vm.Error!u32 {
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
     o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedAny, &closure.NoSlots)
-    if !h.StoreRaw64(o.idx, o.size, OffErrorData, 0) || !h.InitValue(o.idx, o.size, OffErrorValue, word.Undefined) {
+    if !h.StoreRaw64(o.idx, o.size, runtime.OffErrorData, 0) || !h.InitValue(o.idx, o.size, runtime.OffErrorValue, word.Undefined) {
         fail vm.RangeError
     }
     return o.idx
@@ -97,16 +97,14 @@ ReadFrameArg(vs: &stack.VmStack, fp: u64, i: u32): word.Value {
     return if u64(i) < argc { vs.ReadFrameCell(fp, stack.CellArgsBase +% u64(i)) } else { word.Undefined }
 }
 
-/// Fast single-allocation Error cell for default-constructor calls with `undefined` or String `message`, non-object
-/// `options`, and `<= 2` inline-packable stack frames: skips Reserve, PrototypeFrom, SetPrototypeOf, DefineOwnProperty,
-/// and Array allocation. Reloads `message` from `env.vs` after `NewObjectCell` so no heap ref crosses GC (CS38).
+/// Construct a default error directly when there are no hooks to run.
+/// Read the argument from the VM frame after allocating the result.
 MakeFastErrorCell(
     env: mut runtime.Env,
     fp: u64,
     fallback: realm.IntrinsicId,
     first: u32,
     has_msg: bool,
-    packed: InlinePackedFrames,
 ): vm.Error!u32 {
     // Use inline_cap = 1 (40 bytes, matching runtime.NewError) so default errors share shapes with engine throws and
     // cut nursery footprint by 29% relative to the 3-slot slow-path shape.
@@ -119,7 +117,7 @@ MakeFastErrorCell(
     rec := env.ss.GetShape(sid)
     var h := runtime.HeapOf(mut *env.s)
     o := try closure.NewObjectCell(mut h, sid, &rec, elements.KindPackedAny, &closure.NoSlots)
-    if !h.StoreRaw64(o.idx, o.size, OffErrorData, packed.data) || !h.InitValue(o.idx, o.size, OffErrorValue, packed.Val()) {
+    if !h.StoreRaw64(o.idx, o.size, runtime.OffErrorData, runtime.ErrorStateUncaptured) || !h.InitValue(o.idx, o.size, runtime.OffErrorValue, word.Undefined) {
         fail vm.RangeError
     }
     if has_msg {
@@ -129,55 +127,6 @@ MakeFastErrorCell(
         }
     }
     return o.idx
-}
-
-/// Attempts the zero-overhead Error construction fast path when `newTarget` is the realm's own intrinsic constructor
-/// (whose `prototype` is `AttrFixed` == `%fallback%`), `message` is undefined or a String, `options` is not an Object,
-/// and the call stack fits in inline [[ErrorData]] (`<= 2` frames). Returns `none` to fall back to `ConstructError`.
-TryConstructErrorFast(
-    env: mut runtime.Env,
-    fp: u64,
-    fallback: realm.IntrinsicId,
-    first: u32,
-    has_msg: bool,
-): ?word.Value {
-    walk := WalkInlineFrames(&*env, fp, true)
-    if walk.count > 2 {
-        return none
-    }
-    packed := TryPackInlineFrames(walk.count, walk.f0, walk.f1) else {
-        return none
-    }
-    idx := MakeFastErrorCell(env, fp, fallback, first, has_msg, packed) else err {
-        _ = err
-        return some(runtime.InternalIn(env))
-    }
-    return some(word.EncodeObjectUnchecked(idx))
-}
-
-/// Captures frames from `env`'s VM stack (skipping active frame `fp`) into the Error object in `t[ErrObject]`.
-/// Uses the zero-memset `WalkInlineFrames` path for `<= 2` frames before falling back to full `CaptureStackFrames`.
-CaptureErrorFrames(env: mut runtime.Env, fp: u64, t: &runtime.Temps): bool {
-    walk := WalkInlineFrames(&*env, fp, true)
-    if walk.count == 0 {
-        return true
-    }
-    if walk.count <= 2 {
-        if packed := TryPackInlineFrames(walk.count, walk.f0, walk.f1) {
-            var h := runtime.HeapOf(mut *env.s)
-            err_idx := word.RefIndex(t.Load(&*env.vs, ErrObject))
-            rec := env.ss.GetShape(h.ShapeId(err_idx))
-            size := cell.ObjectCellSize(u32(rec.internal_words), u32(rec.inline_cap))
-            if !h.StoreValue(err_idx, size, OffErrorValue, packed.Val()) || !h.StoreRaw64(err_idx, size, OffErrorData, packed.data) {
-                _ = runtime.InternalIn(env)
-                return false
-            }
-            return true
-        }
-    }
-    var frames: [MaxStackFrames]runtime.FramePc = [runtime.FramePc(fn_index: 0, pc: 0); MaxStackFrames]
-    frame_n := CaptureStackFrames(env, fp, NoOptArg, true, mut frames)
-    return StoreCapturedFrames(env, t, ErrObject, ErrValue, frames[0..frame_n])
 }
 
 // ECMA-262 20.5.1.1 Error (sec-error-message)
@@ -201,14 +150,14 @@ ConstructError(
     }
     t.Store(mut *env.vs, ErrObject, o)
     // Capture the call stack at construction before PrototypeFrom, ToString(message), or cause getters run.
-    if !CaptureErrorFrames(env, fp, t) {
-        return word.Exc
+    runtime.CaptureErrorFrames(env, word.RefIndex(t.Load(&*env.vs, ErrObject)), some(fp)) else {
+        return runtime.InternalIn(env)
     }
     nt := NewTargetOrCallee(env, fp)
     ctor := env.realm.GetIntrinsic(ctor_id)
     fallback_proto := env.realm.GetIntrinsic(fallback)
     if !(word.IsObject(ctor) && nt == ctor && word.IsObject(fallback_proto)) {
-        if p := object.PrototypeFrom(env, nt) {
+        if p := object.PrototypeFrom(env, nt, fallback) {
             if word.IsSentinel(p) {
                 return p
             }
@@ -281,8 +230,8 @@ export ThrowNative(env: mut runtime.Env, proto: realm.IntrinsicId, message: str)
         return e
     }
     env.s.agent_cx.pending = e
-    if !CaptureFramesIntoPending(env) {
-        return word.Exc
+    runtime.CaptureErrorFrames(env, word.RefIndex(env.s.agent_cx.pending), none) else {
+        return runtime.InternalIn(env)
     }
     msg := object.NewString(env, message.AsBytes())
     if word.IsSentinel(msg) {
@@ -300,7 +249,7 @@ export NewTargetOrCallee(env: mut runtime.Env, fp: u64): word.Value {
     return if word.IsUndefined(nt) { runtime.CalleeArg(&*env, fp) } else { nt }
 }
 
-/// A NativeError constructor's native body: takes the zero-overhead inline-stack fast path for default-constructor
+/// A NativeError constructor's native body: takes the direct allocation path for default-constructor
 /// calls, else falls back to ConstructError in temporaries of its frame.
 NativeErrorIn(env: mut runtime.Env, fp: u64, ctor_id: realm.IntrinsicId, fallback: realm.IntrinsicId): word.Value {
     nt := NewTargetOrCallee(env, fp)
@@ -309,9 +258,13 @@ NativeErrorIn(env: mut runtime.Env, fp: u64, ctor_id: realm.IntrinsicId, fallbac
     msg := runtime.Arg(&*env, fp, 0)
     opts := runtime.Arg(&*env, fp, 1)
     if word.IsObject(ctor) && nt == ctor && word.IsObject(proto_w) && (word.IsUndefined(msg) || word.IsString(msg)) && !word.IsObject(opts) {
-        if fast := TryConstructErrorFast(env, fp, fallback, 0, word.IsString(msg)) {
-            return fast
+        idx := MakeFastErrorCell(env, fp, fallback, 0, word.IsString(msg)) else {
+            return runtime.InternalIn(env)
         }
+        runtime.CaptureErrorFrames(env, idx, some(fp)) else {
+            return runtime.InternalIn(env)
+        }
+        return word.EncodeObjectUnchecked(idx)
     }
     t := runtime.Reserve(env, fp, 2, ErrCells) else {
         return word.Exc

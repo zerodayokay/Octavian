@@ -94,7 +94,7 @@ CompileModuleFromSource(
 
     nt := t.Load(&*env.vs, proto_slot)
     proto := if word.IsObject(nt) {
-        buffer.GetProtoFromConstructor(env, nt, realm.IntrinsicId.WebAssemblyModule)
+        runtime.IntrinsicConstructorPrototype(env, nt, realm.IntrinsicId.WebAssemblyModule, realm.IntrinsicId.WebAssemblyModuleProto)
     } else {
         word.Undefined
     }

@@ -1,5 +1,5 @@
 // Why: Enforces ECMA-262 static semantic early errors across body declarations, class private names, and module import/export records.
-// What: `BodyEarlyChecker`, `Parser.AnalyzeBody`, `Parser.CheckClassDuplicatePrivateNames`, `Parser.CheckCrossBodyEarlyErrors`, and `Parser.CheckModuleEarlyErrors`.
+// What: `BodyEarlyChecker`, `Parser.AnalyzeBodies`, `Parser.CheckClassDuplicatePrivateNames`, `Parser.CheckCrossBodyEarlyErrors`, and `Parser.CheckModuleEarlyErrors`.
 // How: Phase A walks each finished body's lexical/var/catch frames with Annex B relaxations; Phase B validates cross-body private names and module export uniqueness/bindings.
 
 // A lexical declaration of a frame.
@@ -271,10 +271,24 @@ BodyEarlyChecker.DeclareImports(mut self, b: &BodyBuilder, n: AstNode): OutOfMem
     }
 }
 
-// Runs Phase A body analysis on the current body once it is parsed.
-Parser.AnalyzeBody(mut self): ParseResultError!void {
-    b := self.CurBody()
-    var chk := try BodyEarlyChecker.New(self.a, b.strict, b.is_module)
+// Phase A needs only one body's name tables at a time. Run it after
+// finishing the root, once speculative bodies have been discarded. Keep
+// diagnostics in the parse output and reuse the frames between bodies.
+Parser.AnalyzeBodies(mut self): ParseResultError!void {
+    if self.bodies.Len() == 1 {
+        try AnalyzeBody(self.a, self.bodies.At(0), mut self.out.diags)
+        return
+    }
+    var scratch := try self.a.Sub()
+    defer scratch.Free()
+    for i in 0..self.bodies.Len() {
+        try AnalyzeBody(&scratch, self.bodies.At(i), mut self.out.diags)
+        scratch.Reset()
+    }
+}
+
+AnalyzeBody(a: &Arena, b: &BodyBuilder, diags: mut List[ParseDiagnostic]): ParseResultError!void {
+    var chk := try BodyEarlyChecker.New(a, b.strict, b.is_module)
     if b.params_node != 0 {
         pn := b.nodes.Items()[int(b.params_node)]
         for k in 0..int(pn.b) {
@@ -283,7 +297,7 @@ Parser.AnalyzeBody(mut self): ParseResultError!void {
     }
     try chk.WalkList(b, int(b.nodes.Items()[0].a), false)
     for d in chk.diags.Items() {
-        try self.out.diags.Push(d)
+        try diags.Push(d)
     }
 }
 
@@ -330,18 +344,18 @@ Parser.CheckClassDuplicatePrivateNames(mut self, cls_id: u32): ParseResultError!
 
 // Phase B cross-body early errors: every private
 // name used in a class body is declared by an enclosing class (AllPrivateIdentifiersValid).
-Parser.CheckCrossBodyEarlyErrors(mut self): ParseResultError!void {
+Parser.CheckCrossBodyEarlyErrors(mut self, outer: []EvalPrivateBinding): ParseResultError!void {
     for bi in 0..self.bodies.Len() {
-        for ui in 0..self.bodies.Items()[bi].private_uses.Len() {
-            u := self.bodies.Items()[bi].private_uses.Items()[ui]
-            if !self.PrivateNameDeclared(u) {
+        for ui in 0..self.bodies.At(bi).private_uses.Len() {
+            u := self.bodies.At(bi).private_uses.Items()[ui]
+            if !self.PrivateNameDeclared(u, outer) {
                 try self.AddDiag(ErrorPhase.Resolution, ParseErrorKind.UndeclaredPrivateName, u.pos, 0)
             }
         }
     }
 }
 
-Parser.PrivateNameDeclared(&self, u: PrivateNameUse): bool {
+Parser.PrivateNameDeclared(&self, u: PrivateNameUse, outer: []EvalPrivateBinding): bool {
     var cid := u.class_idx
     for cid >= 0 {
         for d in self.class_decls.Items()[int(cid)].Items() {
@@ -351,13 +365,18 @@ Parser.PrivateNameDeclared(&self, u: PrivateNameUse): bool {
         }
         cid = self.classes.Items()[int(cid)].parent_class_id
     }
+    for binding in outer {
+        if binding.atom == u.name_atom {
+            return true
+        }
+    }
     return false
 }
 
 // Module record early errors (ECMA-262 16.2.1.1): no export name
 // twice, and every local export names a declaration of the module's top level.
 Parser.CheckModuleEarlyErrors(mut self): ParseResultError!void {
-    root := &self.bodies.Items()[0]
+    root := self.bodies.At(0)
     nodes := root.nodes.Items()
     extra := root.extra.Items()
     var names := Set[u32].New(self.a)

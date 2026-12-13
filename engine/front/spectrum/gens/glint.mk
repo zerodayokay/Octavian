@@ -11,7 +11,7 @@ import oct_heap.word
 import spectrum.ops
 import spectrum.sem
 
-/// Fuel for the Glint emitter generator (covers all 159 Spectrum opcodes).
+/// Fuel for the Glint emitter generator (covers all Spectrum opcodes).
 export const GlintFuel: int = 80_000_000
 
 GlintIsDriverOp(op: ops.Op): bool {
@@ -288,7 +288,13 @@ GlintEmitterBody(op: ops.Op, code_u16: int, gpr_ty: Code, cond_ty: Code): Code {
                 g.Bind(d.resume)
             }
         }
-        .Eq | .StrictEq {
+        .StrictEq {
+            quote { g.StrictEquality($(code_u16), &ops, true) }
+        }
+        .StrictNe {
+            quote { g.StrictEquality($(code_u16), &ops, false) }
+        }
+        .Eq {
             quote {
                 d := g.Defer($(code_u16), &ops)
                 g.TestCellHigh(ops.cell[1], word.HiInt32, d.entry)
@@ -299,7 +305,7 @@ GlintEmitterBody(op: ops.Op, code_u16: int, gpr_ty: Code, cond_ty: Code): Code {
                 g.Bind(d.resume)
             }
         }
-        .Ne | .StrictNe {
+        .Ne {
             quote {
                 d := g.Defer($(code_u16), &ops)
                 g.TestCellHigh(ops.cell[1], word.HiInt32, d.entry)
@@ -319,11 +325,32 @@ GlintEmitterBody(op: ops.Op, code_u16: int, gpr_ty: Code, cond_ty: Code): Code {
         .JmpFalse {
             quote { g.JmpTruthinessCell($(code_u16), &ops, false) }
         }
+        .ForInNext {
+            quote { g.ForInNext($(code_u16), &ops) }
+        }
         .JmpNullish {
             quote { g.JmpIfNullishCell(ops.cell[0], ops.target[1]) }
         }
         .JmpUndef {
             quote { g.JmpIfUndefCell(ops.cell[0], ops.target[1]) }
+        }
+        .LdCapture {
+            quote { g.LoadCapture($(code_u16), &ops, ops.capture_count, false) }
+        }
+        .LdCell {
+            quote { g.LoadCapture($(code_u16), &ops, ops.capture_count, true) }
+        }
+        .GetNamed | .GetNamedOpt {
+            quote { g.GetNamed(ops.fn_index, $(code_u16), &ops) }
+        }
+        .SetNamed {
+            quote { g.SetNamed(ops.fn_index, $(code_u16), &ops) }
+        }
+        .GetKeyed {
+            quote { g.ComputedProperty($(code_u16), &ops, false) }
+        }
+        .SetKeyed {
+            quote { g.ComputedProperty($(code_u16), &ops, true) }
         }
         .GetGlobal {
             quote {

@@ -69,7 +69,6 @@ AppendAddInlineProtoCellsFrom(
     }
     rid := env.realm.Id()
     pver := env.realm.ProtoVersion()
-    mask := Trunc[u32](nsites - 1)
     code_bytes := rec.code.Items()
     var pc: u32 = 0
     for Cast[int](pc) < code_bytes.Len() {
@@ -78,7 +77,7 @@ AppendAddInlineProtoCellsFrom(
             if cent := rec.consts.Get(Trunc[u32](ins.operands[1].val)) {
                 if cent.tag == lumen.ConstTag.Atom && cent.u32_a != 0 {
                     key_atom := cent.u32_a
-                    slot := ic.SiteSlot(fn_index, pc, mask)
+                    slot := ic.LookupPropSlot(env.jobs.ray_ic.props.Items(), fn_index, pc, rid, 0)
                     if slot >= 0 && slot < nsites {
                         site := env.jobs.ray_ic.props.Items()[slot]
                         if site.fn_index == fn_index && site.pc == pc && site.key_atom == key_atom &&
@@ -404,6 +403,10 @@ BuildLiveLowSource(a: &Arena, env: &runtime.Env, proto_cells: []helios.LowProtoC
     src.public_atoms = pub_atoms
     src.proto_cells = proto_cells
     src.native_base = env.natives.Index(0)
+    if getters := env.jobs.view_getters {
+        src.length_atom = env.names.length
+        src.view_length_fn = getters.length
+    }
     return src
 }
 
@@ -424,8 +427,8 @@ ResolveLiveWasmExportFnIndex(env: &runtime.Env): u32 {
 // plus `(op_code, ins_pc, next_pc)` entries (`slot: 0xFFFF_FFFF`) so `HeliosLeafGenericOp` decodes in O(1) (`[B-11]`, `O12B`),
 // and each `LdModuleVar`'s binding slot so Helios reads it through `HeliosLeafLdModuleVar`, or as a
 // constant when it is an initialized module-owned `const` primitive.
-CollectMutableGlobalSets(a: &Arena, env: &runtime.Env, fn_index: u32, rec: &lumen.CodeRecord): []helios_x64.PipeGlobalSetFast from a {
-    var out := List[helios_x64.PipeGlobalSetFast].New(a)
+CollectBytecodeSites(a: &Arena, env: &runtime.Env, fn_index: u32, rec: &lumen.CodeRecord): []helios_x64.BytecodeSite from a {
+    var out := List[helios_x64.BytecodeSite].New(a)
     realm_addr := u64(env.s.agent_cx.realm)
     if realm_addr == 0 {
         return out.Done()[..]
@@ -448,7 +451,7 @@ CollectMutableGlobalSets(a: &Arena, env: &runtime.Env, fn_index: u32, rec: &lume
                             writable := (c.attrs & shape.AttrWritable) != 0
                             accessor := (c.attrs & shape.AttrAccessor) != 0
                             if c.state == protector.GlobalCellState.Mutable && writable && !accessor && !c.deleted {
-                                out.Push(helios_x64.PipeGlobalSetFast(
+                                out.Push(helios_x64.BytecodeSite(
                                     op_code: set_op,
                                     ins_pc: pc,
                                     next_pc: next_pc,
@@ -466,7 +469,7 @@ CollectMutableGlobalSets(a: &Arena, env: &runtime.Env, fn_index: u32, rec: &lume
                             writable := (c.attrs & shape.AttrWritable) != 0
                             accessor := (c.attrs & shape.AttrAccessor) != 0
                             if c.state == protector.GlobalCellState.Mutable && non_cfg && writable && !accessor && !c.deleted {
-                                out.Push(helios_x64.PipeGlobalSetFast(
+                                out.Push(helios_x64.BytecodeSite(
                                     op_code: set_op,
                                     ins_pc: pc,
                                     next_pc: next_pc,
@@ -492,7 +495,7 @@ CollectMutableGlobalSets(a: &Arena, env: &runtime.Env, fn_index: u32, rec: &lume
                 has_fold = true
                 fold_w = fv
             }
-            out.Push(helios_x64.PipeGlobalSetFast(
+            out.Push(helios_x64.BytecodeSite(
                 op_code: u32(ops.OpCode(ins.op)),
                 ins_pc: pc,
                 next_pc: next_pc,
@@ -505,7 +508,7 @@ CollectMutableGlobalSets(a: &Arena, env: &runtime.Env, fn_index: u32, rec: &lume
             pushed = true
         }
         if !pushed {
-            out.Push(helios_x64.PipeGlobalSetFast(
+            out.Push(helios_x64.BytecodeSite(
                 op_code: u32(ops.OpCode(ins.op)),
                 ins_pc: pc,
                 next_pc: next_pc,
@@ -754,7 +757,7 @@ PrepareHeliosProfiles(a: &Arena, env: &runtime.Env, ledger: &tier.ClusterLedger,
                                     var populated := false
                                     np := env.jobs.ray_ic.props.Len()
                                     if np > 0 {
-                                        ps := ic.SiteSlot(fn_index, pc, Trunc[u32](np - 1))
+                                        ps := ic.LookupPropSlot(env.jobs.ray_ic.props.Items(), fn_index, pc, env.realm.Id(), 0)
                                         if ps >= 0 && ps < np {
                                             site := env.jobs.ray_ic.props.Items()[ps]
                                             populated = site.fn_index == fn_index && site.pc == pc &&

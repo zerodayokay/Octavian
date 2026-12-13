@@ -123,9 +123,13 @@ ReadStrBuf(a: &Arena, bytes: []u8, off: mut int): ?str from a {
 }
 
 EvalErrorDetails(w: mut Inside, a: &Arena, err: EvalError): (phase: str, error_type: str, message: str) from a {
+    return EvalErrorReport(w, a, err, false)
+}
+
+EvalErrorReport(w: mut Inside, a: &Arena, err: EvalError, by_constructor: bool): (phase: str, error_type: str, message: str) from a {
     f := FailureOf(err)
     if f == Failure.ThrewParse || f == Failure.ThrewResolution || f == Failure.ThrewRuntime {
-        info := w.Describe(a, w.TakeException()) else { ExceptionInfo(error_type: "Error", message: "") }
+        info := w.DescribeException(a, w.TakeException(), by_constructor) else { ExceptionInfo(error_type: "InternalError", message: "") }
         ph := match f {
             .ThrewParse { "parse" }
             .ThrewResolution { "resolution" }
@@ -141,7 +145,7 @@ EvalErrorDetails(w: mut Inside, a: &Arena, err: EvalError): (phase: str, error_t
     return (phase: "", error_type: et, message: "")
 }
 
-PackEvalFullReq(alloc: &Alloc, req: &SpawnEvalRequest): ?HeapList[u8] from alloc, req {
+PackEvalFullReq(alloc: &Alloc, req: &SpawnEvalRequest, by_constructor: bool): ?HeapList[u8] from alloc, req {
     var b := HeapList[u8].New(alloc)
     if !WriteU8Buf(alloc, mut b, if req.is_async { 1 } else { 0 }) {
         b.Free(alloc)
@@ -152,6 +156,10 @@ PackEvalFullReq(alloc: &Alloc, req: &SpawnEvalRequest): ?HeapList[u8] from alloc
         return none
     }
     if !WriteU8Buf(alloc, mut b, if req.capture_output { 1 } else { 0 }) {
+        b.Free(alloc)
+        return none
+    }
+    if !WriteU8Buf(alloc, mut b, if by_constructor { 1 } else { 0 }) {
         b.Free(alloc)
         return none
     }
@@ -246,10 +254,10 @@ ExecuteEvalFullPayload(w: mut Inside, sess: mut SpawnAgentSession, fs_mod: &FsMo
     is_async := (ReadU8Buf(bytes, mut off) else { 0 }) != 0
     is_module := (ReadU8Buf(bytes, mut off) else { 0 }) != 0
     cap_out := (ReadU8Buf(bytes, mut off) else { 0 }) != 0
+    by_constructor := (ReadU8Buf(bytes, mut off) else { 0 }) != 0
     src_name := ReadStrBuf(w.a, bytes, mut off) else { "spawn.js" }
     src := ReadStrBuf(w.a, bytes, mut off) else { "" }
     inc_n := Cast[int](ReadU32Buf(bytes, mut off) else { 0 })
-    fs_mod.ResetRoot(src_name)
 
     var o := SpawnEvalOutcome(
         pass: false,
@@ -263,6 +271,11 @@ ExecuteEvalFullPayload(w: mut Inside, sess: mut SpawnAgentSession, fs_mod: &FsMo
         exit_reason: agents.ExitReason.Returned,
     )
 
+    if !fs_mod.ResetRoot(w.a, sess.io, src_name) {
+        o.error_type = "InternalError"
+        o.message = "cannot register module entry"
+        return o
+    }
     if !sess.BeginJob() {
         o.error_type = "Terminated"
         return o
@@ -275,11 +288,20 @@ ExecuteEvalFullPayload(w: mut Inside, sess: mut SpawnAgentSession, fs_mod: &FsMo
             return o
         }
     }
+    if is_async {
+        InstallTest262Timers(mut w.env) else {
+            _ = sess.EndJob(&*w)
+            o.error_type = "InternalError"
+            o.message = "cannot install test262 timers"
+            return o
+        }
+    }
+    defer CancelTest262Timers(mut w.env)
     for _ in 0..inc_n {
         inc_name := ReadStrBuf(w.a, bytes, mut off) else { "" }
         inc_src := ReadStrBuf(w.a, bytes, mut off) else { "" }
         _ = w.Eval(inc_name, inc_src) else err {
-            d := EvalErrorDetails(w, w.a, err)
+            d := EvalErrorReport(w, w.a, err, by_constructor)
             msg := w.a.Fmt("harness {n}: {m}", (n: inc_name, m: d.message)) else { d.message }
             _ = sess.EndJob(&*w)
             o.harness_failed = true
@@ -292,11 +314,11 @@ ExecuteEvalFullPayload(w: mut Inside, sess: mut SpawnAgentSession, fs_mod: &FsMo
         w.ClearOutput()
     }
     ev := (if is_module {
-        w.EvalModuleWithId(src_name, src, 1)
+        w.EvalModule(src_name, src, FsEntryId)
     } else {
         w.Eval(src_name, src)
     }) else err {
-        d := EvalErrorDetails(w, w.a, err)
+        d := EvalErrorReport(w, w.a, err, by_constructor)
         _ = sess.EndJob(&*w)
         o.phase = d.phase
         o.error_type = d.error_type
@@ -305,7 +327,7 @@ ExecuteEvalFullPayload(w: mut Inside, sess: mut SpawnAgentSession, fs_mod: &FsMo
     }
     sess.SetResult(ev)
     w.MicrotaskCheckpoint() else err {
-        d := EvalErrorDetails(w, w.a, err)
+        d := EvalErrorReport(w, w.a, err, by_constructor)
         _ = sess.EndJob(&*w)
         o.phase = d.phase
         o.error_type = d.error_type
@@ -314,13 +336,20 @@ ExecuteEvalFullPayload(w: mut Inside, sess: mut SpawnAgentSession, fs_mod: &FsMo
     }
     _ = sess.EndJob(&*w)
     hooks_ef := agents.SchedulerHooks.Default()
-    for !sess.terminated && !AgentTermObserved(w) && !w.HeapLost() && w.env.jobs.HasPendingAsyncWork() {
+    for !sess.terminated && !AgentTermObserved(w) && !w.HeapLost() && HasEvalWork(&*w) {
         _ = sess.DrainInbox(w)
         if sess.BeginJob() {
-            w.MicrotaskCheckpoint() else {}
+            RunEvalTurn(w) else err {
+                d := EvalErrorReport(w, w.a, err, by_constructor)
+                _ = sess.EndJob(&*w)
+                o.phase = d.phase
+                o.error_type = d.error_type
+                o.message = d.message
+                return o
+            }
             _ = sess.EndJob(&*w)
         }
-        if !w.env.jobs.HasPendingAsyncWork() || sess.terminated || AgentTermObserved(w) || w.HeapLost() {
+        if !HasEvalWork(&*w) || sess.terminated || AgentTermObserved(w) || w.HeapLost() {
             break
         }
         if ib := sess.sup.inboxes {
@@ -330,16 +359,21 @@ ExecuteEvalFullPayload(w: mut Inside, sess: mut SpawnAgentSession, fs_mod: &FsMo
                 }
             }
         }
+        deadline := NextEvalDeadline(&*w)
+        if due := deadline {
+            if due <= hooks_ef.now_fn(hooks_ef.ctx) {
+                continue
+            }
+        }
         _ = sess.slot.SetIdle()
-        pres := hooks_ef.park_fn(hooks_ef.ctx, sess.slot.ParkWaker(), none)
+        pres := hooks_ef.park_fn(hooks_ef.ctx, sess.slot.ParkWaker(), deadline)
         if pres == agents.ParkResult.Cancelled || AgentTermObserved(w) {
             sess.terminated = true
             break
         }
     }
     if cap_out {
-        out_raw := str.From(w.Output()) else { "" }
-        o.output = w.a.Dup(out_raw) else { "" }
+        o.output = CopyOutputText(w.a, w.Output()) else { "" }
     }
     if is_async {
         comp := w.Test262Completion(w.a) else {
@@ -382,6 +416,16 @@ export Cluster.SpawnEvalFull(
     opts: AgentSpawnOptions,
     req: SpawnEvalRequest,
 ): EngineError!SpawnEvalOutcome from a {
+    return try self.SpawnEvalReported(e, a, opts, req, false)
+}
+
+/// Run a conformance job using constructor names for negative.type.
+/// Keep ordinary host exception display independent of the test protocol.
+export Cluster.SpawnTest262(mut self, e: &Engine, a: &Arena, opts: AgentSpawnOptions, req: SpawnEvalRequest): EngineError!SpawnEvalOutcome from a {
+    return try self.SpawnEvalReported(e, a, opts, req, true)
+}
+
+Cluster.SpawnEvalReported(mut self, e: &Engine, a: &Arena, opts: AgentSpawnOptions, req: SpawnEvalRequest, by_constructor: bool): EngineError!SpawnEvalOutcome from a {
     h := e.ProcessHeap() else { fail Unsupported }
     alloc := h.Alloc()
     try self.EnsureSupervisor(e)
@@ -396,7 +440,7 @@ export Cluster.SpawnEvalFull(
     pipe := e.BridgePipeAt(self.c_id, bslot) else { fail Unsupported }
     pipe.Reset(alloc)
 
-    pkt := PackEvalFullReq(alloc, &req) else { fail OutOfMemory }
+    pkt := PackEvalFullReq(alloc, &req, by_constructor) else { fail OutOfMemory }
     if !pipe.SendReq(pkt) {
         pipe.Reset(alloc)
         fail Unsupported
@@ -761,7 +805,7 @@ RunBridgeWorker(w: mut Inside, sess: mut SpawnAgentSession, bridge_slot: int) {
                 _ = WriteStrBuf(alloc, mut rep, "")
             }
         } else if op == BridgeOpOutput {
-            out_s := str.From(w.Output()) else { "" }
+            out_s := w.OutputText(w.a) else { "" }
             _ = WriteStrBuf(alloc, mut rep, out_s)
         } else if op == BridgeOpIsolateStats {
             st := w.IsolatedCacheStats()
@@ -801,7 +845,7 @@ RunBridgeWorker(w: mut Inside, sess: mut SpawnAgentSession, bridge_slot: int) {
             gname := ReadStrBuf(w.a, bytes, mut off) else { "OctAgents" }
             var ok: u8 = 0
             if sess.BeginJob() {
-                ns := w.ResolveModuleNamespace("octavian:agents")
+                ns := w.ImportModule("octavian:agents") else { word.Exc }
                 if !word.IsSentinel(ns) {
                     w.DefineGlobalValue(gname, ns) else {}
                     ok = 1

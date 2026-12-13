@@ -1,8 +1,7 @@
 // Why: Provide shared Clause 7 conversion adapters, UTF-8/WTF-8 string helpers, wrapper-slot accessors, and a GC-rooted string builder for all builtin families.
-// What: `InstanceTypeOf`, `ToNumber`, `FlatSpanOf`, `ScalarPrefix`, `IntegerOrInfinity`, `Int32Of`, `Uint32Of`, `AtomString`, `NewString`, `ToPropertyKey`, `IndexString`, `RequireObjectCoercible`, `OffPrimitiveData`, `PrimitiveData`, and `StrBuilder` (`New`, `Push`, `PushByte`, `Finish`, `Close`).
+// What: `InstanceTypeOf`, `ToNumber`, `FlatSpanOf`, `ScalarPrefix`, `IntegerOrInfinity`, `AtomString`, `NewString`, `ToPropertyKey`, `IndexString`, `RequireObjectCoercible`, `OffPrimitiveData`, `PrimitiveData`, and `StrBuilder` (`New`, `Push`, `PushByte`, `Finish`, `Close`).
 // How: Adapts `runtime` conversions and `oct_object.string` operations while keeping `StrBuilder`'s intermediate rope word rooted on `Env.root_scope` via `ValueRoot`.
 
-import oct_base.bits
 import oct_heap.word
 import oct_object.exotic
 import oct_object.prop
@@ -71,29 +70,6 @@ export IntegerOrInfinity(n: f64): f64 {
     t := math.RoundToZero(n)
     return if t == 0.0 { 0.0 } else { t }
 }
-
-// ECMA-262 7.1.8 ToInt32 (sec-toint32)
-/// ToInt32 over a Number already converted (steps 2 to 5): the integer modulo 2^32, as a signed value.
-export Int32Of(n: f64): i32 {
-    return bits.U32AsI32(Uint32Of(n))
-}
-
-// ECMA-262 7.1.9 ToUint32 (sec-touint32)
-/// ToUint32 over a Number already converted (steps 2 to 5).
-export Uint32Of(n: f64): u32 {
-    // 2. If number is not finite or number is either +0 or -0, return +0.
-    if !math.IsFinite(n) || n == 0.0 {
-        return 0
-    }
-    // 3. Let int be truncate(R(number)). 4. Let int32bit be int modulo 2^32 (fmod is exact). 5. Return int32bit.
-    var m := math.Mod(math.RoundToZero(n), TwoPow32)
-    if m < 0.0 {
-        m = m + TwoPow32
-    }
-    return Cast[u32](m)
-}
-
-const TwoPow32: f64 = 4294967296.0
 
 /// The String of atom `name` (interned: a second call allocates nothing), or a sentinel.
 export AtomString(env: mut runtime.Env, name: str): word.Value {

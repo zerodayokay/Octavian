@@ -1,6 +1,6 @@
 // Why: global declarations, object-literal accessors, object allocation, and generic
 // arithmetic/comparison operators execute through Env when exiting from Ray.
-// What: internal handlers DeclareGlobalsAt, DefineAccessorAt, NewObjectIn, OperatorAt,
+// What: internal handlers DeclareGlobalsAt, DefineMethodAt, NewObjectIn, OperatorAt,
 // UnaryNumeric, and Not.
 // How: delegates numeric and string operations through ToPrimitive/ToNumeric/ToString
 // while rooting both operands in Temps across calls that may run script or collect.
@@ -10,7 +10,6 @@ import oct_front.lumen
 import oct_front.spectrum.ops
 import oct_heap.word
 import oct_object.elements
-import oct_object.exotic
 import oct_object.realm
 import oct_object.shape
 import oct_object.value
@@ -48,14 +47,11 @@ const GlobalDeclBytes: int = 5
 // ECMA-262 16.1.7 GlobalDeclarationInstantiation (sec-globaldeclarationinstantiation), for the DeclareGlobals of the
 // frame at `fp` (`x`), whose constant lists every top-level `var`, function, `let` and `const` name of the script
 // (Lumen's GlobalDeclVar, GlobalDeclFunction, GlobalDeclLet, GlobalDeclConst). Steps 1-2 are that list.
-// OCT: CanDeclareGlobalFunction and CanDeclareGlobalVar (steps 8.a.iv, 10.a.i) are not checked: a function named
-// after a non-configurable property that is not a writable enumerable data property (`function NaN() {}`) should
-// throw a TypeError and here keeps the property; the global object stays extensible at L1, so the var check cannot
-// refuse. The web-compat step 12's block functions are Prism's.
 DeclareGlobalsAt(env: mut Env, fp: u64, x: &Exited): word.Value {
     // 3-4. Every name is checked before any binding is created, so a refused script declares nothing.
-    if refused := RefusedGlobalDecl(&*env, fp, x) {
-        return ThrowNamed(env, ErrorKind.SyntaxError, refused, " has already been declared")
+    status := CheckGlobalDecls(env, fp, x)
+    if word.IsSentinel(status) {
+        return status
     }
     var i: int = 0
     for {
@@ -76,40 +72,80 @@ DeclareGlobalsAt(env: mut Env, fp: u64, x: &Exited): word.Value {
             }
             continue
         }
-        if env.realm.GetGlobalBinding(e.atom).binding == exotic.GlobalBindingKind.GlobalProperty {
-            // 17.a CreateGlobalVarBinding: an existing own property is kept; 16.a CreateGlobalFunctionBinding of an
-            // existing configurable property redefines it, which the function's SetGlobal completes (L1: kept).
-            continue
-        }
-        // 16.a, 17.a: a new property, writable and enumerable, not configurable (configurable only in eval code).
-        defined := env.realm.DefineGlobalProperty(e.atom, word.Undefined, shape.AttrWritable | shape.AttrEnumerable, 0, NoEpoch) else err {
-            return Fault(env, err)
-        }
-        if defined.IsNone() {
-            return InternalIn(env)
+        r := CreateGlobalBinding(env, e.atom, e.kind == lumen.GlobalDeclFunction, false)
+        if word.IsSentinel(r) {
+            return r
         }
     }
 }
 
-// Steps 3-4 of 16.1.7 over the DeclareGlobals list of `x`: the atom of the first name a SyntaxError refuses, if any.
-RefusedGlobalDecl(env: &Env, fp: u64, x: &Exited): ?u32 {
+// ECMA-262 9.1.1.4.14-15 CanDeclareGlobalVar and CanDeclareGlobalFunction.
+// Configurable own properties can be replaced even on a non-extensible
+// global object. An inherited property does not count.
+CanDeclareGlobal(env: &Env, atom: u32, is_function: bool): bool {
+    g := env.realm.GlobalObject()
+    own := g.GetGlobalPropertyCell(atom) else {
+        return g.IsExtensible()
+    }
+    attrs := own.cell.attrs
+    if !is_function || (attrs & shape.AttrConfigurable) != 0 {
+        return true
+    }
+    data := shape.AttrWritable | shape.AttrEnumerable
+    return (attrs & (data | shape.AttrAccessor)) == data
+}
+
+// ECMA-262 9.1.1.4.16-17 CreateGlobalVarBinding and CreateGlobalFunctionBinding.
+// The hoisted closure's SetGlobal supplies the value immediately after
+// instantiation. Replace a configurable accessor without invoking its setter.
+CreateGlobalBinding(env: mut Env, atom: u32, is_function: bool, deletable: bool): word.Value {
+    var replace := false
+    if own := env.realm.GlobalObject().GetGlobalPropertyCell(atom) {
+        if !is_function || (own.cell.attrs & shape.AttrConfigurable) == 0 {
+            return word.Undefined
+        }
+        replace = true
+    }
+    var attrs := shape.AttrWritable | shape.AttrEnumerable
+    if deletable {
+        attrs = attrs | shape.AttrConfigurable
+    }
+    defined := env.realm.DefineGlobalProperty(atom, word.Undefined, attrs, 0, NoEpoch) else err {
+        return Fault(env, err)
+    }
+    if defined.IsNone() {
+        return ThrowNamed(env, ErrorKind.TypeError, atom, " cannot be declared")
+    }
+    if replace {
+        InvalidateGlobalIcForAtom(env, env.realm.Id(), atom)
+    }
+    return word.Undefined
+}
+
+// Steps 3-10. Lexical conflicts take precedence over property errors.
+// GlobalObject cells are internal, so checking a property never calls JS.
+CheckGlobalDecls(env: mut Env, fp: u64, x: &Exited): word.Value {
+    var refused: ?u32 = none
     var i: int = 0
     for {
-        e := GlobalDeclAt(env, fp, x, i) else {
-            return none
+        e := GlobalDeclAt(&*env, fp, x, i) else {
+            break
         }
         i += 1
         if IsLexicalDecl(e.kind) {
-            // 3.a-d. HasLexicalDeclaration, or HasRestrictedGlobalProperty (a global `var` or function of an earlier
-            // script is a non-configurable property, so it refuses the name).
             if !env.realm.CanDeclareScriptLexical(e.atom) {
-                return some(e.atom)
+                return ThrowNamed(env, ErrorKind.SyntaxError, e.atom, " has already been declared")
             }
-        } else if env.realm.GetGlobalBinding(e.atom).binding == exotic.GlobalBindingKind.ScriptLexical {
-            // 4.a. If HasLexicalDeclaration(name) is true, throw a SyntaxError exception.
-            return some(e.atom)
+        } else if env.realm.GlobalObject().ScriptScope().Lookup(e.atom).IsSome() {
+            return ThrowNamed(env, ErrorKind.SyntaxError, e.atom, " has already been declared")
+        } else if !CanDeclareGlobal(&*env, e.atom, e.kind == lumen.GlobalDeclFunction) {
+            refused = some(e.atom)
         }
     }
+    if atom := refused {
+        return ThrowNamed(env, ErrorKind.TypeError, atom, " cannot be declared")
+    }
+    return word.Undefined
 }
 
 // True for a `let` or `const` entry (the script scope's), false for a `var` or function (the global object's).
@@ -141,14 +177,17 @@ GlobalDeclAt(env: &Env, fp: u64, x: &Exited, i: int): ?GlobalDecl {
     return some(GlobalDecl(atom: atom, kind: blob[at + 4]))
 }
 
-// ECMA-262 15.4.5 MethodDefinitionEvaluation's `get` and `set` forms (sec-runtime-semantics-methoddefinitionevaluation)
-// steps 7 and 8: defines the accessor half of the DefineGetter or DefineSetter of `x` (`o, key, fn, flags`), keeping
-// the other half when the property already is an accessor (a descriptor with only [[Get]] or [[Set]], 10.1.6.3).
-DefineAccessorAt(env: mut Env, fp: u64, x: &Exited, getter: bool): word.Value {
-    o := In(&*env, fp, x, 0)
-    if !word.IsObject(o) {
+// ECMA-262 15.4.5 MethodDefinitionEvaluation (sec-runtime-semantics-methoddefinitionevaluation)
+// A method, getter or setter is installed using DefinePropertyOrThrow.
+// In particular a computed static name can collide with the class's
+// non-configurable prototype property.
+DefineMethodAt(env: mut Env, fp: u64, x: &Exited): word.Value {
+    if !word.IsObject(In(&*env, fp, x, 0)) {
         return InternalIn(env)
     }
+    // 1-6. Lumen has already evaluated the key. Both operands stay in
+    // their live frame slots through MakeMethod and key conversion.
+    SetClosureHomeObject(env, In(&*env, fp, x, 2), In(&*env, fp, x, 0))
     key := ToPropertyKey(env, In(&*env, fp, x, 1))
     if word.IsSentinel(key) {
         return key
@@ -156,27 +195,29 @@ DefineAccessorAt(env: mut Env, fp: u64, x: &Exited, getter: bool): word.Value {
     k := KeyOf(env, key) else err {
         return Fault(env, err)
     }
-    o_now := In(&*env, fp, x, 0)
-    f := In(&*env, fp, x, 2)
-    // ECMA-262 15.4.5 MakeMethod: bind [[HomeObject]] on getter/setter closure for `super`.
-    if word.IsObject(f) {
-        SetClosureHomeObject(env, f, o_now)
-    }
-    enumerable := (x.ins.operands[3].val & Cast[i64](lumen.DefineEnumerable)) != 0
+    enumerable := (x.ins.operands[3].val & Cast[u32](lumen.DefineEnumerable)) != 0
     shown: u8 = if enumerable { shape.AttrEnumerable } else { 0 }
-    half := if getter { DescGet } else { DescSet }
-    f_live := In(&*env, fp, x, 2)
-    d := PropertyDescriptor(
-        present: half | DescEnumerable | DescConfigurable,
-        attrs: shape.AttrConfigurable | shown,
-        value: word.Undefined,
-        get: if getter { f_live } else { word.Undefined },
-        set: if getter { word.Undefined } else { f_live },
-    )
-    // The object is read again from its register: ToPropertyKey / MakeMethod may have collected.
-    r := DefineOwnProperty(env, word.RefIndex(In(&*env, fp, x, 0)), k, &d)
+    f := In(&*env, fp, x, 2)
+    // 7. A half descriptor preserves the other half of an existing accessor.
+    var desc := DataDescriptor(f, shape.AttrWritable | shape.AttrConfigurable | shown)
+    if x.ins.op != ops.Op.DefineMethod {
+        getter := x.ins.op == ops.Op.DefineGetter
+        half := if getter { DescGet } else { DescSet }
+        desc = PropertyDescriptor(
+            present: half | DescEnumerable | DescConfigurable,
+            attrs: shape.AttrConfigurable | shown,
+            value: word.Undefined,
+            get: if getter { f } else { word.Undefined },
+            set: if getter { word.Undefined } else { f },
+        )
+    }
+    // 8. Propagate an abrupt completion before checking the success flag.
+    r := DefineOwnProperty(env, word.RefIndex(In(&*env, fp, x, 0)), k, &desc)
     if word.IsSentinel(r) {
         return r
+    }
+    if r == word.False {
+        return ThrowIn(env, ErrorKind.TypeError, "Cannot define method on a non-configurable property")
     }
     return word.Undefined
 }

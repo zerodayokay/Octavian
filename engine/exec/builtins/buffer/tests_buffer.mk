@@ -556,6 +556,17 @@ BodyArrayBufferOps(env: mut runtime.Env, a: &Arena, sys: &System, ck: mut string
     // Shrink to 3 -> bytes 3..5 discarded; grow to 8 -> bytes 3..7 must be 0.
     ck.That(CallAb(env, "resize", rab, &[word.BoxInt32(3)]) == word.Undefined)
     ck.That(CallAb(env, "get byteLength", rab, &None) == word.BoxInt32(3))
+    // A resizable buffer may retain storage past its current length. Reject a
+    // partial request in either direction without touching its valid prefix.
+    idx := word.RefIndex(rab)
+    var probe: [2]u8 = [1, 1]
+    ck.That(!ReadArrayBufferSlice(&*env, idx, 2, mut probe))
+    ck.That(probe[0] == 1 && probe[1] == 1)
+    ck.That(!WriteArrayBufferSlice(&*env, idx, 2, probe[..]))
+    ck.That(MoveArrayBufferBytes(&*env, idx, 0, 2, 2) == word.Exc)
+    ck.That(CopyBufferBytes(&*env, idx, 2, idx, 0, 2) == word.Exc)
+    ck.That(ReadArrayBufferSlice(&*env, idx, 1, mut probe))
+    ck.That(probe[0] == 11 && probe[1] == 12)
     ck.That(CallAb(env, "resize", rab, &[word.BoxInt32(8)]) == word.Undefined)
     ck.That(CallAb(env, "get byteLength", rab, &None) == word.BoxInt32(8))
     ck.That(CallDv(env, "getUint8", dv, &[word.BoxInt32(0)]) == word.BoxInt32(10))
@@ -865,12 +876,13 @@ BodyDataViewBoundsAndResizable(env: mut runtime.Env, a: &Arena, sys: &System, ck
     ck.That(ThrewRange(env, CallDv(env, "getUint32", dv_auto, &[word.BoxInt32(5)])))
     ck.That(ThrewRange(env, CallDv(env, "getUint8", dv_auto, &[word.BoxInt32(8)])))
 
-    // Shrink buffer to 3: BOTH dv_auto (offset 4 > 3) and dv_fixed (offset 2 + 4 > 3) become OOB (TypeError)!
+    // Shrinking past both views zeros their exposed ranges. Access still throws.
     _ = CallAb(env, "resize", rab, &[word.BoxInt32(3)])
-    ck.That(ThrewType(env, CallDv(env, "get byteLength", dv_auto, &None)))
-    ck.That(ThrewType(env, CallDv(env, "get byteOffset", dv_auto, &None)))
+    ck.That(CallDv(env, "get byteLength", dv_auto, &None) == word.BoxInt32(0))
+    ck.That(CallDv(env, "get byteOffset", dv_auto, &None) == word.BoxInt32(0))
     ck.That(ThrewType(env, CallDv(env, "getUint8", dv_auto, &[word.BoxInt32(0)])))
-    ck.That(ThrewType(env, CallDv(env, "get byteLength", dv_fixed, &None)))
+    ck.That(CallDv(env, "get byteLength", dv_fixed, &None) == word.BoxInt32(0))
+    ck.That(CallDv(env, "get byteOffset", dv_fixed, &None) == word.BoxInt32(0))
     ck.That(ThrewType(env, CallDv(env, "getUint8", dv_fixed, &[word.BoxInt32(0)])))
     // `.buffer` still works on OOB / detached DataView!
     ck.That(CallDv(env, "get buffer", dv_auto, &None) == rab)
@@ -889,8 +901,9 @@ BodyDataViewBoundsAndResizable(env: mut runtime.Env, a: &Arena, sys: &System, ck
     _ = SetProp(env, det_vo, "valueOf", cb_det)
     // Detach during DataView(rab, 0, det_vo) -> TypeError.
     ck.That(ThrewType(env, NewDv(env, &[rab, word.BoxInt32(0), det_vo])))
-    // Post-detach, byteLength/byteOffset/get/set throw TypeError; out-of-bounds ToIndex still runs first.
-    ck.That(ThrewType(env, CallDv(env, "get byteLength", dv_auto, &None)))
+    // Detached metadata is zero. ToIndex still runs before checking a data access.
+    ck.That(CallDv(env, "get byteLength", dv_auto, &None) == word.BoxInt32(0))
+    ck.That(CallDv(env, "get byteOffset", dv_auto, &None) == word.BoxInt32(0))
     ck.That(ThrewType(env, CallDv(env, "getUint8", dv_auto, &[word.BoxInt32(0)])))
     ck.That(ThrewRange(env, CallDv(env, "getUint8", dv_auto, &[word.BoxInt32(-1)])))
 

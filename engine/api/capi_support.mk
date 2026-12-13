@@ -395,24 +395,6 @@ export Inside.ValueKind(mut self, w: word.Value): i32 {
     return -1
 }
 
-/// Evaluates classic script `src` and clears any pending exception if terminated.
-export Inside.EvalScript(mut self, name: str, src: str): EvalError!word.Value {
-    var sc := self.a.Sub() else {
-        fail OutOfMemory
-    }
-    defer sc.Free()
-    res := runtime.ScriptEvaluation(mut self.env, &self.code, &sc, name, src) else err {
-        match err {
-            runtime.ScriptTerminated {
-                self.env.s.agent_cx.pending = word.Undefined
-            }
-            _ {}
-        }
-        fail err
-    }
-    return res
-}
-
 /// Invokes JS callable `f` with `this_val` and `args`, mapping EXC/TERM to `EvalError`.
 export Inside.CallValue(mut self, f: word.Value, this_val: word.Value, args: []word.Value): EvalError!word.Value {
     res := runtime.Call(mut self.env, f, this_val, args)

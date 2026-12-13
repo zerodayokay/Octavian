@@ -1,5 +1,5 @@
 // Why: Implements the `--inspect` and `--inspect-brk` HTTP discovery endpoints and WebSocket Chrome DevTools Protocol server for live script debugging.
-// What: `RunInspectServer`, `RunInspectMode`, and internal `ParseInspectEndpoint`, JSON discovery, and WebSocket CDP session helpers.
+// What: `RunInspectServer`, `InspectEntry`, and internal `ParseInspectEndpoint`, JSON discovery, and WebSocket CDP session helpers.
 // How: Serves `/json` and `/json/list` over `std.http`, admits a single WebSocket client via atomic swap, processes initial `--inspect-brk` handshake messages, and drives `oct_inspector.inspector.CdpSession` with zero `unsafe`.
 
 import octavian
@@ -18,7 +18,7 @@ ParseInspectEndpoint(val: str into run, run: mut RunArgs): bool {
     var last_colon := -1
     bs := val.AsBytes()
     for i in 0..bs.Len() {
-        if bs[i] == 58 {
+        if bs[i] == b':' {
             last_colon = i
         }
     }
@@ -52,23 +52,20 @@ view struct InspectApp {
     port: int
     script_name: str
     script_src: str
-    pause_on_entry: bool
-    lockdown: bool
-    proposals: u32
-    experimental_structs: bool
-    spectre_index_mask: bool
-    nursery_blocks: u32
-    has_seed: bool
-    seed: u64
+    run: &RunArgs
+    cluster: octavian.ClusterOptions
+    opts: octavian.Options
+    gc_count: bool
     claimed: atomic.Atomic[u32]
-    done: &Chan[u32]
+    events: &Chan[OutputEvent]
 }
 
 const NoWsProtocols: []str = []
 
-AllowAnyInspectOrigin(origin: str): bool {
-    _ = origin
-    return true
+// Native clients omit Origin. A browser page must not be able to attach
+// to a local debugger just because the listener uses a loopback address.
+InspectOrigin(origin: str): bool {
+    return origin == "" || origin == "devtools://devtools" || origin == "chrome-devtools://devtools"
 }
 
 /// WebSocket-backed `inspector.CdpSink` sending UTF-8 text frames over `std.websocket.Conn`.
@@ -103,37 +100,6 @@ impl inspector.CdpPauseDriver for WsPauseDriver {
     }
 }
 
-/// Context passed into `octavian.Run` for one attached WebSocket inspector session.
-view struct WsInspectCtx {
-    app: &InspectApp
-    a: &Arena
-    io: Io
-    ws: &websocket.Conn
-    status: atomic.Atomic[u32]
-}
-
-InspectRunBody(e: mut octavian.Engine, sc: &Scope, ctx: &WsInspectCtx into sc) {
-    _ = sc
-    var cl_opts := octavian.ClusterOptions.Default()
-    cl_opts.shared_memory = true
-    cl_opts.lockdown = ctx.app.lockdown
-    cl_opts.proposals = ctx.app.proposals
-    cl_opts.experimental_structs = ctx.app.experimental_structs
-    cl_opts.spectre_index_mask = ctx.app.spectre_index_mask
-    var cl := e.NewCluster(ctx.a, cl_opts) else {
-        // relaxed; pairs with single-threaded read after octavian.Run returns in HandleInspectHttp
-        ctx.status.Store(StatusIndex(ExitStatus.Usage), atomic.Relaxed)
-        return
-    }
-    seed: ?u64 = if ctx.app.has_seed { some(ctx.app.seed) } else { none }
-    var c := ctx
-    _ = cl.Enter(&*e, ctx.a, seed, mut c, InspectRunInside) else {
-        // relaxed; pairs with single-threaded read after octavian.Run returns in HandleInspectHttp
-        ctx.status.Store(StatusIndex(ExitStatus.Usage), atomic.Relaxed)
-    }
-    cl.Close(e)
-}
-
 /// Checks whether a pre-run handshake CDP message signals readiness to start executing user code.
 IsHandshakeStartMethod(a: &Arena, raw_json: str): (start: bool, clear_brk: bool) {
     var sc := a.Sub() else { return (start: false, clear_brk: false) }
@@ -150,41 +116,31 @@ IsHandshakeStartMethod(a: &Arena, raw_json: str): (start: bool, clear_brk: bool)
     return (start: false, clear_brk: false)
 }
 
-InspectRunInside(w: mut octavian.Inside, ctx_ref: mut &WsInspectCtx) {
-    ctx := *ctx_ref
-    var sess := inspector.CdpSession.New(ctx.a, 1)
-    sess.dbg.SetPauseOnEntry(ctx.app.pause_on_entry)
-    var ws_sink := WsCdpSink(ws: ctx.ws, io: ctx.io)
-    var ws_drv := WsPauseDriver(ws: ctx.ws, io: ctx.io)
-
-    rec := sess.CompileScript(w, ctx.app.script_name, ctx.app.script_src, mut ws_sink) else err {
-        f := octavian.FailureOf(err)
-        st := if f == octavian.Failure.ThrewParse { ExitStatus.Syntax } else { ExitStatus.Uncaught }
-        // relaxed; pairs with single-threaded read after octavian.Run returns in HandleInspectHttp
-        ctx.status.Store(StatusIndex(st), atomic.Relaxed)
-        return
+InspectEntry(w: mut octavian.Inside, job: &RunJob, ws: &websocket.Conn, is_mod: bool): ExitStatus {
+    a := job.out.arena
+    io := job.out.io
+    var sess := inspector.CdpSession.New(a, 1)
+    defer sess.ReleaseAllRemoteObjects(w.EnvMut())
+    sess.dbg.SetPauseOnEntry(job.run.inspect_brk)
+    var sink := WsCdpSink(ws: ws, io: io)
+    var driver := WsPauseDriver(ws: ws, io: io)
+    id: ?u32 = if is_mod { some(octavian.FsEntryId) } else { none }
+    rec := sess.CompileScript(w, job.name, job.src, id, mut sink) else err {
+        FlushOutput(w, job.out)
+        return ReportFailure(w, job.out, err)
     }
 
-    // Under `--inspect-brk`, process initial DevTools handshake frames (`Debugger.enable`,
-    // `Debugger.setBreakpointByUrl`, etc.) until `Runtime.runIfWaitingForDebugger` or `Debugger.resume`.
-    if ctx.app.pause_on_entry {
+    // Closing the transport while waiting is not permission to run.
+    if job.run.inspect_brk {
         for {
-            var ma := ctx.a.Sub() else { break }
-            msg := ctx.ws.Recv(&ma, ctx.io) else {
-                ma.Free()
-                break
+            var ma := a.Sub() else { return ExitStatus.Usage }
+            defer ma.Free()
+            text := driver.NextPauseMessage(&ma) else {
+                job.out.Error("octavian: debugger disconnected before the script started\n")
+                return ExitStatus.Usage
             }
-            if msg.kind != websocket.Kind.Text {
-                ma.Free()
-                continue
-            }
-            text := str.From(msg.data) else {
-                ma.Free()
-                continue
-            }
-            sess.HandleMessage(w, text, mut ws_sink)
+            sess.HandleMessage(w, text, mut sink)
             hs := IsHandshakeStartMethod(&ma, text)
-            ma.Free()
             if hs.start {
                 if hs.clear_brk {
                     sess.dbg.SetPauseOnEntry(false)
@@ -193,28 +149,11 @@ InspectRunInside(w: mut octavian.Inside, ctx_ref: mut &WsInspectCtx) {
             }
         }
     }
-
-    var exit_st := ExitStatus.Ok
-    _ = sess.RunCompiledScript(w, &rec, mut ws_sink, mut ws_drv) else err {
-        f := octavian.FailureOf(err)
-        exit_st = match f {
-            .ThrewParse { ExitStatus.Syntax }
-            .Terminated { ExitStatus.Timeout }
-            _ { ExitStatus.Uncaught }
-        }
+    _ = sess.RunCompiledScript(w, &rec, mut sink, mut driver) else err {
+        FlushOutput(w, job.out)
+        return ReportFailure(w, job.out, err)
     }
-    if exit_st == ExitStatus.Ok {
-        w.MicrotaskCheckpoint() else err {
-            f := octavian.FailureOf(err)
-            exit_st = match f {
-                .Terminated { ExitStatus.Timeout }
-                _ { ExitStatus.Uncaught }
-            }
-        }
-    }
-    sess.ReleaseAllRemoteObjects(w.EnvMut())
-    // relaxed; pairs with single-threaded read after octavian.Run returns in HandleInspectHttp
-    ctx.status.Store(StatusIndex(exit_st), atomic.Relaxed)
+    return ExitStatus.Ok
 }
 
 WriteJsonReply(res: mut http.Response, body: str): http.Error!void {
@@ -294,10 +233,10 @@ HandleInspectHttp(
     link: &http.Link,
 ): http.Error!void {
     if req.path == "/json/version" {
-        try WriteJsonReply(
-            res,
-            "{\"Browser\":\"Octavian/0.9.0\",\"Protocol-Version\":\"1.3\"}",
-        )
+        body := a.Fmt("{{\"Browser\":\"Octavian/{v}\",\"Protocol-Version\":\"1.3\"}}", (v: octavian.Version)) else {
+            fail http.Status(code: 500)
+        }
+        try WriteJsonReply(res, body)
         return
     }
     if req.path == "/json" || req.path == "/json/list" {
@@ -319,31 +258,19 @@ HandleInspectHttp(
             c.claimed.Store(0, atomic.Release)
             fail http.Status(code: 400)
         }
-        ws := websocket.Accept(c.heap, io, req, taken, NoWsProtocols, AllowAnyInspectOrigin) else {
+        ws := websocket.Accept(c.heap, io, req, taken, NoWsProtocols, InspectOrigin) else {
             taken.Abandon()
             // release; pairs with the acq_rel Swap above so a non-WebSocket request never locks out DevTools
             c.claimed.Store(0, atomic.Release)
             fail http.Status(code: 400)
         }
-        var opts := octavian.Options.Default()
-        opts.nursery_blocks = c.nursery_blocks
-        ctx := WsInspectCtx(
-            app: c,
-            a: a,
-            io: io,
-            ws: &ws,
-            status: atomic.Atomic[u32].New(StatusIndex(ExitStatus.Ok)),
-        )
-        octavian.Run[&WsInspectCtx](a, io, opts, &ctx, InspectRunBody) else {
-            // relaxed; pairs with the load immediately below on the same goroutine
-            ctx.status.Store(StatusIndex(ExitStatus.Usage), atomic.Relaxed)
-        }
-        // relaxed; pairs with the stores in InspectRunBody/InspectRunInside before octavian.Run returns
-        code := ctx.status.Load(atomic.Relaxed)
+        out := ScriptOutput(arena: a, io: io, sys: none, events: some(c.events))
+        status := RunEntry(&out, c.heap, c.run, c.script_name, c.script_src, c.cluster, c.opts, c.gc_count, some(&ws))
         ws.Close(io, 1000, "done") else {
             ws.Abandon()
         }
-        _ = c.done.Send(io, code) else {}
+        event := OutputEvent(bytes: [0; OutputChunkBytes], len: 0, error_stream: false, finished: true, status: status)
+        _ = c.events.Send(io, event) else {}
         return
     }
     res.Status(404)
@@ -357,18 +284,12 @@ ServeInspectTask(io: Io, h: &Heap, l: &net.Listener, app: &InspectApp) {
 
 /// Starts the HTTP + WebSocket CDP inspector server, sends the bound port on `bound_port` (if given),
 /// runs one attached DevTools debugging session to completion, and returns the script's `ExitStatus`.
-export RunInspectServer(
-    sys: &System,
-    host: str,
-    port: u16,
-    script_name: str,
-    script_src: str,
-    pause_on_entry: bool,
-    cluster: octavian.ClusterOptions,
-    opts: octavian.Options,
-    seed: ?u64,
-    bound_port: ?&Chan[int],
+RunInspectServer(
+    sys: &System, run: &RunArgs, script_name: str, script_src: str,
+    cluster: octavian.ClusterOptions, opts: octavian.Options, gc_count: bool, bound_port: ?&Chan[int],
 ): ExitStatus {
+    host := run.inspect_host
+    port := run.inspect_port
     addr := sys.arena.Fmt("{h}:{p}", (h: host, p: port)) else {
         return ExitStatus.Usage
     }
@@ -386,58 +307,31 @@ export RunInspectServer(
             (h: host, p: actual_port),
         ) else {}
     }
-    var done := Chan[u32].New(sys.heap.Alloc(), 1) else {
+    var err := sys.Stderr()
+    err.Flush() else {}
+    var events := Chan[OutputEvent].New(sys.heap.Alloc(), 1) else {
         return ExitStatus.Usage
     }
-    has_seed := seed.IsSome()
-    seed_val := seed else { u64(0) }
     app := InspectApp(
         heap: sys.heap,
         host: host,
         port: actual_port,
         script_name: script_name,
         script_src: script_src,
-        pause_on_entry: pause_on_entry,
-        lockdown: cluster.lockdown,
-        proposals: cluster.proposals,
-        experimental_structs: cluster.experimental_structs,
-        spectre_index_mask: cluster.spectre_index_mask,
-        nursery_blocks: opts.nursery_blocks,
-        has_seed: has_seed,
-        seed: seed_val,
+        run: run,
+        cluster: cluster,
+        opts: opts,
+        gc_count: gc_count,
         claimed: atomic.Atomic[u32].New(0),
-        done: &done,
+        events: &events,
     )
-    var code: u32 = StatusIndex(ExitStatus.Ok)
+    var status := ExitStatus.Usage
     scope sc := sys.io.Scope() {
         sc.go ServeInspectTask(sys.io, sys.heap, &l, &app)
-        code = done.Recv(sys.io) else { StatusIndex(ExitStatus.Ok) }
+        status = ReceiveOutput(sys, &events)
         sc.Cancel()
     }
-    done.Close()
-    done.FreeEmpty(sys.heap.Alloc())
-    return StatusOf(code)
-}
-
-/// Entry point invoked by `RunMode` when `--inspect` or `--inspect-brk` is passed on the CLI.
-export RunInspectMode(
-    sys: &System,
-    run: &RunArgs,
-    cluster: octavian.ClusterOptions,
-    opts: octavian.Options,
-    name: str,
-    src: str,
-): ExitStatus {
-    return RunInspectServer(
-        sys,
-        run.inspect_host,
-        run.inspect_port,
-        name,
-        src,
-        run.inspect_brk,
-        cluster,
-        opts,
-        run.seed,
-        none,
-    )
+    events.Close()
+    events.FreeEmpty(sys.heap.Alloc())
+    return status
 }

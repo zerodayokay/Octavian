@@ -52,12 +52,11 @@ BridgeRealmNewBody(ctx: mut InsideCtx, arg: InsideCallArg): i32 {
     var origin_key: u32 = 0
     var host_data: u64 = 0
     if PtrAddr(arg.ptr_arg) != 0 {
-        if !ValidAlignedPtr(arg.ptr_arg, 4) { return StInvalidArgument }
-        sz := ReadAt[u32](arg.ptr_arg, 0)
-        if sz < 4 { return StInvalidArgument }
-        if sz > 16 { return StVersion }
-        if sz >= 8 { origin_key = ReadAt[u32](arg.ptr_arg, 4) }
-        if sz >= 16 && ValidAlignedPtr(arg.ptr_arg, 8) { host_data = ReadAt[u64](arg.ptr_arg, 8) }
+        if !ValidAlignedPtr(arg.ptr_arg, 8) { return StInvalidArgument }
+        layout := LayoutStatus(ReadAt[u32](arg.ptr_arg, 0), RealmOptionsSize)
+        if layout != StOk { return layout }
+        origin_key = ReadAt[u32](arg.ptr_arg, 4)
+        host_data = ReadAt[u64](arg.ptr_arg, 8)
     }
     if ctx.tables.realms.Len() >= MaxHandleTokens { return StOutOfMemory }
     rid := ctx.w.CreateSecondaryRealmFull() else err { return EvalErrToStatus(ctx, err) }
@@ -277,7 +276,7 @@ BridgeCleanUpAfterRunningScriptBody(ctx: mut InsideCtx, arg: InsideCallArg): i32
         _ = ctx.w.SwitchRealm(1)
         prev_addr := PushCallbackInsideAddr(ctx)
         defer RelU64(&GCallbackInsideAddr, prev_addr)
-        ctx.w.DrainMicrotasks() else err { return EvalErrToStatus(ctx, err) }
+        ctx.w.MicrotaskCheckpoint() else err { return EvalErrToStatus(ctx, err) }
     }
     return StOk
 }
@@ -451,16 +450,21 @@ BridgeDeserialize(agent_ptr: *u8, realm_ptr: *u8, bytes: *u8, len: uint, flags: 
 }
 
 BridgeImageCaptureBody(ctx: mut InsideCtx, arg: InsideCallArg): i32 {
-    if arg.u64_arg2 == 0 { return StInvalidArgument }
-    // IG3: refuse capture when JS frames or microtasks are pending.
-    if !ctx.w.VmStackEmpty() || ctx.w.HasPendingMicrotasks() { return StInvalidArgument }
-    var hdr: [16]u8 = [
-        0x4F, 0x43, 0x54, 0x49, // "OCTI"
-        1, 0, 0, 0,             // version = 1
-        Trunc[u8](arg.u64_arg), 0, 0, 0,
-        16, 0, 0, 0, // header bytes = 16
-    ]
-    return CallWriterFn(arg.u64_arg2, arg.ptr_arg, SliceDataPtr(&hdr), 16)
+    if arg.u64_arg != 0 || arg.u64_arg2 == 0 { return StInvalidArgument }
+    if !ctx.w.VmStackEmpty() || ctx.w.HasPendingMicrotasks() { return StBusy }
+    // C function pointers, native classes and other realms have no portable representation.
+    if ctx.tables.realms.Len() != 1 || ctx.tables.host_fns.Len() != 0 || ctx.tables.classes.Len() != 0 {
+        return StUnsupported
+    }
+    var sc := ctx.tables.a.Sub() else { return StOutOfMemory }
+    defer sc.Free()
+    image := ctx.w.CaptureSnapshot(&sc) else err {
+        return match err {
+            OutOfMemory { StOutOfMemory }
+            _ { StUnsupported }
+        }
+    }
+    return CallWriterFn(arg.u64_arg2, arg.ptr_arg, SliceDataPtr(image), Cast[uint](image.Len()))
 }
 
 BridgeImageCapture(agent_ptr: *u8, flags: u32, writer: *u8, ctx_ptr: *u8): i32 {
@@ -700,4 +704,26 @@ BridgeAllocTrackingBody(ctx: mut InsideCtx, arg: InsideCallArg): i32 {
 
 BridgeAllocTracking(agent_ptr: *u8, enable: u8): i32 {
     return WithInside(agent_ptr, u64(enable), NullPtr(), BridgeAllocTrackingBody)
+}
+
+const NsPerTraceMicrosecond: u64 = 1000
+
+BridgeAgentTraceCountersBody(ctx: mut InsideCtx, arg: InsideCallArg): i32 {
+    var sc := ctx.tables.a.Sub() else { return StOutOfMemory }
+    defer sc.Free()
+    stats := ctx.w.AgentStatsSnapshot()
+    // Use logical engine and agent ids so samples can be concatenated without exposing addresses.
+    engine := FindEngineIdx(VoidFromAddr(AcqU64(&GActiveEngineTokenAddr)))
+    payload := sc.Fmt(
+        "{{\"traceEvents\":[{{\"name\":\"octavian.agent\",\"cat\":\"octavian\",\"ph\":\"C\",\"ts\":{ts},\"pid\":{engine},\"tid\":{agent},\"args\":{{\"collections\":{gc},\"externalBuffers\":{ext},\"pendingMicrotasks\":{jobs},\"nativeClasses\":{classes}}}}}]}}",
+        (ts: octavian.MonotonicNowNs() / NsPerTraceMicrosecond, engine: engine, agent: ctx.agent_gen, gc: stats.collections,
+            ext: stats.live_ext_buffers, jobs: stats.pending_microtasks, classes: stats.native_classes),
+    ) else { return StOutOfMemory }
+    bytes := payload.AsBytes()
+    return CallWriterFn(arg.u64_arg, arg.ptr_arg, SliceDataPtr(bytes), Cast[uint](bytes.Len()))
+}
+
+BridgeAgentTraceCounters(agent_ptr: *u8, writer: *u8, ctx_ptr: *u8): i32 {
+    if PtrAddr(writer) == 0 { return StInvalidArgument }
+    return WithInside(agent_ptr, PtrAddr(writer), ctx_ptr, BridgeAgentTraceCountersBody)
 }

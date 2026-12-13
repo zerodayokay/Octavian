@@ -8,7 +8,7 @@
 //   - `MaxEngineClusters >= 64` (64 simultaneous Compact clusters in a single `Engine`).
 //   - `ClusterOptions.jsx` (`JsxMode.Automatic` + custom `import_source: "velox"`),
 //                `Inside.SetJsxOptions` / `Inside.JsxOptions`, offline `CompileToLuma`, `VerifyLuma`,
-//                `Inside.EvalLuma`, `Inside.LoadLumaModule`, `HostModuleKindLuma`, ES module cache hit,
+//                `Inside.EvalLuma`, `Inside.LoadLumaModule`, `HostModuleKind.Luma`, ES module cache hit,
 //                and G1 panic-free adversarial fuzzing.
 
 import oct_exec.agents
@@ -248,21 +248,20 @@ Wave0HostLoad(
     ctx: u64,
     env: mut runtime.Env,
     module_id: u32,
-    out_source: mut List[u8],
-    out_kind: mut u8,
+    payload: mut HostModuleSource,
 ): HostModuleStatus {
     _ = host
     _ = ctx
     var src: str = ""
     if module_id == 201 {
         src = VeloxJsxRuntimeSrc
-        *out_kind = HostModuleKindJs
+        payload.kind = HostModuleKind.Js
     } else if module_id == 202 {
         src = CounterTsSrc
-        *out_kind = HostModuleKindTs
+        payload.kind = HostModuleKind.Ts
     } else if module_id == 203 {
         src = ViewTsxSrc
-        *out_kind = HostModuleKindTsx
+        payload.kind = HostModuleKind.Tsx
     } else if module_id == 204 {
         // Precompile on demand inside loader using `CompileToLuma` so zero raw pointers are needed!
         var sc := env.scratch.Sub() else { return HostModuleStatus.Unsupported }
@@ -270,13 +269,13 @@ Wave0HostLoad(
         luma := CompileToLuma(&sc, "cached.ts", "export const magic: number = 1337; export function triple(x: number): number { return x * 3; }", true, JsxOptions.Default()) else {
             return HostModuleStatus.Unsupported
         }
-        out_source.Extend(luma) else { return HostModuleStatus.Unsupported }
-        *out_kind = HostModuleKindLuma
+        payload.bytes.Extend(luma) else { return HostModuleStatus.Unsupported }
+        payload.kind = HostModuleKind.Luma
         return HostModuleStatus.Ok
     } else {
         return HostModuleStatus.Unsupported
     }
-    out_source.Extend(src.AsBytes()) else { return HostModuleStatus.Unsupported }
+    payload.bytes.Extend(src.AsBytes()) else { return HostModuleStatus.Unsupported }
     return HostModuleStatus.Ok
 }
 
@@ -329,6 +328,11 @@ globalThis.appMap.set("alpha", 11);
 globalThis.appMap.set(42, "forty-two");
 globalThis.appMap.set(globalThis.keyObj, 999);
 globalThis.appSet = new Set(["red", "green", 7]);
+globalThis.appEntries = appMap.entries();
+appEntries.next();
+// The cursor is the sole remaining reference to this Set.
+globalThis.appValues = new Set([10, 11, 12]).values();
+appValues.next();
 
 globalThis.dictObj = { a: 1, b: 2, c: 3, d: 4 };
 delete globalThis.dictObj.a;
@@ -357,7 +361,11 @@ const ok6 = symHolder[Symbol.for("ag.wave0.shared")] === 77 && symHolder[privSym
 appMap.set("beta", 22);
 dictObj.f = 60;
 const ok7 = appMap.get("beta") === 22 && appMap.size === 4 && dictObj.f === 60;
-(ok1 && ok2 && ok3 && ok4 && ok5 && ok6 && ok7) ? 1 : 0;
+const first = appEntries.next().value;
+const cursorOk = first[0] === 42 && first[1] === "forty-two" && appEntries.next().value[0] === keyObj &&
+    appEntries.next().value[0] === "beta" && appEntries.next().done &&
+    appValues.next().value === 11 && appValues.next().value === 12 && appValues.next().done;
+(ok1 && ok2 && ok3 && ok4 && ok5 && ok6 && ok7 && cursorOk) ? 1 : 0;
 """
 
 struct Wave0Ctx {
@@ -390,7 +398,7 @@ EngineTestAppSnapBasic(e: mut Engine, sc: &Scope, ctx: &Wave0Ctx into sc) {
         p.Check(false)
         return
     }
-    // Deterministic BLAKE3-authenticated capture.
+    // Deterministic capture with a BLAKE3 checksum.
     p.Check(simd.Equal(snap1, snap2))
 
     info := VerifyAppSnapshot(snap1, opts) else {
@@ -939,7 +947,7 @@ BodyTestJsxAndLuma(w: mut Inside, p_ref: mut &Wave0Probe) {
     export const single = <div id="hero">hi</div>;
     export const frag = <><p>one</p><p>two</p></>;
     """
-    ns_tsx := w.EvalModule("hero.tsx", tsx_src) else {
+    ns_tsx := w.EvalModule("hero.tsx", tsx_src, 0) else {
         p.Check(false)
         return
     }
@@ -991,7 +999,7 @@ BodyTestJsxAndLuma(w: mut Inside, p_ref: mut &Wave0Probe) {
     }
     p.Check(mod_hdr.magic == LumaMagic && mod_hdr.is_module && mod_hdr.module_section_bytes > 0)
 
-    luma_ns := w.LoadLumaModule("widget.tsx", mod_luma) else {
+    luma_ns := w.LoadLumaModule(mod_luma, 0) else {
         p.Check(false)
         return
     }
@@ -1007,7 +1015,7 @@ BodyTestJsxAndLuma(w: mut Inside, p_ref: mut &Wave0Probe) {
     }
     p.Check(word.IsInt32(luma_mod_ok) && word.UnboxInt32(luma_mod_ok) == 1)
 
-    // 4. `HostModuleKindLuma` via `HostModuleHooks` (`./cached.luma`).
+    // 4. `HostModuleKind.Luma` via `HostModuleHooks` (`./cached.luma`).
     host_luma_ns := w.ImportModule("./cached.luma") else {
         p.Check(false)
         return
@@ -1052,7 +1060,7 @@ BodyTestJsxAndLuma(w: mut Inside, p_ref: mut &Wave0Probe) {
     p.Check(rej_empty)
 
     var rej_wrong_kind := false
-    _ = w.LoadLumaModule("wrong.js", scr_luma_1) else {
+    _ = w.LoadLumaModule(scr_luma_1, 0) else {
         rej_wrong_kind = true
         word.Undefined
     }
@@ -1074,7 +1082,7 @@ BodyTestJsxAndLuma(w: mut Inside, p_ref: mut &Wave0Probe) {
     corrupt.CopyFrom(mod_luma)
     corrupt[mod_luma.Len() - 1] ^= 0x55
     var rej_cksum := false
-    _ = w.LoadLumaModule("bad.tsx", corrupt[..]) else {
+    _ = w.LoadLumaModule(corrupt[..], 0) else {
         rej_cksum = true
         word.Undefined
     }

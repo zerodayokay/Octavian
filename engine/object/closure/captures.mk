@@ -80,6 +80,24 @@ export NewCaptureList(h: mut elements.ObjectHeap, words: []word.Value): vm.Error
     return idx
 }
 
+/// Allocate a traced list before creating its entries. Undefined slots
+/// are safe to walk during collection. Fill them with barriered stores.
+export EmptyCaptureList(h: mut elements.ObjectHeap, n: u32): vm.Error!u32 {
+    size := CaptureListBytes(n)
+    idx := try h.Alloc(size, CaptureListLayout, 0)
+    if !h.StoreRaw64(idx, size, OffCaptureListCount, u64(n)) {
+        fail vm.RangeError
+    }
+    var j: u32 = 0
+    for j < n {
+        if !h.InitValue(idx, size, CaptureListOffset(j), word.Undefined) {
+            fail vm.RangeError
+        }
+        j = j +% 1
+    }
+    return idx
+}
+
 /// Returns capture list `list`'s word count.
 export CaptureListLen(h: &elements.ObjectHeap, list: u32): u32 {
     return h.LoadU32(list, OffCaptureListWords, OffCaptureListCount)

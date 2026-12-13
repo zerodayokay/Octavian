@@ -1,6 +1,6 @@
 // Why: Temporal rounding, balancing, totaling, and zoned date-time arithmetic require exact rational and I128 math without f64 drift.
 //
-// What: BalancedTimeDuration, NegateRoundingMode, RoundNumberToIncrement, RoundNumberToIncrementAsIfPositive, RoundTemporalInstant, BalanceTimeDuration, RationalPartsToF64, RoundRelativeDuration, TotalRelativeDuration, AddZonedDateTime, ZonedDiffRaw, RoundZonedRelativeDuration, TotalZonedRelativeDuration, and RoundYearMonthDifference.
+// What: BalancedTimeDuration, NegateRoundingMode, RoundNumberToIncrement, RoundNumberToIncrementAsIfPositive, RoundTemporalInstant, BalanceTimeDuration, RationalPartsToF64, RoundRelativeDuration, TotalRelativeDuration, AddZonedDateTime, InternalDuration, RoundZonedRelativeDuration, TotalZonedRelativeDuration, and RoundYearMonthDifference.
 //
 // How: Implements all 9 ECMA-Temporal rounding modes in I128 and converts final exact rationals to correctly rounded IEEE-754 f64 using bit-exact integer arithmetic.
 
@@ -491,13 +491,6 @@ export AddISODateTimeAndDuration(iso_dt: ISODateTime, d: &DurationRecord): ?ISOD
     return some(res)
 }
 
-/// Computes exact `I128` epoch nanoseconds for `ISODateTime` after adding `d` (`AddISODateTimeAndDuration`), or `none` on overflow.
-AddDurationEpochNs(iso_dt: ISODateTime, d: &DurationRecord): ?num.I128 {
-    end_dt := AddISODateTimeAndDuration(iso_dt, d) else { return none }
-    ns := GetUTCEpochNanoseconds(end_dt) else { return none }
-    return some(ns)
-}
-
 /// Adds `n` units of `unit` (`Year`, `Month`, or `Week`) to `d` in `iso8601` and verifies `ISODateWithinLimits`.
 AddSingleCalendarUnit(d: ISODate, unit: TemporalUnit, n: i64): ?ISODate {
     return match unit {
@@ -506,6 +499,27 @@ AddSingleCalendarUnit(d: ISODate, unit: TemporalUnit, n: i64): ?ISODate {
         .Week { ISODateAdd(d, 0, 0, n, 0, TemporalOverflow.Constrain) }
         _ { none }
     }
+}
+
+RoundFixedDuration(total: num.I128, largest: TemporalUnit, smallest: TemporalUnit, inc: u64, mode: RoundingMode): ?DurationRecord {
+    if !IsValidTimeDuration(total) {
+        return none
+    }
+    rounded := if smallest == TemporalUnit.Day {
+        step := num.I128.FromU64(inc).MulI64(NsPerDay) else { return none }
+        RoundNumberToIncrement(total, step, mode) else { return none }
+    } else {
+        RoundTimeDurationToIncrement(total, inc, smallest, mode) else { return none }
+    }
+    if !IsValidTimeDuration(rounded) {
+        return none
+    }
+    bal := BalanceTimeDuration(rounded, largest) else { return none }
+    out := DurationFromBalanced(0, 0, 0, &bal)
+    if !IsValidDuration(&out) {
+        return none
+    }
+    return some(out)
 }
 
 // Temporal 7.5.24 RoundRelativeDuration (sec-temporal-roundrelativeduration)
@@ -518,56 +532,21 @@ export RoundRelativeDuration(
     inc: u64,
     mode: RoundingMode,
 ): ?DurationRecord {
-    // 1. Fast path: no calendar units (years, months, weeks == 0) and largest/smallest <= Day.
-    no_cal := d.years.IsZero() && d.months.IsZero() && d.weeks.IsZero()
-    if no_cal && u8(largest_unit) >= u8(TemporalUnit.Day) && u8(smallest_unit) >= u8(TemporalUnit.Day) {
-        total_ns := DurationToTotalTimeNs(d) else { return none }
-        var rounded := total_ns
-        if smallest_unit == TemporalUnit.Day {
-            inc_ns := num.I128.FromU64(inc).MulI64(NsPerDay) else { return none }
-            rounded = RoundNumberToIncrement(total_ns, inc_ns, mode) else { return none }
-        } else {
-            rounded = RoundTimeDurationToIncrement(total_ns, inc, smallest_unit, mode) else { return none }
-        }
-        if !IsValidTimeDuration(rounded) {
-            return none
-        }
-        bal := BalanceTimeDuration(rounded, largest_unit) else { return none }
-        out := DurationFromBalanced(0, 0, 0, &bal)
-        if !IsValidDuration(&out) {
-            return none
-        }
-        return some(out)
-    }
-
-    // 2. Without relativeTo: disallowed whenever calendar units exist or smallestUnit/largestUnit is a calendar unit.
+    // 1. Without a reference, every day is exactly 24 hours.
     iso_dt := rel_opt else {
-        if !no_cal || IsDateUnit(smallest_unit) || u8(largest_unit) <= u8(TemporalUnit.Week) {
+        if !d.years.IsZero() || !d.months.IsZero() || !d.weeks.IsZero() || u8(largest_unit) < u8(TemporalUnit.Day) {
             return none
         }
-        time_ns := DurationToTimeNs(d) else { return none }
-        rounded := RoundTimeDurationToIncrement(time_ns, inc, smallest_unit, mode) else { return none }
-        if !IsValidTimeDuration(rounded) {
-            return none
-        }
-        bal_unit := if IsTimeUnit(largest_unit) { largest_unit } else { TemporalUnit.Hour }
-        bal := BalanceTimeDuration(rounded, bal_unit) else { return none }
-        out := DurationRecord(
-            years: d.years,
-            months: d.months,
-            weeks: d.weeks,
-            days: d.days.Add(bal.days) else { return none },
-            hours: bal.hours,
-            minutes: bal.minutes,
-            seconds: bal.seconds,
-            milliseconds: bal.milliseconds,
-            microseconds: bal.microseconds,
-            nanoseconds: bal.nanoseconds,
-        )
-        if !IsValidDuration(&out) {
-            return none
-        }
-        return some(out)
+        total_ns := DurationToTotalTimeNs(d) else { return none }
+        return RoundFixedDuration(total_ns, largest_unit, smallest_unit, inc, mode)
+    }
+    // 2. An equal pair needs no conversion. The first representable
+    // plain date has a midnight outside the date-time limits.
+    if DurationSign(d) == 0 {
+        return some(ZeroDurationRecord())
+    }
+    if !ISODateTimeWithinLimits(iso_dt) {
+        return none
     }
 
     // 3. Relative to a PlainDate / PlainDateTime (`iso_dt`).
@@ -575,74 +554,20 @@ export RoundRelativeDuration(
     end_dt := AddISODateTimeAndDuration(iso_dt, d) else { return none }
     end_ns := GetUTCEpochNanoseconds(end_dt) else { return none }
     diff_ns := end_ns.Sub(start_ns) else { return none }
-    sign := diff_ns.Sign()
 
-    // 3a. Target unit <= Day (`largest_unit >= Day` and `smallest_unit >= Day`): purely day/time difference.
-    if u8(largest_unit) >= u8(TemporalUnit.Day) && u8(smallest_unit) >= u8(TemporalUnit.Day) {
-        if !IsValidTimeDuration(diff_ns) {
-            return none
-        }
-        var rounded := diff_ns
-        if smallest_unit == TemporalUnit.Day {
-            inc_ns := num.I128.FromU64(inc).MulI64(NsPerDay) else { return none }
-            rounded = RoundNumberToIncrement(diff_ns, inc_ns, mode) else { return none }
-        } else {
-            rounded = RoundTimeDurationToIncrement(diff_ns, inc, smallest_unit, mode) else { return none }
-        }
-        if !IsValidTimeDuration(rounded) {
-            return none
-        }
-        bal := BalanceTimeDuration(rounded, largest_unit) else { return none }
-        out := DurationFromBalanced(0, 0, 0, &bal)
-        if !IsValidDuration(&out) {
-            return none
-        }
-        return some(out)
+    // 3a. Round an elapsed amount as 24-hour days and time units.
+    if u8(largest_unit) >= u8(TemporalUnit.Day) {
+        return RoundFixedDuration(diff_ns, largest_unit, smallest_unit, inc, mode)
     }
 
-    // 3b. Calendar smallestUnit (`Year`, `Month`, or `Week`): NudgeToCalendarUnit.
-    if smallest_unit == TemporalUnit.Year || smallest_unit == TemporalUnit.Month || smallest_unit == TemporalUnit.Week {
-        if sign == 0 {
-            return some(ZeroDurationRecord())
-        }
-        diff := DifferenceISODateTime(iso_dt, end_dt, smallest_unit) else { return none }
-        whole: i64 = match smallest_unit {
-            .Year { diff.years }
-            .Month { diff.months }
-            _ { diff.weeks }
-        }
-        inc_i64 := Trunc[i64](inc)
-        r1 := (whole / inc_i64) * inc_i64
-        r2 := r1 + Cast[i64](sign) * inc_i64
-        d1 := AddSingleCalendarUnit(iso_dt.date, smallest_unit, r1) else { return none }
-        d2 := AddSingleCalendarUnit(iso_dt.date, smallest_unit, r2) else { return none }
-        ns1 := GetUTCEpochNanoseconds(ISODateTime(date: d1, time: iso_dt.time)) else { return none }
-        ns2 := GetUTCEpochNanoseconds(ISODateTime(date: d2, time: iso_dt.time)) else { return none }
-        span := (ns2.Sub(ns1) else { return none }).Abs() else { return none }
-        if span.IsZero() {
-            return none
-        }
-        rem := (end_ns.Sub(ns1) else { return none }).Abs() else { return none }
-        two_rem := rem.Add(rem) else { return none }
-        cmp_half := two_rem.Cmp(span)
-        q_abs := r1 / inc_i64
-        q_is_odd := (q_abs % 2) != 0
-        chosen_date := if ShouldStepUp(cmp_half, q_is_odd, sign, mode, false) { d2 } else { d1 }
-        if !ISODateTimeWithinLimits(ISODateTime(date: chosen_date, time: iso_dt.time)) {
-            return none
-        }
-        final_cal := CalendarISODateUntil(iso_dt.date, chosen_date, largest_unit)
-        bal0 := BalancedTimeDuration(days: num.I128.FromI64(final_cal.days), hours: num.I128Zero, minutes: num.I128Zero, seconds: num.I128Zero, milliseconds: num.I128Zero, microseconds: num.I128Zero, nanoseconds: num.I128Zero)
-        out := DurationFromBalanced(final_cal.years, final_cal.months, final_cal.weeks, &bal0)
-        if !IsValidDuration(&out) {
-            return none
-        }
-        return some(out)
+    // 3b. Keep larger fields when rounding a calendar remainder.
+    diff_cal := DifferenceISODateTime(iso_dt, end_dt, largest_unit) else { return none }
+    if u8(smallest_unit) <= u8(TemporalUnit.Week) {
+        return NudgeToCalendarUnit(iso_dt, none, start_ns, end_ns, &diff_cal, largest_unit, smallest_unit, inc, mode)
     }
 
     // 3c. Calendar largestUnit (`Year`, `Month`, or `Week`) with `Day` or time smallestUnit.
     // Round the remainder days+time after calendar units, then re-difference from iso_dt to capture month/week rollovers.
-    diff_cal := DifferenceISODateTime(iso_dt, end_dt, largest_unit) else { return none }
     cal_base_date := ISODateAddRaw(iso_dt.date, diff_cal.years, diff_cal.months, diff_cal.weeks, 0, TemporalOverflow.Constrain) else {
         return none
     }
@@ -693,6 +618,12 @@ export TotalRelativeDuration(d: &DurationRecord, rel_opt: ?ISODateTime, unit: Te
         return some(RationalI128ToF64(total_ns, num.I128.FromI64(unit_ns)))
     }
 
+    if DurationSign(d) == 0 {
+        return some(0.0)
+    }
+    if !ISODateTimeWithinLimits(iso_dt) {
+        return none
+    }
     start_ns := GetUTCEpochNanoseconds(iso_dt) else { return none }
     end_dt := AddISODateTimeAndDuration(iso_dt, d) else { return none }
     end_ns := GetUTCEpochNanoseconds(end_dt) else { return none }
@@ -766,8 +697,8 @@ export AddZonedDateTime(
     return some(res)
 }
 
-/// Raw result of `DifferenceZonedDateTimeRaw`.
-export struct ZonedDiffRaw {
+/// Calendar difference and exact time remainder before rounding or balancing.
+export struct InternalDuration {
     export years: i64
     export months: i64
     export weeks: i64
@@ -782,13 +713,13 @@ export DifferenceZonedDateTimeRaw(
     ns2: num.I128,
     tz: &TimeZoneInfo,
     largest_unit: TemporalUnit,
-): ?ZonedDiffRaw {
+): ?InternalDuration {
     if ns1.Eq(&ns2) {
-        return some(ZonedDiffRaw(years: 0, months: 0, weeks: 0, days: 0, time_ns: num.I128Zero))
+        return some(InternalDuration(years: 0, months: 0, weeks: 0, days: 0, time_ns: num.I128Zero))
     }
     if IsTimeUnit(largest_unit) {
         diff_ns := ns2.Sub(ns1) else { return none }
-        return some(ZonedDiffRaw(years: 0, months: 0, weeks: 0, days: 0, time_ns: diff_ns))
+        return some(InternalDuration(years: 0, months: 0, weeks: 0, days: 0, time_ns: diff_ns))
     }
     sign := ns2.Cmp(ns1)
     off1 := GetTimeZoneOffsetNanoseconds(tz, ns1) else { return none }
@@ -796,23 +727,31 @@ export DifferenceZonedDateTimeRaw(
     dt1 := GetISODateTimeFor(ns1, off1) else { return none }
     dt2 := GetISODateTimeFor(ns2, off2) else { return none }
 
-    for adj in 0..5 {
-        target_date := BalanceISODate(dt2.date.year, Cast[i64](dt2.date.month), Cast[i64](dt2.date.day) - Cast[i64](sign) * Cast[i64](adj))
-        dd := CalendarISODateUntil(dt1.date, target_date, largest_unit)
-        if (sign > 0 && (dd.years < 0 || dd.months < 0 || dd.weeks < 0 || dd.days < 0)) || (sign < 0 && (dd.years > 0 || dd.months > 0 || dd.weeks > 0 || dd.days > 0)) {
-            return some(ZonedDiffRaw(years: 0, months: 0, weeks: 0, days: 0, time_ns: ns2.Sub(ns1) else { return none }))
-        }
-        var mid_ns := ns1
-        if dd.years != 0 || dd.months != 0 || dd.weeks != 0 || dd.days != 0 {
-            cand_date := ISODateAddRaw(dt1.date, dd.years, dd.months, dd.weeks, dd.days, TemporalOverflow.Constrain) else { return none }
-            mid_ns = GetEpochNanosecondsFor(tz, ISODateTime(date: cand_date, time: dt1.time), TemporalDisambiguation.Compatible) else { return none }
-        }
-        if (sign > 0 && mid_ns.Cmp(ns2) <= 0) || (sign < 0 && mid_ns.Cmp(ns2) >= 0) {
-            t_ns := ns2.Sub(mid_ns) else { return none }
-            return some(ZonedDiffRaw(years: dd.years, months: dd.months, weeks: dd.weeks, days: dd.days, time_ns: t_ns))
-        }
+    // 4. No calendar boundary is crossed on the same local date.
+    if CompareISODate(dt1.date, dt2.date) == 0 {
+        elapsed := ns2.Sub(ns1) else { return none }
+        return some(InternalDuration(years: 0, months: 0, weeks: 0, days: 0, time_ns: elapsed))
     }
-    return some(ZonedDiffRaw(years: 0, months: 0, weeks: 0, days: 0, time_ns: ns2.Sub(ns1) else { return none }))
+
+    // 5-11. Adjust the wall date before resolving an instant. Resolving
+    // the unadjusted date first can overshoot the supported epoch range.
+    // The extra forward correction covers an entire skipped civil day.
+    correction_limit := if sign > 0 { 2 } else { 1 }
+    var correction := if CompareTimeRecord(dt2.time, dt1.time) == -sign { 1 } else { 0 }
+    for correction <= correction_limit {
+        day := Cast[i64](dt2.date.day) - Cast[i64](sign) * Cast[i64](correction)
+        date := BalanceISODate(dt2.date.year, Cast[i64](dt2.date.month), day)
+        mid := ISODateTime(date: date, time: dt1.time)
+        mid_ns := GetEpochNanosecondsFor(tz, mid, TemporalDisambiguation.Compatible) else { return none }
+        elapsed := ns2.Sub(mid_ns) else { return none }
+        if elapsed.Sign() != -sign {
+            // 12-15. Only compute the calendar difference for the chosen date.
+            dd := CalendarISODateUntil(dt1.date, date, largest_unit)
+            return some(InternalDuration(years: dd.years, months: dd.months, weeks: dd.weeks, days: dd.days, time_ns: elapsed))
+        }
+        correction += 1
+    }
+    return none
 }
 
 AddUnitOrDays(d: ISODate, unit: TemporalUnit, n: i64): ?ISODate {
@@ -822,7 +761,7 @@ AddUnitOrDays(d: ISODate, unit: TemporalUnit, n: i64): ?ISODate {
     return AddSingleCalendarUnit(d, unit, n)
 }
 
-ZonedDiffToDuration(raw: &ZonedDiffRaw, bal_unit: TemporalUnit): ?DurationRecord {
+DurationFromInternal(raw: &InternalDuration, bal_unit: TemporalUnit): ?DurationRecord {
     bal := BalanceTimeDuration(raw.time_ns, bal_unit) else { return none }
     out := DurationRecord(
         years: num.I128.FromI64(raw.years),
@@ -855,100 +794,26 @@ export RoundZonedRelativeDuration(
 ): ?DurationRecord {
     end_ns := AddZonedDateTime(epoch_ns, tz, d, TemporalOverflow.Constrain, false) else { return none }
     diff_ns := end_ns.Sub(epoch_ns) else { return none }
-    sign := diff_ns.Sign()
+    sign := if diff_ns.Sign() < 0 { -1 } else { 1 }
 
-    // 1. Both largest and smallest are time units -> exact instant arithmetic.
-    if IsTimeUnit(largest_unit) && IsTimeUnit(smallest_unit) {
-        if !IsValidTimeDuration(diff_ns) {
-            return none
-        }
-        rounded := RoundTimeDurationToIncrement(diff_ns, inc, smallest_unit, mode) else { return none }
-        if !IsValidTimeDuration(rounded) {
-            return none
-        }
-        bal := BalanceTimeDuration(rounded, largest_unit) else { return none }
-        out := DurationFromBalanced(0, 0, 0, &bal)
-        if !IsValidDuration(&out) {
-            return none
-        }
-        return some(out)
+    // 1. A time-only difference is independent of the zone.
+    if IsTimeUnit(largest_unit) {
+        return RoundFixedDuration(diff_ns, largest_unit, smallest_unit, inc, mode)
     }
-
+    diff := DifferenceZonedDateTimeRaw(epoch_ns, end_ns, tz, largest_unit) else { return none }
+    if smallest_unit == TemporalUnit.Nanosecond && inc == 1 {
+        return DurationFromInternal(&diff, TemporalUnit.Hour)
+    }
     off0 := GetTimeZoneOffsetNanoseconds(tz, epoch_ns) else { return none }
     dt0 := GetISODateTimeFor(epoch_ns, off0) else { return none }
 
-    // 2. smallestUnit is Year, Month, or Week -> NudgeToCalendarUnit.
-    if smallest_unit == TemporalUnit.Year || smallest_unit == TemporalUnit.Month || smallest_unit == TemporalUnit.Week {
-        if sign == 0 {
-            return some(ZeroDurationRecord())
-        }
-        diff := DifferenceZonedDateTimeRaw(epoch_ns, end_ns, tz, smallest_unit) else { return none }
-        whole: i64 = match smallest_unit {
-            .Year { diff.years }
-            .Month { diff.months }
-            _ { diff.weeks }
-        }
-        inc_i64 := Trunc[i64](inc)
-        r1 := (whole / inc_i64) * inc_i64
-        r2 := r1 + Cast[i64](sign) * inc_i64
-        d1 := AddSingleCalendarUnit(dt0.date, smallest_unit, r1) else { return none }
-        d2 := AddSingleCalendarUnit(dt0.date, smallest_unit, r2) else { return none }
-        ns1 := if r1 == 0 {
-            epoch_ns
-        } else {
-            GetEpochNanosecondsFor(tz, ISODateTime(date: d1, time: dt0.time), TemporalDisambiguation.Compatible) else { return none }
-        }
-        ns2 := GetEpochNanosecondsFor(tz, ISODateTime(date: d2, time: dt0.time), TemporalDisambiguation.Compatible) else { return none }
-        span := (ns2.Sub(ns1) else { return none }).Abs() else { return none }
-        if span.IsZero() {
-            return none
-        }
-        rem := (end_ns.Sub(ns1) else { return none }).Abs() else { return none }
-        two_rem := rem.Add(rem) else { return none }
-        cmp_half := two_rem.Cmp(span)
-        q_abs := r1 / inc_i64
-        q_is_odd := (q_abs % 2) != 0
-        chosen_ns := if ShouldStepUp(cmp_half, q_is_odd, sign, mode, false) { ns2 } else { ns1 }
-        re := DifferenceZonedDateTimeRaw(epoch_ns, chosen_ns, tz, largest_unit) else { return none }
-        return ZonedDiffToDuration(&re, TemporalUnit.Hour)
+    // 2. Days may have different lengths in a zone. Use the same
+    // two calendar boundaries as for years, months and weeks.
+    if IsDateUnit(smallest_unit) {
+        return NudgeToCalendarUnit(dt0, some(tz), epoch_ns, end_ns, &diff, largest_unit, smallest_unit, inc, mode)
     }
 
-    // 3. smallestUnit is Day -> NudgeToDayOrTime on days.
-    if smallest_unit == TemporalUnit.Day {
-        if sign == 0 {
-            return some(ZeroDurationRecord())
-        }
-        diff := DifferenceZonedDateTimeRaw(epoch_ns, end_ns, tz, largest_unit) else { return none }
-        inc_i64 := Trunc[i64](inc)
-        r1 := (diff.days / inc_i64) * inc_i64
-        r2 := r1 + Cast[i64](sign) * inc_i64
-        d1 := ISODateAdd(dt0.date, diff.years, diff.months, diff.weeks, r1, TemporalOverflow.Constrain) else { return none }
-        d2 := ISODateAdd(dt0.date, diff.years, diff.months, diff.weeks, r2, TemporalOverflow.Constrain) else { return none }
-        ns1 := if diff.years == 0 && diff.months == 0 && diff.weeks == 0 && r1 == 0 {
-            epoch_ns
-        } else {
-            GetEpochNanosecondsFor(tz, ISODateTime(date: d1, time: dt0.time), TemporalDisambiguation.Compatible) else { return none }
-        }
-        ns2 := GetEpochNanosecondsFor(tz, ISODateTime(date: d2, time: dt0.time), TemporalDisambiguation.Compatible) else { return none }
-        span := (ns2.Sub(ns1) else { return none }).Abs() else { return none }
-        if span.IsZero() {
-            return none
-        }
-        rem := (end_ns.Sub(ns1) else { return none }).Abs() else { return none }
-        two_rem := rem.Add(rem) else { return none }
-        cmp_half := two_rem.Cmp(span)
-        q_abs := r1 / inc_i64
-        q_is_odd := (q_abs % 2) != 0
-        chosen_ns := if ShouldStepUp(cmp_half, q_is_odd, sign, mode, false) { ns2 } else { ns1 }
-        re := DifferenceZonedDateTimeRaw(epoch_ns, chosen_ns, tz, largest_unit) else { return none }
-        return ZonedDiffToDuration(&re, TemporalUnit.Hour)
-    }
-
-    // 4. largestUnit <= Day and smallestUnit is a time unit.
-    diff := DifferenceZonedDateTimeRaw(epoch_ns, end_ns, tz, largest_unit) else { return none }
-    if diff.time_ns.IsZero() {
-        return ZonedDiffToDuration(&diff, TemporalUnit.Hour)
-    }
+    // 3. The adjacent day boundary is observable even for zero time.
     rounded_t := RoundTimeDurationToIncrement(diff.time_ns, inc, smallest_unit, mode) else { return none }
     cal_date := ISODateAdd(dt0.date, diff.years, diff.months, diff.weeks, diff.days, TemporalOverflow.Constrain) else { return none }
     mid_ns := if diff.years == 0 && diff.months == 0 && diff.weeks == 0 && diff.days == 0 {
@@ -958,14 +823,19 @@ export RoundZonedRelativeDuration(
     }
     next_date := BalanceISODate(cal_date.year, Cast[i64](cal_date.month), Cast[i64](cal_date.day) + Cast[i64](sign))
     next_ns := GetEpochNanosecondsFor(tz, ISODateTime(date: next_date, time: dt0.time), TemporalDisambiguation.Compatible) else { return none }
-    day_span := (next_ns.Sub(mid_ns) else { return none }).Abs() else { return none }
-    abs_rt := rounded_t.Abs() else { return none }
-    if abs_rt.Cmp(day_span) >= 0 {
-        re := DifferenceZonedDateTimeRaw(epoch_ns, next_ns, tz, largest_unit) else { return none }
-        return ZonedDiffToDuration(&re, TemporalUnit.Hour)
+    day_span := next_ns.Sub(mid_ns) else { return none }
+    beyond := rounded_t.Sub(day_span) else { return none }
+    if beyond.Sign() != -sign {
+        // On a short or long day the excess can be a fraction of a unit.
+        // Round that remainder again before balancing into larger units.
+        extra := RoundTimeDurationToIncrement(beyond, inc, smallest_unit, mode) else { return none }
+        fields_after := CalendarISODateUntil(dt0.date, next_date, largest_unit)
+        out := InternalDuration(years: fields_after.years, months: fields_after.months,
+            weeks: fields_after.weeks, days: fields_after.days, time_ns: extra)
+        return DurationFromInternal(&out, TemporalUnit.Hour)
     }
-    adj_diff := ZonedDiffRaw(years: diff.years, months: diff.months, weeks: diff.weeks, days: diff.days, time_ns: rounded_t)
-    return ZonedDiffToDuration(&adj_diff, TemporalUnit.Hour)
+    adj_diff := InternalDuration(years: diff.years, months: diff.months, weeks: diff.weeks, days: diff.days, time_ns: rounded_t)
+    return DurationFromInternal(&adj_diff, TemporalUnit.Hour)
 }
 
 // Temporal 7.5.25 TotalRelativeDuration (ZonedDateTime branch)
@@ -1015,81 +885,28 @@ export TotalZonedRelativeDuration(
     return some(RationalPartsToF64(sign < 0, num.I128.FromI64(whole_abs), rem, span))
 }
 
-/// Computes `PlainYearMonth.until` / `since` difference with exact `Year`/`Month` rounding (`ISOYearMonthWithinLimits`).
-export RoundYearMonthDifference(
-    ym1: ISODate,
-    ym2: ISODate,
-    largest_unit: TemporalUnit,
-    smallest_unit: TemporalUnit,
-    inc: u64,
-    mode: RoundingMode,
+// Temporal 9.5.7 DifferenceTemporalPlainYearMonth (sec-temporal-differencetemporalplainyearmonth)
+RoundYearMonthDifference(
+    ym1: ISODate, ym2: ISODate, largest: TemporalUnit, smallest: TemporalUnit,
+    inc: u64, mode: RoundingMode,
 ): ?DurationRecord {
-    d1 := ISODate(year: ym1.year, month: ym1.month, day: 1)
-    d2 := ISODate(year: ym2.year, month: ym2.month, day: 1)
-    dd := CalendarISODateUntil(d1, d2, largest_unit)
-    if smallest_unit == TemporalUnit.Month && inc == 1 {
-        return some(DurationRecord(
-            years: num.I128.FromI64(dd.years),
-            months: num.I128.FromI64(dd.months),
-            weeks: num.I128Zero,
-            days: num.I128Zero,
-            hours: num.I128Zero,
-            minutes: num.I128Zero,
-            seconds: num.I128Zero,
-            milliseconds: num.I128Zero,
-            microseconds: num.I128Zero,
-            nanoseconds: num.I128Zero,
-        ))
-    }
-    sign := CompareISODate(d2, d1)
-    if sign == 0 {
+    // 6-12. Equal inputs need no date conversion. Otherwise both
+    // first-of-month dates must be representable, including at the limits.
+    if CompareISODate(ym1, ym2) == 0 {
         return some(ZeroDurationRecord())
     }
-    diff := CalendarISODateUntil(d1, d2, smallest_unit)
-    whole: i64 = if smallest_unit == TemporalUnit.Year { diff.years } else { diff.months }
-    inc_i64 := Trunc[i64](inc)
-    r1 := (whole / inc_i64) * inc_i64
-    r2 := r1 + Cast[i64](sign) * inc_i64
-    b1 := if smallest_unit == TemporalUnit.Year {
-        ISODateAddRaw(d1, r1, 0, 0, 0, TemporalOverflow.Constrain) else { return none }
-    } else {
-        ISODateAddRaw(d1, 0, r1, 0, 0, TemporalOverflow.Constrain) else { return none }
-    }
-    b2 := if smallest_unit == TemporalUnit.Year {
-        ISODateAddRaw(d1, r2, 0, 0, 0, TemporalOverflow.Constrain) else { return none }
-    } else {
-        ISODateAddRaw(d1, 0, r2, 0, 0, TemporalOverflow.Constrain) else { return none }
-    }
-    if !ISOYearMonthWithinLimits(b1.year, b1.month) || !ISOYearMonthWithinLimits(b2.year, b2.month) {
+    one := ISODate(year: ym1.year, month: ym1.month, day: 1)
+    two := ISODate(year: ym2.year, month: ym2.month, day: 1)
+    if !ISODateWithinLimits(one) || !ISODateWithinLimits(two) {
         return none
     }
-    ns1 := GetUTCEpochNanoseconds(ISODateTime(date: b1, time: MidnightTimeRecord())) else { return none }
-    ns2 := GetUTCEpochNanoseconds(ISODateTime(date: b2, time: MidnightTimeRecord())) else { return none }
-    end_ns := GetUTCEpochNanoseconds(ISODateTime(date: d2, time: MidnightTimeRecord())) else { return none }
-    span := (ns2.Sub(ns1) else { return none }).Abs() else { return none }
-    if span.IsZero() {
-        return none
+    start := ISODateTime(date: one, time: MidnightTimeRecord())
+    end := ISODateTime(date: two, time: MidnightTimeRecord())
+    diff := DifferenceISODateTime(start, end, largest) else { return none }
+    if smallest == TemporalUnit.Month && inc == 1 {
+        return DurationFromInternal(&diff, TemporalUnit.Hour)
     }
-    rem := (end_ns.Sub(ns1) else { return none }).Abs() else { return none }
-    two_rem := rem.Add(rem) else { return none }
-    cmp_half := two_rem.Cmp(span)
-    q_abs := r1 / inc_i64
-    q_is_odd := (q_abs % 2) != 0
-    chosen := if ShouldStepUp(cmp_half, q_is_odd, sign, mode, false) { b2 } else { b1 }
-    if !ISOYearMonthWithinLimits(chosen.year, chosen.month) {
-        return none
-    }
-    final_cal := CalendarISODateUntil(d1, chosen, largest_unit)
-    return some(DurationRecord(
-        years: num.I128.FromI64(final_cal.years),
-        months: num.I128.FromI64(final_cal.months),
-        weeks: num.I128Zero,
-        days: num.I128Zero,
-        hours: num.I128Zero,
-        minutes: num.I128Zero,
-        seconds: num.I128Zero,
-        milliseconds: num.I128Zero,
-        microseconds: num.I128Zero,
-        nanoseconds: num.I128Zero,
-    ))
+    ns1 := GetUTCEpochNanoseconds(start) else { return none }
+    ns2 := GetUTCEpochNanoseconds(end) else { return none }
+    return NudgeToCalendarUnit(start, none, ns1, ns2, &diff, largest, smallest, inc, mode)
 }

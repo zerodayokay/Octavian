@@ -1,3 +1,7 @@
+// Why: Each agent needs a traced task queue and private state for its active realm.
+// What: JobQueue, its scheduling hooks, pinned roots and microtask checkpoints.
+// How: Enqueue in FIFO order, keep the active callback rooted through reentry and retire it on return.
+
 import ic
 import oct_front.prism.ts
 import oct_heap.cage
@@ -21,10 +25,26 @@ import std.dyn
 /// Also holds the agent-private import-cell table (`A10`), primary-realm intrinsics (`A47`),
 /// per-agent `isolated(f)` identity cache (`A11`), cluster agent/module flags, and strong pinned roots (`L6-08`).
 export view struct JobQueue {
+    // A register hint only. Resuming another generator may replace it.
+    active_gen_reg: u32
+    /// Fixed storage for native and interpreted character loads. Traced by AgentRoots.
+    export ascii_units: [AsciiCount]word.Value
+    frame_plans: [FramePlanSlots]FramePlan
+    builtin_shapes: BuiltinShapes
+    receivers: [ReceiverSites]ReceiverSize
+    record_ctor: RecordConstructor
+    exits: List[ExitRecord]
+    exit_evictions: u32
     jobs: List[word.Value]
-    job_async_ctxs: List[u64]
+    job_meta: List[JobMeta]
     head: int
     draining_host: bool
+    executing: bool
+    /// Diagnostics collected by the opt-in shell console. No live JS references.
+    export console_errors: List[u8]
+    /// Optional host tasks. The host supplies the clock and runs them between checkpoints.
+    export timers: List[HostTimer]
+    export next_timer_id: u64
     dyn_natives: List[DynNativeSlot]
     kept_objects: List[word.Value]
     import_cells: List[ImportCellSlot]
@@ -44,9 +64,6 @@ export view struct JobQueue {
     agents_module_ns: word.Value
     agents_module_ns_pin: ?u32
     oct_agents_build_fn: ?BuildOctAgentsModuleFn
-    host_load_module_fn: ?HostLoadImportedModuleFn
-    host_load_module_ctx: u64
-    host_load_module_calls: u64
     isolated_cache_hits: u64
     isolated_cache_misses: u64
     post_string_bytes_copied: u64
@@ -124,6 +141,12 @@ export view struct JobQueue {
     deferred_promises: List[DeferredPromiseSettle]
     /// Registered `CodeTable` native `fn_index` of `HostBrandSlotGet` (`0` when unset).
     brand_slot_get_fn: u32
+    /// Built-in TypedArray getter function indices in this cluster.
+    export view_getters: ?ViewGetters
+    /// Built-in Map and Set size accessors in this cluster.
+    export size_getters: ?SizeGetters
+    /// Function index for the standard Promise species accessor.
+    export promise_species_getter: ?u32
     /// Registered `CodeTable` native `fn_index` of `HostBrandSlotSet` (`0` when unset).
     brand_slot_set_fn: u32
     /// Slow-path host invocation counter for `HostBrandSlotGet` / `HostBrandSlotSet`.
@@ -150,10 +173,22 @@ export JobQueue.NewWithRegexCache(a: &Arena, cache: mut regex.ProgramCache): Job
 
 JobQueue.NewCore(a: &Arena, cache: ?mut regex.ProgramCache): JobQueue from a, cache {
     return JobQueue(
+        active_gen_reg: 0,
+        ascii_units: [word.Undefined; AsciiCount],
+        frame_plans: [EmptyPlan; FramePlanSlots],
+        builtin_shapes: EmptyBuiltinShapes,
+        receivers: [NoReceiverSize; ReceiverSites],
+        record_ctor: NoRecordConstructor,
+        exits: List[ExitRecord].New(a),
+        exit_evictions: 0,
         jobs: List[word.Value].New(a),
-        job_async_ctxs: List[u64].New(a),
+        job_meta: List[JobMeta].New(a),
         head: 0,
         draining_host: false,
+        executing: false,
+        console_errors: List[u8].New(a),
+        timers: List[HostTimer].New(a),
+        next_timer_id: 1,
         dyn_natives: List[DynNativeSlot].New(a),
         kept_objects: List[word.Value].New(a),
         import_cells: List[ImportCellSlot].New(a),
@@ -173,9 +208,6 @@ JobQueue.NewCore(a: &Arena, cache: ?mut regex.ProgramCache): JobQueue from a, ca
         agents_module_ns: word.Undefined,
         agents_module_ns_pin: none,
         oct_agents_build_fn: none,
-        host_load_module_fn: none,
-        host_load_module_ctx: 0,
-        host_load_module_calls: 0,
         isolated_cache_hits: 0,
         isolated_cache_misses: 0,
         post_string_bytes_copied: 0,
@@ -230,6 +262,9 @@ JobQueue.NewCore(a: &Arena, cache: ?mut regex.ProgramCache): JobQueue from a, ca
         next_promise_logical_id: 1,
         deferred_promises: List[DeferredPromiseSettle].New(a),
         brand_slot_get_fn: 0,
+        view_getters: none,
+        size_getters: none,
+        promise_species_getter: none,
         brand_slot_set_fn: 0,
         brand_slot_slow_calls: 0,
         host_fast: List[HostFastMeta].New(a),
@@ -377,50 +412,6 @@ export JobQueue.SetSelfClosed(mut self, v: bool) {
 /// Reports whether `self.close()` has been invoked on this agent (`L6-08`).
 export JobQueue.SelfClosed(&self): bool {
     return self.self_closed
-}
-
-/// Records script source bytes and maps each compiled function index to `(span_idx, body_id)` (`A10`, `L6-08`).
-export JobQueue.RecordScriptSources(mut self, text: str, fns: []u32, bodies: []u32) {
-    if fns.Len() != bodies.Len() || fns.Len() == 0 {
-        return
-    }
-    start := self.source_bytes.Len()
-    tb := text.AsBytes()
-    for b in tb {
-        self.source_bytes.Push(b) else { return }
-    }
-    span_idx := self.script_spans.Len()
-    self.script_spans.Push(ScriptSpan(start: start, len: tb.Len())) else { return }
-    for i in 0..fns.Len() {
-        self.fn_bodies.Set(fns[i], FnBodyEntry(span_idx: span_idx, body_id: bodies[i])) else {}
-    }
-}
-
-/// Looks up the script source slice and `body_id` for `fn_index`, if compiled via `ScriptEvaluation` (`A10`, `L6-08`).
-export JobQueue.LookupFnBody(&self, fn_index: u32): ?(source: str, body_id: u32) from self {
-    entry := self.fn_bodies.Get(&fn_index) else { return none }
-    spans := self.script_spans.Items()
-    if entry.span_idx < 0 || entry.span_idx >= spans.Len() {
-        return none
-    }
-    sp := spans[entry.span_idx]
-    all := self.source_bytes.Items()
-    if sp.start < 0 || sp.start + sp.len > all.Len() {
-        return none
-    }
-    s := str.From(all[sp.start..(sp.start + sp.len)]) else { return none }
-    return some((source: s, body_id: entry.body_id))
-}
-
-/// Returns the `(span_idx, body_id)` entry for `fn_index` if registered (`L6-08`).
-export JobQueue.FnBodyEntryOf(&self, fn_index: u32): ?FnBodyEntry {
-    v := self.fn_bodies.Get(&fn_index) else { return none }
-    return some(*v)
-}
-
-/// Registers an `(span_idx, body_id)` entry for `fn_index` (e.g. an isolated recompile, `L6-08`).
-export JobQueue.RecordFnBodyEntry(mut self, fn_index: u32, entry: FnBodyEntry) {
-    self.fn_bodies.Set(fn_index, entry) else {}
 }
 
 /// Looks up a remote-compiled `isolated(f)` local `fn_index` keyed by its public closure cell index (`L6-08`).
@@ -662,17 +653,6 @@ export JobQueue.SetOctAgentsBuilder(mut self, f: ?BuildOctAgentsModuleFn) {
     self.oct_agents_build_fn = f
 }
 
-/// Sets the host `HostLoadImportedModule` hook and context word (`06 6.1`, `L6-08`).
-export JobQueue.SetHostLoadImportedModule(mut self, ctx: u64, f: ?HostLoadImportedModuleFn) {
-    self.host_load_module_ctx = ctx
-    self.host_load_module_fn = f
-}
-
-/// Debug counter: how many times `HostLoadImportedModule` was invoked on this agent (`L6-08`).
-export JobQueue.HostLoadModuleCalls(&self): u64 {
-    return self.host_load_module_calls
-}
-
 /// Debug counters for `isolated(f)` identity cache (`A11`, `L6-08`).
 export JobQueue.IsolatedCacheHits(&self): u64 {
     return self.isolated_cache_hits
@@ -827,9 +807,11 @@ export LoadImportCell(env: mut Env, module_id: u32, export_index: u32, fallback_
 
 /// Enqueues `job` after every job already queued; `EnqueueJob` (safepoint.mk) is the engine's route, which also tells
 /// the collector.
-JobQueue.Push(mut self, job: word.Value): OutOfMemory!void {
+JobQueue.Push(mut self, job: word.Value, meta: JobMeta): OutOfMemory!void {
+    // RangeJobs uses a u32 position for every word of a job.
+    if self.jobs.Len() >= MaxQueueEntries { fail OutOfMemory }
     try self.jobs.Push(job)
-    self.job_async_ctxs.Push(0) else {
+    self.job_meta.Push(meta) else {
         // Keep parallel AsyncContext list in lockstep with `jobs` on OOM.
         _ = self.jobs.Pop()
         fail OutOfMemory
@@ -841,21 +823,26 @@ export JobQueue.Len(&self): int {
     return self.jobs.Len() - self.head
 }
 
-/// Pops the next queued microtask job (retaining queue storage until empty) for debug job draining (`L8-15`).
+/// Pops one microtask for a debug turn. FinishJobTurn releases its root after the call.
 export PopNextJob(env: mut Env): ?word.Value {
     if env.jobs.head >= env.jobs.jobs.Len() {
-        env.jobs.jobs.Clear()
-        env.jobs.job_async_ctxs.Clear()
-        env.jobs.head = 0
+        CompactJobs(env)
         return none
     }
-    job := env.jobs.jobs.Items()[env.jobs.head]
+    at := env.jobs.head
+    kind := env.jobs.job_meta.Items()[at].kind
+    if kind == JobKind.Settled || kind == JobKind.AwaitValue {
+        v := if kind == JobKind.Settled { MaterializeReaction(env, at) } else { MaterializeAwait(env, at) }
+        if word.IsSentinel(v) { return none }
+    }
+    job := env.jobs.jobs.Items()[at]
     env.jobs.head += 1
     return some(job)
 }
 
 /// Cleans up per-job `KeptObjects` and `FinalizationRegistry` cleanups at a microtask boundary (`WK5`, `WK6`).
 export FinishJobTurn(env: mut Env) {
+    RetireJob(env, env.jobs.head - 1)
     ClearKeptObjects(env)
     DrainPendingCleanups(env)
 }
@@ -910,7 +897,7 @@ IsFinalizationRegistryJob(env: &Env, v: word.Value): bool {
     if sid < trusted.FirstDynamicShapeId {
         return false
     }
-    return env.ss.GetShape(sid).instance_type == cell.InstanceFinalizationRegistry
+    return env.ss.Table().Ref(sid).Header().instance_type == cell.InstanceFinalizationRegistry
 }
 
 /// Runs the agent's queued jobs in order until the queue is empty, jobs a job enqueues running after it (04 12.3). A
@@ -939,12 +926,24 @@ export DrainJobs(env: mut Env): ScriptError!void {
     }
     ClearKeptObjects(env)
     DrainPendingCleanups(env)
+    // A nested drain owns an independent cache. A throw or termination
+    // releases this drain's copies along with the successful completion.
+    area := if env.jobs.head < env.jobs.jobs.Len() && env.ray.IsSome() && CanQueueAwait(&*env) {
+        TryFrameArea(env.scratch)
+    } else { none }
+    defer {
+        if owned := area { owned.Free() }
+    }
+    var cache: ?RayFrameCache = none
     var none_args: [0]word.Value = []
     for env.jobs.head < env.jobs.jobs.Len() {
+        if TermPending(&*env) { fail ScriptTerminated }
         idx := env.jobs.head
-        job := env.jobs.jobs.Items()[idx]
-        tok := if idx < env.jobs.job_async_ctxs.Len() { env.jobs.job_async_ctxs.Items()[idx] } else { u64(0) }
+        meta := env.jobs.job_meta.Items()[idx]
+        tok := meta.token
         env.jobs.head += 1
+        outer := env.jobs.executing
+        env.jobs.executing = true
         var entered_ctx := false
         var prior_ctx: u64 = 0
         if tok != 0 {
@@ -954,7 +953,23 @@ export DrainJobs(env: mut Env): ScriptError!void {
             }
         }
         var res := word.Undefined
-        if IsFinalizationRegistryJob(&*env, job) {
+        job := env.jobs.jobs.Items()[idx]
+        // Only internal promise operations can tag an entry. User callbacks
+        // still enter through CallFunction. Multi-realm jobs need the native
+        // wrapper to select the owning realm, as do debugger call frames.
+        if meta.kind == JobKind.AwaitValue {
+            if cache.IsNone() {
+                if a := &area { cache = some(RayFrameCache.New(a, true)) }
+            }
+            res = DispatchAwait(env, idx, mut cache)
+            if HeapLost(&*env) { res = word.Term }
+        } else if meta.kind == JobKind.Settled {
+            res = DispatchSettled(env, idx)
+            if HeapLost(&*env) { res = word.Term }
+        } else if meta.kind == JobKind.Reaction && env.realm.SecondaryRealmCount() == 0 && !env.pk.Has(InterruptStepBit) {
+            res = DispatchReaction(env, idx)
+            if HeapLost(&*env) { res = word.Term }
+        } else if IsFinalizationRegistryJob(&*env, job) {
             if f := env.jobs.cleanup_fr {
                 res = f(env, job)
             }
@@ -966,16 +981,24 @@ export DrainJobs(env: mut Env): ScriptError!void {
                 hel.LeaveAsyncContext(prior_ctx)
             }
         }
+        env.jobs.executing = outer
+        threw := res == word.Exc
+        terminated := res == word.Term || TermPending(&*env)
+        RetireJob(env, idx)
         ClearKeptObjects(env)
-        DrainPendingCleanups(env)
-        if res == word.Exc {
-            fail ScriptThrow(phase: Phase.Runtime)
+        // Short native and compiled handlers need never enter Ray or hit
+        // a loop poll. Service pressure here, with the completed job gone
+        // and every outer and queued job still rooted at its current index.
+        if !threw && !terminated {
+            SafepointIfDue(env)
         }
-        if res == word.Term {
+        DrainPendingCleanups(env)
+        if terminated || HeapLost(&*env) {
             fail ScriptTerminated
         }
+        if threw {
+            fail ScriptThrow(phase: Phase.Runtime)
+        }
     }
-    env.jobs.jobs.Clear()
-    env.jobs.job_async_ctxs.Clear()
-    env.jobs.head = 0
+    CompactJobs(env)
 }

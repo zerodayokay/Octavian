@@ -260,6 +260,9 @@ export GetOptionProperty(env: mut runtime.Env, t: &runtime.Temps, opts_slot: u64
     if word.IsUndefined(opts) {
         return word.Undefined
     }
+    if !word.IsObject(opts) {
+        return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Options must be an object or undefined")
+    }
     atom := env.s.InternBytes(env.atoms, prop_name.AsBytes()) else {
         return runtime.InternalIn(env)
     }
@@ -267,15 +270,12 @@ export GetOptionProperty(env: mut runtime.Env, t: &runtime.Temps, opts_slot: u64
 }
 
 // Temporal 13.18 / 13.21 GetTemporalUnitValuedOption (sec-gettemporalunitvaluedoption)
-/// Reads a unit option `prop_name`, validating `allow_date`, `allow_time`, `allow_auto`, and `required`.
-export GetTemporalUnitOption(
+/// Convert a unit name here. Validate its applicability only after reading the other options.
+GetTemporalUnitOption(
     env: mut runtime.Env,
     t: &runtime.Temps,
     opts_slot: u64,
     prop_name: str,
-    allow_date: bool,
-    allow_time: bool,
-    allow_auto: bool,
     required: bool,
 ): ?TemporalUnit {
     raw := GetOptionProperty(env, t, opts_slot, prop_name)
@@ -301,24 +301,39 @@ export GetTemporalUnitOption(
         _ = runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Invalid Temporal unit")
         return none
     }
-    if (allow_date && IsDateUnit(u)) || (allow_time && IsTimeUnit(u)) || (allow_auto && u == TemporalUnit.Auto) {
-        return some(u)
-    }
-    _ = runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Unit is not valid for this Temporal operation")
-    return none
+    return some(u)
 }
 
-// Temporal 13.18 / 13.21 GetTemporalUnitValuedOption (sec-gettemporalunitvaluedoption)
-/// Reads a time-unit option `prop_name` (`hour..nanosecond`, plus optional `"auto"` when `allow_auto == true`).
-export GetTimeUnitOption(
-    env: mut runtime.Env,
-    t: &runtime.Temps,
-    opts_slot: u64,
-    prop_name: str,
-    allow_auto: bool,
-    required: bool,
-): ?TemporalUnit {
-    return GetTemporalUnitOption(env, t, opts_slot, prop_name, false, true, allow_auto, required)
+// Temporal 13.43 GetDifferenceSettings (sec-temporal-getdifferencesettings)
+// All six since/until pairs use a contiguous interval of units. Its
+// finest unit is also the default smallestUnit. A known but inapplicable
+// unit must not hide an abrupt completion from a later getter.
+GetDifferenceSettings(
+    env: mut runtime.Env, t: &runtime.Temps, opts: u64,
+    coarsest: TemporalUnit, finest: TemporalUnit, default_largest: TemporalUnit,
+): ?(largest: TemporalUnit, smallest: TemporalUnit, inc: u64, mode: RoundingMode) {
+    // 2-5. Get and coerce each option in alphabetical order.
+    var largest := GetTemporalUnitOption(env, t, opts, "largestUnit", false) else { return none }
+    inc := GetRoundingIncrementOption(env, t, opts) else { return none }
+    mode := GetRoundingModeOption(env, t, opts, RoundingMode.Trunc) else { return none }
+    var smallest := GetTemporalUnitOption(env, t, opts, "smallestUnit", false) else { return none }
+
+    // 6-14. Resolve the defaults, then require coarsest..largest..smallest..finest.
+    if smallest == TemporalUnit.Unset {
+        smallest = finest
+    }
+    if largest == TemporalUnit.Unset || largest == TemporalUnit.Auto {
+        largest = LargerOfTwoTemporalUnits(default_largest, smallest)
+    }
+    if u8(largest) < u8(coarsest) || u8(smallest) > u8(finest) || u8(largest) > u8(smallest) {
+        _ = runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Invalid units for Temporal difference")
+        return none
+    }
+    // 15-18. The caller applies the sign for since when computing its difference.
+    if !ValidateTemporalRoundingIncrement(env, inc, TimeUnitDividend(smallest), false) {
+        return none
+    }
+    return some((largest: largest, smallest: smallest, inc: inc, mode: mode))
 }
 
 // Temporal 13.25 GetTemporalOverflowOption (sec-temporal-gettemporaloverflowoption)

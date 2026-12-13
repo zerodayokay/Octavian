@@ -139,6 +139,10 @@ ExitRecords.ExitPending(&self, r: &ExitCodeRecord, image: []u8, pc: u32, pending
     if row.is_terminator {
         return none
     }
+    // The only dynamic result of GetPending is the exception value.
+    if ins.op == ops.Op.GetPending && !suspended && ins.operands[1].val == i64(pending) {
+        return some(0)
+    }
     for i in 0..int(ins.operand_count) {
         if row.write_mask == u8(1) << Trunc[u8](i) {
             // Verified write operands are registers.

@@ -5,7 +5,7 @@
 const Package = pkg.Package(
     name: "oct_capi",
     bins: [
-        pkg.Bin(name: "octavianjs", root: "capi", kind: "dynamic"),
+        pkg.Bin(name: "octavianjs", root: "capi", kind: "dynamic", abi: "2"),
         pkg.Bin(name: "octavianjs_static", root: "capi", kind: "static"),
     ],
     deps: [

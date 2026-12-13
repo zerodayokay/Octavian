@@ -445,6 +445,21 @@ S16Body(h: mut elements.ObjectHeap, ck: mut Checks, ss: &shape.ShapeSpace, env: 
         i = i +% 1
     }
     ck.That(made == 2)
+    // S16 skips interning. Repeated additions of even one key must still
+    // reach the dictionary threshold, then stop consuming fresh ids.
+    var last := c
+    for _ in 0..tuning.DictMaxChildren {
+        last = NewObj(h, ck, env)
+        Add(h, ck, ss, env, last, 1, 17)
+    }
+    ck.That(IsDict(&*h, ss, last) && Val(&*h, ss, env, last, 1) == word.BoxInt32(17))
+    before := ss.Table().FreshChildCount(env.root)
+    for _ in 0..tuning.DictMaxChildren {
+        extra := NewObj(h, ck, env)
+        Add(h, ck, ss, env, extra, 1, 3)
+        ck.That(IsDict(&*h, ss, extra) && h.ShapeId(last) == h.ShapeId(extra))
+    }
+    ck.That(before > 0 && ss.Table().FreshChildCount(env.root) == before)
     h.CxMut().stress = 0
     e := NewObj(h, ck, env)
     Add(h, ck, ss, env, e, 1, 1)
@@ -514,4 +529,46 @@ AddGrowing[K: KeySource](
     if (try AddProperty[K](h, ss, agent, keys, obj, key, value, attrs)) != 0 {
         fail vm.RangeError
     }
+}
+
+OverflowBody(h: mut elements.ObjectHeap, ck: mut Checks, ss: &shape.ShapeSpace, env: &Env, sys: &System) {
+    _ = ss
+    _ = sys
+    obj := NewObj(h, ck, env)
+    old_value := word.EncodeObjectUnchecked(NewObj(h, ck, env))
+    start := AllocOverflow(h, 4) else {
+        ck.That(false)
+        return
+    }
+    last := AllocOverflow(h, 16) else {
+        ck.That(false)
+        return
+    }
+    InstallOverflow(h, obj, start, 4) else {
+        ck.That(false)
+        return
+    }
+    start_size := cell.OverflowCellSize(4)
+    ck.That(h.StoreRaw32(start, start_size, cell.OffOverflowHash, 73))
+    ck.That(h.StoreValue(start, start_size, cell.OverflowSlotOffset(0), old_value))
+    ck.That(h.StoreValue(start, start_size, cell.OverflowSlotOffset(2), word.True))
+
+    InstallOverflow(h, obj, last, 16) else {
+        ck.That(false)
+        return
+    }
+    ck.That(OverflowOf(&*h, obj) == last)
+    size := cell.OverflowCellSize(16)
+    ck.That(h.LoadU32(last, size, cell.OffOverflowHash) == 73)
+    ck.That(h.LoadU32(last, size, cell.OffOverflowCap) == 16)
+    for i in 0..16 {
+        expected := if i == 0 { old_value } else if i == 2 { word.True } else { word.Undefined }
+        ck.That(h.LoadValue(last, size, cell.OverflowSlotOffset(Trunc[u32](i))) == expected)
+    }
+}
+
+test "property overflow preserves sparse slots and the object's identity hash" (sys: &System) {
+    var ck := NoChecks
+    WithObjects(sys, SecretA, OverflowBody, mut ck)
+    Assert(ck.failed == 0 && ck.seen > 0)
 }

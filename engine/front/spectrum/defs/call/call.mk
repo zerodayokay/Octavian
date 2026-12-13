@@ -166,3 +166,8 @@ export CallEval(s: mut sem.Sem) {
 export CallEvalSpread(s: mut sem.Sem) {
     defs.StubDef(s, ops.Op.CallEvalSpread, "GenericCallEvalSpread")
 }
+
+/// GetSuperConstructor precedes argument evaluation.
+export LdSuperConstructor(s: mut sem.Sem) {
+    defs.StubDef(s, ops.Op.LdSuperConstructor, "GenericLdSuperConstructor")
+}

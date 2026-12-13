@@ -285,6 +285,27 @@ test "BR6: a carded store is dirtied per line, keeps its barrier, is scanned by 
         seen.ranges.Clear()
         Assert(bctx.ScanRemembered(&c, &bt, mut seen) == 1 && seen.ranges.Len() == 0)
 
+        // One packed copy crosses two boundaries. The first and last
+        // slots of the range occupy only part of the surrounding lines.
+        off := CardLineBytes - RefSlotBytes
+        count := u64(2) + CardLineBytes / RefSlotBytes
+        Assert(bt.FillRaw32Slots(&c, big, BigSize, off, Trunc[u32](count), nur))
+        Assert(FinishRange(&c, mut bt, mut bctx, mut agent_cx, big, BigSize, off, count, true))
+        Assert(bctx.RememberedLen() == 1)
+        Assert(bctx.ScanRemembered(&c, &bt, mut seen) == 1 && seen.ranges.Len() == 2)
+        Assert(seen.ranges.Items()[0] == 0 && seen.ranges.Items()[1] == 3 * CardLineBytes)
+        seen.ranges.Clear()
+        // The same unaligned run as a repeated fill needs the first
+        // and last partial lines too.
+        Assert(FinishFill(&c, mut bt, mut bctx, mut agent_cx, big, BigSize, off, count, true))
+        Assert(bctx.ScanRemembered(&c, &bt, mut seen) == 1 && seen.ranges.Len() == 2)
+        Assert(seen.ranges.Items()[0] == 0 && seen.ranges.Items()[1] == 3 * CardLineBytes)
+        seen.ranges.Clear()
+        Assert(!FinishFill(&c, mut bt, mut bctx, mut agent_cx, big, BigSize, off, count, false))
+        Assert(!FinishRange(&c, mut bt, mut bctx, mut agent_cx, big, BigSize, off, count, false))
+        Assert(!FinishRange(&c, mut bt, mut bctx, mut agent_cx, big, BigSize, BigSize, 1, true))
+        Assert(bctx.ScanRemembered(&c, &bt, mut seen) == 1 && seen.ranges.Len() == 0)
+
         // The rewrite hook moves the cards to the store's new index.
         moved := Cell(BigBlock, 2048)
         Assert(bctx.RekeyCards(big, moved) && bctx.HasCards(moved) && !bctx.HasCards(big))

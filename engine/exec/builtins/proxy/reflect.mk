@@ -22,7 +22,7 @@ const RaCells: u64 = 4
 /// Native implementation of `Reflect.apply(target, thisArgument, argumentsList)`.
 export ReflectApply(env: mut runtime.Env, fp: u64): word.Value {
     // 1. If IsCallable(target) is false, throw a TypeError exception.
-    if !IsCallableValue(env, runtime.Arg(&*env, fp, 0)) {
+    if !runtime.IsCallable(env, runtime.Arg(&*env, fp, 0)) {
         return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Reflect.apply requires a callable target")
     }
     t := runtime.Reserve(env, fp, 3, RaCells) else {

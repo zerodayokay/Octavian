@@ -347,6 +347,9 @@ RegexParser.ParseClassAtomLegacyOrU(mut self): ParseError!(is_char: bool, ch: u3
         fail RegexParseError(kind: RegexErrorKind.TrailingBackslash, pos: pos)
     }
     ec := epk.unit
+    if ec == NamedReferenceLetter && self.NamedReferences() {
+        fail RegexParseError(kind: RegexErrorKind.InvalidEscape, pos: pos)
+    }
     if ec == 0x62 {
         // \b -> BS (U+0008)
         _ = self.cur.Next()

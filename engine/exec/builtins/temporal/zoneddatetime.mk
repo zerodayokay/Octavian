@@ -94,9 +94,8 @@ export TemporalZonedDateTimeFrom(env: mut runtime.Env, fp: u64): word.Value {
 
 ZonedDateTimeFromIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     t.Store(mut *env.vs, ZdtArgSlot, runtime.Arg(&*env, fp, 0))
-    if !GetOptionsObject(env, t, runtime.Arg(&*env, fp, 1), ZdtOptsSlot) {
-        return word.Exc
-    }
+    // Coerce the input before inspecting options, including their type.
+    t.Store(mut *env.vs, ZdtOptsSlot, runtime.Arg(&*env, fp, 1))
     res := ToTemporalZonedDateTime(env, t, ZdtArgSlot, ZdtOptsSlot, true) else { return word.Exc }
     return CreateTemporalZonedDateTime(env, t, res.epoch_ns, &res.tz, res.calendar, word.Undefined, ZdtProtoSlot, ZdtAuxSlot, ZdtBiSlot)
 }
@@ -357,17 +356,17 @@ ZonedDateTimeWithIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Valu
     if month_def && month_raw <= 0 {
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Temporal 'month' must be > 0")
     }
-    var month := Cast[i64](cur_dt.date.month)
-    if month_def || mc_opt.IsSome() {
-        month_opt: ?i64 = if month_def { some(month_raw) } else { none }
-        month = ResolveMonthAndMonthCode(env, month_opt, mc_opt) else { return word.Exc }
-    }
     if !GetOptionsObject(env, t, runtime.Arg(&*env, fp, 1), ZdtOptsSlot) {
         return word.Exc
     }
     disambig := GetTemporalDisambiguationOption(env, t, ZdtOptsSlot) else { return word.Exc }
     off_opt := GetTemporalOffsetOption(env, t, ZdtOptsSlot, TemporalOffsetOption.Prefer) else { return word.Exc }
     overflow := GetTemporalOverflowOption(env, t, ZdtOptsSlot) else { return word.Exc }
+    var month := Cast[i64](cur_dt.date.month)
+    if month_def || mc_opt.IsSome() {
+        month_opt: ?i64 = if month_def { some(month_raw) } else { none }
+        month = ResolveMonthAndMonthCode(env, month_opt, mc_opt) else { return word.Exc }
+    }
 
     iso_d := RegulateISODate(year, month, day, overflow) else {
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Temporal.ZonedDateTime date field out of range")
@@ -471,38 +470,21 @@ DifferenceZonedDateTimeIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps, is_s
     if !GetOptionsObject(env, t, runtime.Arg(&*env, fp, 1), ZdtOptsSlot) {
         return word.Exc
     }
-    // Alphabetical: largestUnit, roundingIncrement, roundingMode, smallestUnit.
-    var largest := GetTemporalUnitOption(env, t, ZdtOptsSlot, "largestUnit", true, true, true, false) else { return word.Exc }
-    inc := GetRoundingIncrementOption(env, t, ZdtOptsSlot) else { return word.Exc }
-    mode := GetRoundingModeOption(env, t, ZdtOptsSlot, RoundingMode.Trunc) else { return word.Exc }
-    var smallest := GetTemporalUnitOption(env, t, ZdtOptsSlot, "smallestUnit", true, true, false, false) else { return word.Exc }
-    if smallest == TemporalUnit.Unset {
-        smallest = TemporalUnit.Nanosecond
-    }
-    if largest == TemporalUnit.Unset || largest == TemporalUnit.Auto {
-        largest = LargerOfTwoTemporalUnits(TemporalUnit.Hour, smallest)
-    }
-    if u8(largest) > u8(smallest) {
-        return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "smallestUnit cannot be larger than largestUnit")
-    }
-    if IsTimeUnit(smallest) {
-        if !ValidateTemporalRoundingIncrement(env, inc, TimeUnitDividend(smallest), false) {
-            return word.Exc
-        }
-    }
-    if !IsTimeUnit(largest) && !TimeZoneEquals(&z1.tz, &z2.tz) {
+    settings := GetDifferenceSettings(env, t, ZdtOptsSlot,
+        TemporalUnit.Year, TemporalUnit.Nanosecond, TemporalUnit.Hour) else { return word.Exc }
+    if !IsTimeUnit(settings.largest) && !TimeZoneEquals(&z1.tz, &z2.tz) {
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Cannot compute calendar/day difference between ZonedDateTimes with different time zones")
     }
-    raw := DifferenceZonedDateTimeRaw(z1.epoch_ns, z2.epoch_ns, &z1.tz, largest) else {
+    raw := DifferenceZonedDateTimeRaw(z1.epoch_ns, z2.epoch_ns, &z1.tz, settings.largest) else {
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "ZonedDateTime difference overflow")
     }
-    bal_unit := if IsTimeUnit(largest) { largest } else { TemporalUnit.Hour }
-    var dur := ZonedDiffToDuration(&raw, bal_unit) else {
+    bal_unit := if IsTimeUnit(settings.largest) { settings.largest } else { TemporalUnit.Hour }
+    var dur := DurationFromInternal(&raw, bal_unit) else {
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "ZonedDateTime difference balance overflow")
     }
-    if smallest != TemporalUnit.Nanosecond || inc != 1 {
-        eff_mode := if is_since { NegateRoundingMode(mode) } else { mode }
-        dur = RoundZonedRelativeDuration(&dur, z1.epoch_ns, &z1.tz, largest, smallest, inc, eff_mode) else {
+    if settings.smallest != TemporalUnit.Nanosecond || settings.inc != 1 {
+        eff_mode := if is_since { NegateRoundingMode(settings.mode) } else { settings.mode }
+        dur = RoundZonedRelativeDuration(&dur, z1.epoch_ns, &z1.tz, settings.largest, settings.smallest, settings.inc, eff_mode) else {
             return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "ZonedDateTime difference rounding out of range")
         }
     }
@@ -571,7 +553,7 @@ ZonedDateTimeRoundIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Val
         // Alphabetical: roundingIncrement, roundingMode, smallestUnit.
         inc = GetRoundingIncrementOption(env, t, ZdtOptsSlot) else { return word.Exc }
         mode = GetRoundingModeOption(env, t, ZdtOptsSlot, RoundingMode.HalfExpand) else { return word.Exc }
-        smallest = GetTemporalUnitOption(env, t, ZdtOptsSlot, "smallestUnit", true, true, false, true) else { return word.Exc }
+        smallest = GetTemporalUnitOption(env, t, ZdtOptsSlot, "smallestUnit", true) else { return word.Exc }
         if smallest != TemporalUnit.Day && !IsTimeUnit(smallest) {
             return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Unit is not valid for ZonedDateTime.prototype.round")
         }
@@ -653,11 +635,11 @@ ZonedDateTimeToStringIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.
     frac := GetFractionalSecondDigitsOption(env, t, ZdtOptsSlot) else { return word.Exc }
     off_disp := GetZonedOffsetDisplayOption(env, t, ZdtOptsSlot) else { return word.Exc }
     mode := GetRoundingModeOption(env, t, ZdtOptsSlot, RoundingMode.Trunc) else { return word.Exc }
-    smallest := GetTimeUnitOption(env, t, ZdtOptsSlot, "smallestUnit", false, false) else { return word.Exc }
-    if smallest == TemporalUnit.Hour {
-        return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "smallestUnit 'hour' is invalid in ZonedDateTime.prototype.toString")
-    }
+    smallest := GetTemporalUnitOption(env, t, ZdtOptsSlot, "smallestUnit", false) else { return word.Exc }
     tz_disp := GetZonedTimeZoneNameOption(env, t, ZdtOptsSlot) else { return word.Exc }
+    if smallest != TemporalUnit.Unset && u8(smallest) < u8(TemporalUnit.Minute) {
+        return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Invalid smallestUnit for Temporal string precision")
+    }
     sp := ResolveSecondsStringPrecision(smallest, frac)
     rounded_ns := RoundTemporalInstant(z.epoch_ns, sp.increment, sp.unit, mode) else {
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "ZonedDateTime rounding overflow")

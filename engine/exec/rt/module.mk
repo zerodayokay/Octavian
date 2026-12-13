@@ -44,3 +44,13 @@ export Rt.GenericDynamicImport(h: mut roots.Heap, vs: mut stack.VmStack, fp: u64
     _ = code
     return NeedsEnv()
 }
+
+/// Exit to the module loader after declaration instantiation.
+export Rt.GenericModuleBody(h: mut roots.Heap, vs: mut stack.VmStack, fp: u64, pc: u32, code: []u8): u64 {
+    _ = h
+    _ = vs
+    _ = fp
+    _ = pc
+    _ = code
+    return NeedsEnv()
+}

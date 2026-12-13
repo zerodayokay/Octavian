@@ -266,6 +266,7 @@ export const OpTable: [OpCount]OpInfo = [
     OpRow(Op.LoadGlobal, "LoadGlobal", [OpSN, OpSN, OpSN, OpSN], 0, OpSN, OpST, OpRead, OpKBoth, OpImm),
     OpRow(Op.StoreGlobal, "StoreGlobal", [OpST, OpSN, OpSN, OpSN], 1, OpSN, OpSN, OpWrite, OpKBoth, OpImm),
     OpRow(Op.LoadIntrinsic, "LoadIntrinsic", [OpSN, OpSN, OpSN, OpSN], 0, OpSN, OpST, OpRead, OpKBoth, OpImm),
+    OpRow(Op.LoadShapePrototype, "LoadShapePrototype", [OpSN, OpSN, OpSN, OpSN], 0, OpSN, OpST, OpRead, OpKBoth, OpImm),
     OpRow(Op.StringLength, "StringLength", [OpSX, OpSN, OpSN, OpSN], 1, OpSN, OpSI, OpRead, OpKBoth, OpNoImm),
     OpRow(Op.StringCodeUnit, "StringCodeUnit", [OpSX, OpSI, OpSN, OpSN], 2, OpSN, OpSI, OpRead, OpKBoth, OpNoImm),
     OpRow(Op.Atomic, "Atomic", [OpSW, OpSW, OpSN, OpSN], 2, OpSY, OpSY, OpWrite, OpKBoth, OpImm),

@@ -187,7 +187,7 @@ test "publish: refused without MK_TIMING, the quiet word, a timed record on that
     Assert(CheckPublish(a, "1", elsewhere, &["qjs"], &good).Must().Must().Has("not the quiet machine"))
     peer := [OneRow(a, "startup", 10.0, 9.0, 11.0, true, some("d8"))]
     Assert(CheckPublish(a, "1", quiet, &["qjs"], &peer).Must().Must().Has("PF4"))
-    // Everything in order: no refusal, and RESULTS.md carries the row.
+    // A complete set of pins allows the local report to include this row.
     Assert(CheckPublish(a, "1", quiet, &["qjs"], &good).Must().IsNone())
     md := ResultsMd(a, quiet, &good).Must()
     Assert(md.Has("Machine: quiet box") && md.Has("| startup | startup | 0.000 ms |"))

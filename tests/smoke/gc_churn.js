@@ -1,8 +1,6 @@
-// Smoke (L-394, L-367): 100,000 iterations of String and object churn; the live set, held in the function's registers
-// and in the objects they name, reads back. By default octavian's moving nursery is off (L-394's interim, H3b Q2: strings
-// take fresh blocks, objects are old); with --nursery=8, and in every octavian_check run, the nursery fills and collects by
-// itself, and the same output must come back.
-// The gate runs it with the moving nursery attached (L-418 (D8)).
+// Why: A small live set must survive sustained allocation pressure.
+// What: Keep strings and every thousandth object across 100,000 iterations.
+// How: Use a fixed nursery and read the retained objects at the end.
 // expect-args: --nursery=8
 // expect-exit: 0
 // expect-stdout: live:99999 7 x99999 450000 100 50000 x50000

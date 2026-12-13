@@ -2,6 +2,55 @@
 
 All notable user-facing changes to Octavian are documented here.
 
+## 0.5.1-prealpha.4
+
+You can now run the standalone builds of Babel and Prettier in the shell. Pre-alpha 3 stopped when Babel looked for `console` and refused to compile the Prettier example. This release also runs the same TypeScript, Acorn and Esprima programs used in the [V8 comparison](https://zerodayokay.github.io/Octavian/benchmarks).
+
+Start with the [manual](https://zerodayokay.github.io/Octavian/). It includes a TypeScript shopping cart, a Wasm import, working Mk and C hosts and diagrams of [execution](https://zerodayokay.github.io/Octavian/architecture), [collection](https://zerodayokay.github.io/Octavian/memory) and [shared memory](https://zerodayokay.github.io/Octavian/concurrency).
+
+### Before upgrading a host
+
+- **Recompile C hosts with the new header and library.** The C ABI is now version 2. The Linux shared library has SONAME `liboctavianjs.so.2`. Initialize option structures to zero and set their `size`. See the [C example](https://zerodayokay.github.io/Octavian/embedding-c).
+- **Use the module's promise.** `oct_eval_module` starts evaluation and returns its promise. Drain jobs and inspect settlement, including for top-level `await`. The separate compile, link and evaluate handles are gone.
+- **Rebuild cached code and images.** LUMA now carries Lumen format version 4. The old LUMN format is gone. `oct_image_capture` writes snapshot bytes that a new agent can restore through its options. See [caches and snapshots](https://zerodayokay.github.io/Octavian/snapshots).
+- **Check Mk bindings.** Use `PinValue`, `PinnedValue`, `ReplacePinnedValue` and `ReleasePin` for strong roots. `Cluster.EnterWithHooksAndTimeout` keeps module and host callbacks installed while enforcing a time limit. See the [Mk host](https://zerodayokay.github.io/Octavian/embedding-mk) and [deadline guide](https://zerodayokay.github.io/Octavian/host).
+
+### Changes you can see from JavaScript
+
+- Typed array and DataView operations recheck bounds when user code can resize or detach a buffer. Float16 conversion tests cover all 65,536 bit patterns.
+- Bound functions, proxies and large argument lists keep their inputs alive across collections. Private fields and accessors survive object moves. Direct `eval` sees the correct parameter and loop bindings.
+- Static and dynamic imports agree on relative paths. A rejection in a cycle of asynchronous modules reaches the importer. The shell reports an entry module that never settles.
+- The shell exposes `console.log`, `info`, `debug`, `warn`, `error` and `assert`. A failed string conversion no longer leaves a partial output line. The debugger uses the same module loader, deadlines and output path as an ordinary run.
+- When a generator hits the stack limit, the caller can retry. An interrupted `await` rejects its promise and queued async generator requests settle in order. A failed global read or write in a catch handler now preserves the original `RangeError`.
+
+### Time and memory
+
+We built both versions with Mk 0.11.1 and ran ten alternating pairs on a Ryzen 7 9800X3D with 64 GiB on Windows 11. Each row shows the previous release first. Acorn measures a batch in a running shell. The other rows include process startup.
+
+| Workload | Time in ms | Speedup | Peak working set in MiB |
+| --- | ---: | ---: | ---: |
+| Acorn, 4,096 parses | 1,163.80 → 186.30 | 6.25× | 72.20 → 50.40 |
+| Async generator, 30,000 records | 345.50 → 40.25 | 8.58× | 57.85 → 17.87 |
+| Promise jobs | 324.22 → 45.01 | 7.20× | 68.44 → 21.30 |
+| Load TypeScript and transpile one function | 46,447.07 → 433.66 | 107.10× | 694.07 → 241.92 |
+| Array batches | 933.75 → 25.16 | 37.12× | 49.48 → 29.66 |
+| Mk host, 1,024 source requests | 27.29 → 23.89 | 1.14× | 43.39 → 21.06 |
+
+[All release measurements](https://zerodayokay.github.io/Octavian/changes) include peak memory, sample ranges and links to the programs.
+
+In a separate [comparison with V8 16.1.149](https://zerodayokay.github.io/Octavian/benchmarks), Octavian led by more than 5% on **40 of 62 programs**. Another 4 were within 5% and V8 led on 18. Octavian's peak working set was lower on 59.
+
+- Acorn still took 194.50 ms in Octavian and 10.00 ms in V8 for 4,096 parses. V8 also loaded each of the five libraries faster.
+- Keeping eight reads pending took 41.09 ms in Octavian and 29.66 ms in V8. In a [separate queue-depth test](https://zerodayokay.github.io/Octavian/benchmarks#pending-reads), asking for all 30,000 records up front took 55.03 ms in Octavian and 472.19 ms in V8. Those extra rows don't count toward the main score.
+
+The [measurement guide](https://zerodayokay.github.io/Octavian/measurement-guide) includes the build flags, input hashes, CPU checks and raw samples.
+
+### Language coverage and limits
+
+The default [Test262 run](https://zerodayokay.github.io/Octavian/conformance) passed 92,422 cases, failed 2,685 and skipped 4,316. None crashed or timed out. Of the failures, 2,662 are in `intl402`. The other 23 exercise the optional `Function.caller` extension. On the same non-Intl scope as pre-alpha 3, **2,855 formerly failing cases now pass**.
+
+This is a prerelease for x86-64 Windows and Linux. Source builds use [Mk 0.11.1](https://github.com/zerodayokay/Mk-Lang/releases/tag/v0.11.1). Keep untrusted code in a [separate restricted process](https://zerodayokay.github.io/Octavian/security).
+
 ## 0.5.1-prealpha.3
 
 Source builds now require [Mk 0.11.1](https://github.com/zerodayokay/Mk-Lang/releases/tag/v0.11.1). The workspace and both release builds use the same pinned compiler revision.

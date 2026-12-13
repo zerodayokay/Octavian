@@ -3,7 +3,7 @@ import std.simd
 
 // Portable `"VXTS"` v1 TypeScript `TypeSummary` binary codec, transitive helper collector,
 // and offline `VxTypeSummaryIndex` / `VxTypeResolver`.
-// Zero `unsafe`, 100% G1 panic-free on arbitrary untrusted binary payloads.
+// Validate the binary layout before constructing the index.
 
 const VxtsMagicByteV: u8 = 0x56
 const VxtsMagicByteX: u8 = 0x58
@@ -231,7 +231,7 @@ VxtsValidateHeader(cur: mut VxtsReader): VxtsError!(decls: int, imports: int, re
     return (decls: dc, imports: ic, reexports: rc)
 }
 
-/// Validates untrusted `"VXTS"` v1 TypeSummary bytes without allocating (100% G1 panic-free).
+/// Validates untrusted `"VXTS"` v1 TypeSummary bytes without allocating.
 export ValidateVxtsBytes(data: []u8): bool {
     _ = ValidateVxtsChecked(data) else {
         return false
@@ -336,7 +336,7 @@ export EncodeVxts(a: &Arena, summary: &VxTypeSummary): OutOfMemory![]u8 from a {
     return out.Done()[..]
 }
 
-/// Decodes and validates an untrusted `"VXTS"` v1 binary payload into an `VxTypeSummary` in `a` (100% G1 panic-free).
+/// Decodes and validates an untrusted `"VXTS"` v1 binary payload into a `VxTypeSummary` in `a`.
 export DecodeVxts(a: &Arena, data: []u8): VxtsError!VxTypeSummary from a {
     try ValidateVxtsChecked(data)
     var cur := VxtsReader(data: data, pos: 0)
@@ -765,7 +765,7 @@ export VxTypeSummaryIndex.Len(&self): int {
     return self.entries.Len()
 }
 
-/// Validates and registers raw `"VXTS"` v1 binary bytes under canonicalized `module_id` (100% G1 panic-free).
+/// Validates and registers raw `"VXTS"` v1 binary bytes under canonicalized `module_id`.
 export VxTypeSummaryIndex.AddVxts(mut self, module_id: str, vxts_bytes: []u8): VxtsError!void {
     try ValidateVxtsChecked(vxts_bytes)
     norm := VxNormalizeModPath(self.a, module_id) else {

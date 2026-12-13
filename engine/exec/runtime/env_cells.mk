@@ -101,8 +101,14 @@ ArrayFromRunAt(env: mut Env, fp: u64, d: u32, first: u32, count: u32): word.Valu
 // ECMA-262 10.4.2.2 ArrayCreate (sec-arraycreate)
 /// A new empty Array of the current realm (the interned root of %Array.prototype%, S9), or a sentinel.
 export NewArrayIn(env: mut Env): word.Value {
-    sid := env.ss.GetOrCreateRootShape(none, ArrayRootKey(&*env)) else err {
+    sid := EmptyArrayShape(env) else err {
         return Fault(env, err)
+    }
+    // An empty array has no overflow or elements store, and one internal
+    // word containing its tagged length. The initial kind is PackedInt32.
+    body := [u64(0), word.BoxInt32(0)]
+    if fresh := TryFreshObject(env.s.c, &*env.s.bt, mut *env.s.nursery, mut *env.s.agent_cx, sid, &body) {
+        return fresh
     }
     rec := env.ss.GetShape(sid)
     var h := HeapOf(mut *env.s)
@@ -217,10 +223,13 @@ RestAppendIn(env: mut Env, fp: u64, d: u32, n: u32, v: word.Value): word.Value {
 }
 
 /// The message of id `m` of a ThrowConstAssign, ThrowTypeError or ThrowReferenceError (03 2.3's `m Index`): Lumen's
-/// message table, whose one entry is MsgConstAssign's (gen_name.mk; ScriptLimits' `messages`, verified by LV7).
+/// message table (gen_name.mk; ScriptLimits' `messages`, verified by LV7).
 MessageText(m: u32): str {
     if m == lumen.MsgConstAssign {
         return "Assignment to constant variable."
+    }
+    if m == lumen.MsgCallTarget {
+        return "Invalid left-hand side in assignment"
     }
     if m == lumen.MsgDeleteSuper {
         return "Unsupported reference to 'super'"

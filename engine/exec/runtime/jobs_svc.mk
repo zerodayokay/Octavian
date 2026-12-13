@@ -1,6 +1,6 @@
 // Why: worker and agent services exchange requests, async scope/call metadata, and slack
 // site records through lock-free structures shared with JobQueue.
-// What: ImportCellSlot, BuildOctAgentsModuleFn, HostLoadImportedModuleFn, SvcOp*,
+// What: ImportCellSlot, BuildOctAgentsModuleFn, SvcOp*,
 // SvcStatus*, SvcPacket, SvcPipe, ScopeEntry, SlackAllocSite, and dynamic native slots.
 // How: pairs linear MPSC SvcPacket queues with optional wakers and generation-safe
 // metadata records kept out of core JobQueue.
@@ -22,10 +22,6 @@ export struct ImportCellSlot {
 
 /// Hook called by `runtime` to build the synthetic `"octavian:agents"` module namespace.
 export type BuildOctAgentsModuleFn = fn(mut Env): word.Value
-
-/// Host hook implementing `HostLoadImportedModule` (`ECMA-262 16.2.1.8`).
-/// Returns `some(namespace_or_sentinel)` if handled (or `word.Exc`/`word.Term` on throw), or `none` if unresolved.
-export type HostLoadImportedModuleFn = fn(mut Env, u64, str): ?word.Value
 
 /// Service opcode: spawn a child agent.
 export const SvcOpSpawn: u32 = 1
@@ -250,10 +246,11 @@ export SvcPipe.Close(self) {
     rep_q.CloseEach(DropSvcPacket)
 }
 
-/// Source-text slice span recorded for a compiled script unit so `isolated(f)` can recompile.
+/// Shared script bytes followed by the display name, both owned by the job queue.
 export struct ScriptSpan {
     export start: int
     export len: int
+    export name_len: int
 }
 
 /// Function-index to `(script_span_idx, body_id)` mapping.
@@ -355,9 +352,9 @@ export JobQueue.DynamicNative(&self, id: u32): ?fn(mut Env, u64): word.Value {
 
 /// Associates AsyncContext snapshot token `tok` with the most recently pushed job in the queue.
 export JobQueue.SetLastJobAsyncContext(mut self, tok: u64) {
-    n := self.job_async_ctxs.Len()
+    n := self.job_meta.Len()
     if n > 0 {
-        self.job_async_ctxs.ItemsMut()[n - 1] = tok
+        self.job_meta.ItemsMut()[n - 1].token = tok
     }
 }
 

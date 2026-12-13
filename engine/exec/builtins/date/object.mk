@@ -59,7 +59,7 @@ DateRoot(env: mut runtime.Env): vm.Error!u32 {
 /// or a sentinel when reading `prototype` threw.
 export NewDate(env: mut runtime.Env, new_target: word.Value, dv: f64): word.Value {
     // 10.1.14 3. Let proto be ? Get(constructor, "prototype").
-    proto := runtime.GenericGetNamed(env, new_target, env.names.prototype)
+    proto := runtime.ConstructorPrototype(env, new_target, realm.IntrinsicId.DateProto)
     if word.IsSentinel(proto) {
         return proto
     }
@@ -74,7 +74,6 @@ export NewDate(env: mut runtime.Env, new_target: word.Value, dv: f64): word.Valu
     defer obj_h.Pop()
     // 10.1.14 4. If proto is not an Object, the realm's %Date.prototype% (the root shape's) stays; an object other than
     // it becomes the prototype through the shape's prototype edge.
-    // OCT: GetFunctionRealm uses the current realm until functions record their own.
     p := proto_h.Get()
     if word.IsObject(p) && p != env.realm.GetIntrinsic(realm.IntrinsicId.DateProto) {
         set := runtime.SetPrototypeOf(env, word.RefIndex(obj_h.Get()), p)

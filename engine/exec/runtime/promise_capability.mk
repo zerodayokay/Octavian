@@ -81,6 +81,10 @@ export CapReject(env: mut Env, t: &Temps, at: u64, v: word.Value): word.Value {
 export PromiseResolve(env: mut Env, t: &Temps, at: u64): word.Value {
     // 1. If IsPromise(x) is true, then
     if IsPromise(env, t.Load(&*env.vs, at +% 3)) {
+        if t.Load(&*env.vs, at) == PromiseConstructorOf(&*env) &&
+            HasIntrinsicPromiseConstructor(&*env, t.Load(&*env.vs, at +% 3)) {
+            return t.Load(&*env.vs, at +% 3)
+        }
         // a. Let xConstructor be ? Get(x, "constructor").
         xc := GenericGetNamed(env, t.Load(&*env.vs, at +% 3), env.names.constructor)
         if word.IsSentinel(xc) {
@@ -129,6 +133,9 @@ export PerformPromiseThen(env: mut Env, t: &Temps, base: u64, cap: u64): word.Va
     if state != PromisePending {
         settled = some(base)
     }
+    if state != PromisePending && CanQueueSettled(&*env, t, cap) {
+        return QueueSettled(env, t, base, cap, state)
+    }
     r := NewReactionRecord(env, t, cap, base +% 1, settled)
     if word.IsSentinel(r) {
         return r
@@ -142,7 +149,7 @@ export PerformPromiseThen(env: mut Env, t: &Temps, base: u64, cap: u64): word.Va
             return InternalIn(env)
         }
     } else {
-        queued := EnqueuePromiseJob(env, t.Load(&*env.vs, base +% 1))
+        queued := QueueMicrotask(env, t.Load(&*env.vs, base +% 1), true)
         if word.IsSentinel(queued) {
             return queued
         }
@@ -160,6 +167,9 @@ export PerformPromiseThen(env: mut Env, t: &Temps, base: u64, cap: u64): word.Va
 /// The constructor `then` and `finally` derive their promise with, for the promise in temporary `at` of `t`: the
 /// constructor, or EXC or TERM with an error pending. `default` is the realm's %Promise%.
 export PromiseSpeciesConstructor(env: mut Env, t: &Temps, at: u64): word.Value {
+    if HasIntrinsicPromiseConstructor(&*env, t.Load(&*env.vs, at)) && HasPromiseSpeciesGetter(&*env) {
+        return PromiseConstructorOf(&*env)
+    }
     // 1. Let C be ? Get(O, "constructor").
     c := GenericGetNamed(env, t.Load(&*env.vs, at), env.names.constructor)
     if word.IsSentinel(c) {

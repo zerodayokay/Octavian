@@ -181,3 +181,14 @@ test "L6-25 O08: all 5 agent concurrency models catch their planted faults under
     r_ct := try RunProtocol(sys.io, "CT11.7 poke", mut bad_ct, &bad_cfg, mut trace)
     Assert(!r_ct.Passed() && r_ct.outcome.verdict == verify.Verdict.Failed && r_ct.outcome.code == 1)
 }
+
+test "shared metadata rejects losing hash stores and early field feedback" (sys: &System) {
+    var a := try Arena.New(sys.heap)
+    defer a.Free()
+    var trace := List[u8].New(&a)
+    var hashes := NewHashRace(true)
+    var fields_race := NewPublicationRace(true)
+    h := try verify.Explore(mut hashes, verify.ExhaustiveDepth, mut trace)
+    f := try verify.Explore(mut fields_race, verify.ExhaustiveDepth, mut trace)
+    Assert(h.outcome.verdict == verify.Verdict.Failed && f.outcome.verdict == verify.Verdict.Failed)
+}

@@ -4,8 +4,12 @@
 
 import layout
 import oct_base.bits
+import builtin_table = oct_exec.builtins.table
 import oct_front.lumen
 import oct_front.spectrum.ops
+import oct_heap.cage
+import oct_object.realm
+import oct_object.string
 import masm
 
 // Per-function bytecode size limit (1 MiB) for in-agent Glint compiles.
@@ -159,6 +163,58 @@ export DefaultGlintCallLookup(op: ops.Op): ?GlintEmitter {
     }
 }
 
+// A caller may tier up before its first string lookup. Derive candidate
+// names from the installer at build time instead of relying on feedback
+// being present. The machine code always checks the live IC and holder.
+const StringProtoNames: []str = CollectStringProtoNames(EvalArena()).Must() fuel 2_000_000
+
+CollectStringProtoNames(a: &Arena): OutOfMemory![]str from a {
+    var names := List[str].New(a)
+    for row in builtin_table.Props {
+        if row.holder != realm.IntrinsicId.StringProto { continue }
+        if name := row.prop.key.NameStr() {
+            if name != "constructor" && name != "length" { try names.Push(name) }
+        }
+    }
+    return names.Done()[..]
+}
+
+// Tracking a single method register avoids emitting a builtin check at
+// unrelated calls. Control flow and argument evaluation may replace the
+// register or prototype, so the call must still guard the actual callee.
+DrvStringHints(record: &lumen.CodeRecord, op: ops.Op, operands: mut masm.Operands, live: &GlintLiveConstants, method_cell: i32): i32 {
+    if op == ops.Op.GetNamed || op == ops.Op.GetNamedOpt {
+        key := Trunc[u32](operands.imm[2])
+        ent := record.consts.Get(key) else { return method_cell }
+        if ent.tag == lumen.ConstTag.Atom && ent.u32_a != 0 && ent.u32_a == live.length_atom {
+            operands.string_length = true
+        } else if name := record.consts.AtomStr(key) {
+            for candidate in StringProtoNames {
+                if name != candidate { continue }
+                operands.string_method = true
+                if name == "charCodeAt" { return operands.cell[0] }
+                break
+            }
+        }
+    } else if op == ops.Op.Call && method_cell != 0 && operands.cell[1] == method_cell {
+        operands.char_code_at = live.char_code_at
+        return 0
+    }
+    return method_cell
+}
+
+DrvOwnHint(op: ops.Op, operands: mut masm.Operands, sites: []OwnCall) {
+    slot := operands.ic_site else { return }
+    argc := if op == ops.Op.Call { operands.imm[3] } else { operands.imm[2] }
+    for site in sites {
+        if site.slot != slot { continue }
+        if (site.method && op == ops.Op.Call && argc == 1) || (!site.method && argc == 2) {
+            operands.has_own = site.index
+        }
+        return
+    }
+}
+
 DrvEmitCallDirect(g: mut masm.Glint, op: masm.Operands) {
     g.EmitGlintCallDirect(u16(ops.OpCode(ops.Op.Call)), &op, op.cell[0], op.cell[1], some(op.cell[2]), op.cell[3], Cast[int](op.imm[3]))
 }
@@ -238,6 +294,7 @@ DrvEmit(
     emitters: GlintLookup,
     calls: ?GlintLookup,
     inline_consts: bool,
+    live: ?GlintLiveConstants,
 ): layout.CompileError!void {
     op := instr.op
     match op {
@@ -256,6 +313,20 @@ DrvEmit(
                 k := Cast[int](operands.imm[1])
                 if k >= 0 && k < record.consts.entries.Len() {
                     ent := record.consts.entries.Items()[k]
+                    if ent.tag == lumen.ConstTag.Atom && ent.u32_a != 0 && ent.u32_a != lumen.ImageNoAtom {
+                        if constants := live {
+                            cl := constants.cells
+                            // T14: only an interned, pinned, public string can
+                            // be named by a relocation in shared code.
+                            atom := ent.u32_a
+                            required := cage.GcPublic | cage.GcPinned
+                            if (cl.Gc(atom) & required) == required && (cl.Flags(atom) & string.FlagAtom) != 0 {
+                                g.StoreAtomCell(operands.cell[0], atom)
+                                try DrvEmissionError(g.Failure())
+                                return
+                            }
+                        }
+                    }
                     if ent.tag == lumen.ConstTag.Int32 {
                         g.StoreInt32ImmCell(operands.cell[0], ent.i32_val)
                         try DrvEmissionError(g.Failure())

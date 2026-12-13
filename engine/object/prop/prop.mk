@@ -116,10 +116,10 @@ export AllocOverflow(h: mut elements.ObjectHeap, cap: u32): vm.Error!u32 {
     if !h.StoreRaw32(ov, size, cell.OffOverflowHash, 0) || !h.StoreRaw32(ov, size, cell.OffOverflowCap, cap) {
         fail vm.RangeError
     }
-    for i in 0..cap {
-        if !h.InitValue(ov, size, cell.OverflowSlotOffset(i), word.Undefined) {
-            fail vm.RangeError
-        }
+    // No old edges and no references to record. Validate the whole
+    // unpublished span once instead of checking each slot separately.
+    if !h.Blocks().FillRawSlots(h.Cage(), ov, size, cell.OverflowHeaderBytes, cap, word.Undefined) {
+        fail vm.RangeError
     }
     return ov
 }
@@ -139,10 +139,10 @@ export InstallOverflow(h: mut elements.ObjectHeap, obj: u32, ov: u32, cap: u32):
         fail vm.RangeError
     }
     old_size := cell.OverflowCellSize(old_cap)
-    for i in 0..old_cap {
-        if !h.InitValue(ov, size, cell.OverflowSlotOffset(i), h.LoadValue(old, old_size, cell.OverflowSlotOffset(i))) {
-            fail vm.RangeError
-        }
+    // Copy the full payload, including slots cleared by a delete, before
+    // linking the new store. An identity hash belongs to the object.
+    if old_cap > 0 && !h.InitValueCopy(old, old_size, ov, size, cell.OverflowHeaderBytes, old_cap) {
+        fail vm.RangeError
     }
     if !h.StoreRef32(obj, cage.ObjectHeaderBytes, cage.OffOverflow, ov) {
         fail vm.RangeError

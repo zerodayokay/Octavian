@@ -14,7 +14,7 @@ import std.math
 // key scanning, hashing, interning, bloom-filtering, and shape-transition verification on repeated schemas), and allocates
 // plain objects with sized inline slots (`4/8/16/32/64`, 0 overflow stores) in one `closure.NewObjectCell` call and packed
 // arrays in one exact `NewLatticeStore` call.
-// Rooting (13 1.2): a single 256-slot VM-stack value buffer (`val_temps`) is reserved once per `ParseText` call;
+// Rooting (13 1.2): a bounded VM-stack value buffer (`val_temps`) is reserved once per `ParseText` call;
 // heap references (`IsReference`) are rooted in `val_temps` (tracked by a 64-bit `ref_mask`), while non-reference
 // primitives (`Int32`, `Boolean`, `Null`, `Double`) stay in scratch `val_buf` so primitive properties pay zero VM-stack
 // stores, loads, or cleanup writes. Deep nesting or large containers spill cleanly to rooted object/array cells; reviver
@@ -24,7 +24,9 @@ import std.math
 const NestReserveBytes: u64 = 32768
 
 /// Value slots reserved once on the VM stack per `ParseText` call for rooting in-flight fast object/array children.
-const ValTempsCap: u64 = 256
+const ValTempsCap: int = 256
+const SmallTempsCap: int = 64
+const SmallInputBytes: int = 120
 
 /// Maximum distinct string properties buffered for one-shot inline `NewObjectCell` allocation (`<= MaxInlineCap`).
 const MaxFastObjProps: u32 = 64
@@ -248,37 +250,7 @@ export ParseJsonUtf8(env: mut runtime.Env, bytes: []u8): word.Value {
         }
     }
     defer sc.Free()
-    var vbuf_arr: [256]word.Value = [0; 256]
-    var kbuf_arr: [256]u32 = [0; 256]
-    vt := runtime.Reserve(env, fp, 0, ValTempsCap) else {
-        return word.Exc
-    }
-    defer runtime.Release(env, vt)
-    if use_cache {
-        env.jobs.json_parse_cache.active_parses = env.jobs.json_parse_cache.active_parses +% 1
-    }
-    var p := Parser(
-        buf: bytes,
-        pos: 0,
-        input_ascii: input_ascii,
-        fp: fp,
-        record: false,
-        count: 0,
-        sc: &sc,
-        val_temps: vt,
-        val_buf: mut vbuf_arr,
-        val_sp: 0,
-        key_buf: mut kbuf_arr,
-        key_sp: 0,
-        str_buf: List[u8].New(&sc),
-        use_cache: use_cache,
-        shape_stress: shape.ShapeStress(env.s.agent_cx.stress),
-    )
-    out := ParseTextRun(mut p, env, false)
-    if use_cache && env.jobs.json_parse_cache.active_parses > 0 {
-        env.jobs.json_parse_cache.active_parses = env.jobs.json_parse_cache.active_parses -% 1
-    }
-    return out.v
+    return ParseBuffer(env, fp, &sc, bytes, input_ascii, use_cache, false).v
 }
 
 /// Parses the whole input, the String in temporary `in_cell` of `input` (reserved in the native frame at `fp`), as one
@@ -324,9 +296,30 @@ ParseText(env: mut runtime.Env, fp: u64, input: &runtime.Temps, in_cell: u64, re
     if in_len > 0 {
         cl.ReadBytes(span.idx, span.size, span.off, buf_mut)
     }
-    var vbuf_arr: [256]word.Value = [0; 256]
-    var kbuf_arr: [256]u32 = [0; 256]
-    vt := runtime.Reserve(env, fp, 0, ValTempsCap) else {
+    return ParseBuffer(env, fp, &sc, buf_mut[..], input_ascii, use_cache, record)
+}
+
+// Each pending sibling needs a value and a separator. Small inputs
+// therefore rarely spill with 64 entries. The parser still checks space
+// at every push and falls back to the rooted slow path on exhaustion.
+ParseBuffer(
+    env: mut runtime.Env, fp: u64, sc: &Arena, buf: []u8, input_ascii: bool, use_cache: bool, record: bool,
+): Parsed {
+    if buf.Len() <= SmallInputBytes {
+        var vals: [SmallTempsCap]word.Value = [0; SmallTempsCap]
+        var keys: [SmallTempsCap]u32 = [0; SmallTempsCap]
+        return ParseWithStorage(env, fp, sc, buf, input_ascii, use_cache, record, mut vals, mut keys)
+    }
+    var vals: [ValTempsCap]word.Value = [0; ValTempsCap]
+    var keys: [ValTempsCap]u32 = [0; ValTempsCap]
+    return ParseWithStorage(env, fp, sc, buf, input_ascii, use_cache, record, mut vals, mut keys)
+}
+
+ParseWithStorage(
+    env: mut runtime.Env, fp: u64, sc: &Arena, buf: []u8, input_ascii: bool, use_cache: bool, record: bool,
+    vals: mut []word.Value, keys: mut []u32,
+): Parsed {
+    vt := runtime.Reserve(env, fp, 0, Cast[u64](vals.Len())) else {
         return Stop(word.Exc)
     }
     defer runtime.Release(env, vt)
@@ -334,19 +327,19 @@ ParseText(env: mut runtime.Env, fp: u64, input: &runtime.Temps, in_cell: u64, re
         env.jobs.json_parse_cache.active_parses = env.jobs.json_parse_cache.active_parses +% 1
     }
     var p := Parser(
-        buf: buf_mut[..],
+        buf: buf,
         pos: 0,
         input_ascii: input_ascii,
         fp: fp,
         record: record,
         count: 0,
-        sc: &sc,
+        sc: sc,
         val_temps: vt,
-        val_buf: mut vbuf_arr,
+        val_buf: vals,
         val_sp: 0,
-        key_buf: mut kbuf_arr,
+        key_buf: keys,
         key_sp: 0,
-        str_buf: List[u8].New(&sc),
+        str_buf: List[u8].New(sc),
         use_cache: use_cache,
         shape_stress: shape.ShapeStress(env.s.agent_cx.stress),
     )

@@ -168,7 +168,11 @@ FnGen.CloseUsingScope(mut self, uf: UsingFrame): GenError!void {
     try self.Bind(entry)
     try self.E3(ops.Op.DisposeResources, OpReg(uf.stack), OpReg(uf.kind), OpReg(uf.val))
     if uf.is_async {
+        // An exit before the first await using leaves no promise to await.
+        done := try self.Label()
+        _ = try self.cb.EmitCondJump(ops.Op.JmpNullish, uf.stack, done)
         try self.EmitAwaitReg(uf.stack, uf.stack)
+        try self.Bind(done)
     }
     try self.EndFinally(uf.kind, uf.val, routes, uf.after)
     try self.Bind(uf.after)
@@ -286,6 +290,18 @@ FnGen.InitUndefined(mut self, ident: u32): GenError!void {
 // into it; the initializer's own reads of the name go through its TDZ check first.
 FnGen.BindInit(mut self, pattern: u32, init: u32, mode: BindMode): GenError!void {
     pn := self.br.nodes[int(pattern)]
+    if pn.kind == prism.NodeKind.BindingIdent && mode == BindMode.Var && self.lay.dynenv_reg != NoReg {
+        p := try self.PlaceOfDecl(pn.a, pn.pos)
+        if p.kind == PlaceKind.Dynamic {
+            // ECMA-262 14.3.2 resolves the target before the initializer.
+            ref := try self.ResolveDynamic(&p)
+            v := try self.ExprTemp(init)
+            try self.RefSet(&ref, v.reg)
+            self.Release(v)
+            self.CloseRef(&ref)
+            return
+        }
+    }
     if pn.kind == prism.NodeKind.BindingIdent && IsSingleWrite(self.br, init) {
         p := try self.PlaceOfDecl(pn.a, pn.pos)
         if p.kind == PlaceKind.Reg && mode == BindMode.Init {
@@ -317,7 +333,12 @@ FnGen.FunctionDeclStmt(mut self, n: prism.AstNode): GenError!void {
     from := try self.PlaceOfLocalDecl(d, n.pos)
     to := try self.PlaceOfLocalDecl(int(dec.annex_b_var_decl_id), n.pos)
     v := try self.Load(&from, none)
-    try self.Store(&to, v.reg)
+    if to.kind == PlaceKind.Dynamic {
+        // B.3.2.3 copies the block function to the variable environment.
+        try self.InitEvalFunction(to.atom, v.reg)
+    } else {
+        try self.Store(&to, v.reg)
+    }
     self.Release(v)
 }
 
@@ -444,14 +465,9 @@ FnGen.IfStmt(mut self, n: prism.AstNode): GenError!void {
 // to the return label in `ret_reg` (gen_control.mk). In async generators, `return expr` awaits
 // `expr` before unwinding or completing (15.6.5); async functions emit `AsyncReturn`.
 FnGen.ReturnStmt(mut self, n: prism.AstNode): GenError!void {
-    derived_empty := n.a == 0 && self.br.kind == prism.FunctionKind.DerivedConstructor
     is_async := IsAsyncFnKind(self.br.kind)
     is_async_gen := IsAsyncGeneratorKind(self.br.kind)
     if !self.HasUnwinding() {
-        if derived_empty {
-            try self.E1(ops.Op.Return, OpReg(0))
-            return
-        }
         v := if n.a != 0 {
             if is_async_gen { try self.ExprTemp(n.a) } else { try self.Expr(n.a, none) }
         } else {
@@ -466,9 +482,7 @@ FnGen.ReturnStmt(mut self, n: prism.AstNode): GenError!void {
         return
     }
     r := self.lay.ret_reg
-    if derived_empty {
-        try self.Move(r, 0)
-    } else if n.a != 0 {
+    if n.a != 0 {
         _ = try self.Expr(n.a, some(r))
         if is_async_gen {
             try self.EmitAwaitReg(r, r)

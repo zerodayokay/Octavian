@@ -30,6 +30,11 @@ test "frontmatter parses folded/literal/plain scalars, lists, negative, esid, lo
         Assert(false)
     }
 
+    // Includes on CR-only lines must reach the worker without changing source text.
+    mixed := "/*---\resid: sec-test\rdescription: first\r\nincludes: [nativeFunctionMatcher.js]\rflags: [onlyStrict]\n---*/\r"
+    cr := ParseFrontmatter(a, mixed, mut diag).Must()
+    Assert(cr.has_only_strict && cr.includes.Len() == 1 && cr.includes[0] == "nativeFunctionMatcher.js")
+
     // Inline flow mapping negative + quotes escaping + empty includes.
     src2 := "/*---\ndescription: 'It''s quoted'\nnegative: { phase: runtime, type: \"RangeError\" }\nflags: [module]\nincludes: []\n---*/\nexport default 1;\n"
     fm2 := ParseFrontmatter(a, src2, mut diag).Must()

@@ -12,6 +12,7 @@ import oct_object.cell
 import oct_object.closure
 import oct_object.elements
 import oct_object.shape
+import oct_object.string
 
 /// Result of root-first args-only frame reconstruction before any GC or Ray continuation.
 export struct ExitReconstruction {
@@ -78,7 +79,7 @@ export ExitRecords.ReconstructExitFrame(&self, index: u32, saved: &ExitSavedWord
         return none
     }
     adm := self.AdmitExit(index, saved, form, &*c, &*vs) else { return none }
-    return self.WriteReconstructedFrames(index, saved, form, &adm, c, vs)
+    return self.WriteReconstructedFrames(index, saved, form, &adm, c, vs, none)
 }
 
 /// CT4.3 root-first frame reconstruction with PEA `RematObject` and `Arguments` staging (`V2`):
@@ -87,7 +88,7 @@ export ExitRecords.ReconstructExitFrame(&self, index: u32, saved: &ExitSavedWord
 /// on `vs`, and populates `remat` with object/field/patch specs to materialize outside `state_lock`.
 export ExitRecords.ReconstructExitFrameWithRemat(&self, index: u32, saved: &ExitSavedWords,
     form: ExitFrameForm, c: mut cx.Cx, vs: mut stack.VmStack, ss: &shape.ShapeSpace,
-    remat: mut ExitRematBuf): ?ExitReconstruction {
+    remat: mut ExitRematBuf, cells: string.Cells): ?ExitReconstruction {
     if form != ExitFrameForm.ArgsOnly && form != ExitFrameForm.Full {
         return none
     }
@@ -103,7 +104,7 @@ export ExitRecords.ReconstructExitFrameWithRemat(&self, index: u32, saved: &Exit
             return none
         }
     }
-    return self.WriteReconstructedFrames(index, saved, form, &adm, c, vs)
+    return self.WriteReconstructedFrames(index, saved, form, &adm, c, vs, some(cells))
 }
 
 ExitRecords.CollectExitRemat(&self, index: u32, saved: &ExitSavedWords, form: ExitFrameForm,
@@ -197,8 +198,9 @@ ExitRecords.CollectExitRemat(&self, index: u32, saved: &ExitSavedWords, form: Ex
 }
 
 ExitRecords.WriteReconstructedFrames(&self, index: u32, saved: &ExitSavedWords,
-    form: ExitFrameForm, adm: &ExitAdmission, c: mut cx.Cx, vs: mut stack.VmStack): ?ExitReconstruction {
+    form: ExitFrameForm, adm: &ExitAdmission, c: mut cx.Cx, vs: mut stack.VmStack, cells: ?string.Cells): ?ExitReconstruction {
     d := self.stream.Descriptor(int(index)) else { return none }
+    extra := self.IteratorResult(&d, saved, cells) else { return none }
     var frames := self.stream.Frames(&d)
     var fp := c.lumen_fp
     var end := c.vm_sp
@@ -262,7 +264,9 @@ ExitRecords.WriteReconstructedFrames(&self, index: u32, saved: &ExitSavedWords,
             }
         }
         // Lazy post-call exit (`CT4.7`): store the call's returned value into its verified `pending` destination register.
-        if !suspended && d.has_result {
+        if !suspended && extra.reg != 0 {
+            extra.Restore(vs, fp)
+        } else if !suspended && d.has_result {
             res_off := stack.CellArgsBase +% u64(f.pending - 1)
             if d.result.tag == helios_ir.RecipeTag.Remat || d.result.tag == helios_ir.RecipeTag.Arguments {
                 if !adm.needs_remat {

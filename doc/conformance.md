@@ -1,85 +1,102 @@
-# Conformance
+# Language support
 
-Octavian targets modern ECMAScript (ES2025/ES2026) along with built-in TypeScript and JSX syntax support. Conformance is measured continuously against the official TC39 Test262 suite and Octavian's TypeScript/JSX conformance runner (`oct_tsconf`).
+If a program uses `Intl.NumberFormat`, a Node.js built-in or a DOM object, it needs something the shell doesn't supply. A script using ES modules, typed arrays, promises or an ISO date can run without a host library. The [module guide](./modules.md) explains which files the shell can load.
 
-## 0.5.1 pre-alpha spot check
+## Test262 results
 
-On Windows x86-64, the default configuration passed 6,814 variants, failed 48 and skipped 33 across 13 built-in directories at Test262 revision `2e58f87d8350ad51224617a041c6e041d52f8444`. The comparison build from [ed23d7b9](https://github.com/zerodayokay/Octavian/commit/ed23d7b9b3cfac79f2ffe4397cc121d5f94f8d72) passed 6,802 and failed 60 with the same skips. Twelve variants improved, none regressed, and neither run crashed or timed out.
+These are Windows x86-64 results for pre-alpha 4 on 13 December 2026. The runner used [Test262 revision 2e58f87d](https://github.com/tc39/test262/tree/2e58f87d8350ad51224617a041c6e041d52f8444) and [Octavian's L8 scope](../tests/test262/scope.txt). One file can produce several test cases, for instance in strict and non-strict mode. **Every failure counts**, including expected failures.
 
-The sample covers JSON, RegExp, ArrayBuffer, Map, Set, WeakMap, WeakSet, String `replaceAll` and `lastIndexOf`, and TypedArray `fill`, `set`, `copyWithin` and `slice`. Remaining failures include cross-realm behavior and BigInt serialization. Eighteen old failure expectations were removed after the corresponding cases passed in both default and interpreter-only runs. Six already passed on the comparison build.
+| Suite, default configuration | Passed | Failed | Skipped | Timeout | Crash |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Language | 43,766 | 2 | 566 | 0 | 0 |
+| Built-ins | 46,999 | 21 | 223 | 0 | 0 |
+| Annex B | 1,377 | 0 | 0 | 0 | 0 |
+| Harness | 234 | 0 | 0 | 0 | 0 |
+| Internationalization | 46 | 2,662 | 2,040 | 0 | 0 |
+| Staging | 0 | 0 | 1,487 | 0 | 0 |
+| **Total** | **92,422** | **2,685** | **4,316** | **0** | **0** |
 
-## Previous full Test262 results
+**92,422 of 95,107 executed cases passed** (97.18%). The full run exits with a failure status. The runner skips staging, `intl402/Temporal`, proper tail calls, immutable buffers and tests that require disabled proposals. It counts a file skipped by path once, before generating strict and non-strict variants. This changes the skip count when you change scope.
 
-Measured on the full non-`intl402` Test262 suite (pinned commit `2e58f87d8350ad51224617a041c6e041d52f8444`):
+### What fails
 
-| Metric | `default` (live Ray -> Glint -> Helios JIT) | `ray` (`--lockdown` interpreter only) |
-|---|---:|---:|
-| **Passed / Executed** | **89,554 / 92,399 (`96.92%`)** | **89,554 / 92,399 (`96.92%`)** |
-| **Crashes** | **0** | **0** |
-| **Timeouts** | **0** | **0** |
-| **Interpreter vs JIT divergences** | **0 across all 98,069 entries** | **0 across all 98,069 entries** |
+- Octavian has no `Intl` implementation. Calls such as `(12345).toLocaleString("en-US")` can produce `"12345"` where the test expects `"12,345"`. Temporal covers the ISO calendar. Don't depend on locale-specific dates, collation, currencies or other calendars.
+- All [23 remaining failures](../tests/test262/expectations.txt) use the historical `Function.caller` extension. Ordinary functions inherit a throwing accessor. To inspect a call chain use an error stack or the [debugger](./debugging.md).
 
-Both configurations produced the same verdicts in this run. Individual tests may finish before reaching a higher compilation tier. The shell regression suite also exercises forced optimization.
+### Compare execution modes
 
-## Supported ECMAScript features
+We also ran the suite with `intl402/` excluded to compare with the previous release. Each row below includes **92,399 executed variants**. The runner records another 5,670 skips per row. It uses the same harness, scope and five workers for both releases.
 
-- **Core language & syntax:** Full strict and sloppy modes, `let`/`const`/TDZ, destructuring, rest/spread, default parameters, classes (static blocks, private fields/methods/accessors, `super`, `new.target`), modules (static/dynamic `import()`, `import.meta`, cyclic live bindings, JSON modules), generators, async functions, async generators, `for await...of`, `using` / `await using` (explicit resource management), and Annex B web-compatibility semantics.
-- **Built-in objects:** `Object`, `Function`, `Array` (including `at`, `flat`, `flatMap`, `findLast`, `fromAsync`, change-by-copy methods), `String`, `Number`, `BigInt`, `Boolean`, `Symbol`, `Math`, `Date`, `RegExp` (Unicode properties, `v` flag, lookbehind, named capture groups, `d` indices), `JSON`, `Error` / `AggregateError` / `SuppressedError`, `Map`, `Set` (including set methods), `WeakMap`, `WeakSet`, `WeakRef`, `FinalizationRegistry`, `Promise`, `Proxy`, `Reflect`, `Iterator` and iterator helpers, `DisposableStack`, `AsyncDisposableStack`, `ArrayBuffer` (resizable), `SharedArrayBuffer` (growable), `DataView`, all `TypedArray` kinds (including `Float16Array`, `BigInt64Array`, `BigUint64Array`, Base64/Hex `Uint8Array` helpers), `Atomics` (including `wait`, `waitAsync`, `pause`), and `Temporal` (ISO-8601 calendar).
+| Build and policy | Passed | Failed | Timed out | Crashed |
+| --- | ---: | ---: | ---: | ---: |
+| Pre-alpha 3, default | 89,521 | 2,878 | 0 | 0 |
+| Pre-alpha 3, Ray | 89,517 | 2,878 | 4 | 0 |
+| Pre-alpha 4, default | 92,376 | 23 | 0 | 0 |
+| Pre-alpha 4, Ray | 92,376 | 23 | 0 | 0 |
+| Pre-alpha 4, forced Helios O2 | 92,376 | 23 | 0 | 0 |
 
-### Opt-in proposals
+The three pre-alpha 4 runs agreed on each of the 98,069 recorded outcomes. A forced policy asks the compiler to optimize eligible functions. A small test may still finish in the interpreter. See [execution tiers](./architecture.md).
 
-Enable individual TC39 proposals with `--proposals=<list>` (or all eight with `--config=flags-on`):
+Comparing the default runs case by case shows **2,855 failures that now pass**. No passing case moved to a failure or a skip. The Ray comparison also recovers four timeouts.
 
-- `ShadowRealm`
-- `decorators`
-- `source-phase-imports`
-- `source-phase-imports-module-source`
-- `import-defer`
-- `import-text`
-- `nonextensible-applies-to-private`
-- `await-dictionary`
+The 2,855 newly passing cases come from **1,623 files**. A single fix can affect many variants. For example, 500 cases live under `built-ins/Iterator`, including 84 for [`Iterator.zipKeyed`](https://github.com/tc39/test262/blob/2e58f87d8350ad51224617a041c6e041d52f8444/test/built-ins/Iterator/zipKeyed/basic-longest.js). Another 169 exercise direct `eval`, 172 cover Temporal and 41 [exercise modules](https://github.com/tc39/test262/blob/2e58f87d8350ad51224617a041c6e041d52f8444/test/language/module-code/ambiguous-export-bindings/error-import-named-as.js).
 
-Enable Stage 2 shared structs, `Atomics.Mutex`, and `Atomics.Condition` with `--experimental-structs`.
+The [Test262 results archive](./results/test262.zip) contains the four distinct snapshots. The full run is `prealpha4-default.tsv`. The files ending in `-no-intl.tsv` use the reduced scope. The three policies produced byte-for-byte identical `prealpha4-no-intl.tsv` files, so the archive stores one copy. Each line records the path, mode and result separated by ` | `.
 
-## TypeScript and JSX support
+## Reproduce the run
 
-`Prism` (`engine/front/prism/ts`) parses and lowers TypeScript and JSX directly with zero external transpiler:
-
-- Type annotations on variables, parameters, return values, class fields, and generic type arguments.
-- `interface`, `type`, `declare`, `import type`, `export type`, `as`, `satisfies`, non-null assertions (`!`), parameter properties, `enum`, and namespaces.
-- JSX and TSX elements, fragments, spread attributes, and configurable JSX factories.
-- Exact line-table preservation so runtime stack traces and debugger breakpoints match the original `.ts` / `.tsx` lines without sourcemaps.
-
-## WebAssembly Core 2.0 + SIMD128 support
-
-Starting in `v0.4.0`, Octavian includes a built-in WebAssembly Core 2.0 + SIMD128 runtime written in pure safe Mk:
-
-- **Core 2.0 + all 236 SIMD128 opcodes:** Complete binary decoder, Appendix A.3 polymorphic validator, tail calls (`return_call` / `return_call_indirect`), multi-value blocks/functions, reference types (`funcref`/`externref`), bulk memory/table operations, sign-extension, saturating float-to-int truncations, and all 236 fixed-width 128-bit SIMD instructions.
-- **`WebAssembly.*` JavaScript API:** `validate`, `Module`, `Instance`, `Memory` (backed by 10 GiB guarded `WasmLinearRegion` with automatic `SharedArrayBuffer`/explicit-bounds fallback and detachment on `grow`), `Table`, `Global` (including `i64` BigInt), `compile`, `instantiate`, `compileStreaming`, `instantiateStreaming`, and `CompileError` / `LinkError` / `RuntimeError`.
-- **3-tier equivalence:** **136 / 136 bit-exact matches (0 diffs)** against standalone V8 `d8 16.1.74` across Tier 0 (`--lockdown` `WasmInterp`), Tier 1 (`--tiers=ray,glint` `Glint-Wasm` Liftoff), and Tier 2 (default Liftoff -> `Helios-Wasm O2` + Helios JS O2 direct calls).
-- **Post-2.0 proposals deferred beyond `v0.4.0`:** Multi-memory (`mem_idx > 0`), multi-table indirect dispatch (`table_idx > 0`), Wasm GC, Exception Handling, Wasm Threads/Atomics, and running the external official `WebAssembly/spec` `.wast` harness are tracked as future milestones.
-
-## Scope boundaries
-
-Octavian intentionally excludes two areas in the current release series:
-
-1. **ECMA-402 (`intl402` / CLDR locale data):** Full CLDR-backed `Intl.*` locale formatting and non-ISO-8601 `Temporal` calendars are deferred until an external-data-free `Intl` module is available.
-2. **Staging proposals:** Unfinished `staging/` Test262 suites outside the opt-in proposal list (and post-2.0 WebAssembly proposals listed above) are excluded from the release gate.
-
-## Running conformance suites
+[Build from source](./building.md), then run these commands at the repository root. On Windows, use the `.exe` paths. Keep the Test262 `harness/` directory beside `test/`.
 
 ```sh
-# Build the shell and conformance runners
-mk build -j 4 --release ./cmd/octavian
+git clone https://github.com/tc39/test262.git .tmp/test262
+git -C .tmp/test262 checkout 2e58f87d8350ad51224617a041c6e041d52f8444
+mk build -j 4 --release --bin octavian ./cmd/octavian
 mk build -j 4 --release ./tools/test262
-mk build -j 4 --release ./tools/tsconf
-
-# Run TypeScript, JSX, and bytecode-verifier conformance
-./oct_tsconf
-
-# Run a targeted Test262 slice against a local tc39/test262 checkout
-./oct_test262 --suite /path/to/test262/test --config default --worker-bin ./octavian --jobs 4
-
-# Run a 10% deterministic sample
-./oct_test262 --suite /path/to/test262/test --config default --sample --jobs 4
+./oct_test262 --suite .tmp/test262/test --milestone L8 --config default \
+  --scope tests/test262/scope.txt --worker ./octavian --jobs 5 \
+  --snapshot-out .tmp/full.tsv --status-out .tmp/full.md
 ```
+
+The Markdown report counts results by directory and gives each skip reason. Each row in the snapshot records a path, mode and result. The runner compares these results with the checked-in expectations. Keep the full report even if the command exits nonzero.
+
+For the separate comparison, make a copy of the scope with only the `intl402/` path row changed. Use the same runner with each shell, including the [previous build](./measurement-guide.md).
+
+```sh
+sed 's@^path | intl402/ | L8 |@path | intl402/ | - |@' \
+  tests/test262/scope.txt > .tmp/non-intl.txt
+for mode in default ray helios-o2-forced
+do
+  ./oct_test262 --suite .tmp/test262/test --milestone L8 --config "$mode" \
+    --scope .tmp/non-intl.txt --worker ./octavian --jobs 5 \
+    --snapshot-out ".tmp/$mode.tsv" --status-out ".tmp/$mode.md"
+done
+cmp .tmp/default.tsv .tmp/ray.tsv
+cmp .tmp/default.tsv .tmp/helios-o2-forced.tsv
+```
+
+To compare your run with the published results, extract the archive into a separate directory and compare the files directly.
+
+```sh
+unzip doc/results/test262.zip -d .tmp/published
+cmp .tmp/published/prealpha4-default.tsv .tmp/full.tsv
+cmp .tmp/published/prealpha4-no-intl.tsv .tmp/default.tsv
+```
+
+## TypeScript and JSX
+
+Prism erases type annotations and lowers constructs that need runtime code, including enums and parameter properties. It accepts JSX and TSX. It doesn't check types or read `tsconfig.json`. Use a separate type checker if you want diagnostics. The [TypeScript examples](./modules.md) include a JSX factory.
+
+```sh
+mk build -j 4 ./tools/tsconf
+./oct_tsconf
+```
+
+The pre-alpha 4 run passed 45 tests and verified 85 bytecode records. This is Octavian's own test collection.
+
+## WebAssembly
+
+The engine accepts Wasm binaries through the [WebAssembly JavaScript API](./wasm.md). It supports numeric types, reference types, bulk memory, multi-value returns and fixed-width SIMD. Keep to a single memory and table. Code that needs Wasm GC, exceptions or threads falls outside this release's coverage. The Test262 table above measures JavaScript and internationalization. It doesn't measure Wasm specification coverage.
+
+## Proposals
+
+Use the [list of experimental flags](./cli.md#experimental-syntax) to try proposals, including deferred imports and decorators. Run the same programs again when upgrading. Syntax and semantics can change.

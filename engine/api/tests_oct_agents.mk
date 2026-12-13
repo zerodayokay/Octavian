@@ -4,6 +4,7 @@
 
 import oct_exec.runtime
 import oct_heap.word
+import std.dyn
 
 struct NonSendCtx {
     cell: Cell[int]
@@ -209,26 +210,38 @@ test "L6-08: ClusterOptions seams, ParseClusterProposals, CanBlock getters, Spaw
     Assert(arg.ok)
 }
 
-HookForwardStub(env: mut runtime.Env, ctx: u64, spec: str): ?word.Value {
+// Throw the actual specifier so a missing resolver cannot pass this test.
+RejectAgentSpecifier(
+    host: ?dyn.SharedRef, ctx: u64, env: mut runtime.Env, referrer: u32,
+    spec: word.Value, attrs: word.Value, id: mut u32,
+): runtime.HostModuleStatus {
+    _ = host
     _ = ctx
-    _ = spec
-    _ = runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "forwarded hook")
-    return some(word.Exc)
+    _ = referrer
+    _ = attrs
+    _ = id
+    env.s.agent_cx.pending = spec
+    return runtime.HostModuleStatus.Throw
+}
+
+InstallRejectingResolver(w: mut Inside) {
+    w.SetHostModuleHooks(some(runtime.HostModuleHooks(
+        host: none, ctx: 0, resolve_module: some(RejectAgentSpecifier), load_module: none,
+        init_import_meta: none, import_dynamic: none, ensure_can_compile_strings: none,
+    )))
 }
 
 struct ImportTestState {
     a: &Arena
     setup_ok: bool
     ok: bool
-    hook_calls_on: u64
-    hook_calls_off: u64
+    forwarded: bool
     fail_step: int
 }
 
 EnterImportOnBody(w: mut Inside, out: mut ImportTestState) {
-    w.SetHostLoadImportedModule(0, some(HookForwardStub))
-    ns := w.ResolveModuleNamespace("octavian:agents")
-    out.hook_calls_on = w.HostLoadModuleCalls()
+    InstallRejectingResolver(w)
+    ns := w.ImportModule("octavian:agents") else { return }
     if word.IsObject(ns) {
         w.DefineGlobalValue("ns", ns) else {}
         _ = w.Eval("check.js", """
@@ -247,9 +260,13 @@ EnterImportOnBody(w: mut Inside, out: mut ImportTestState) {
 }
 
 EnterImportOffBody(w: mut Inside, out: mut ImportTestState) {
-    w.SetHostLoadImportedModule(0, some(HookForwardStub))
-    _ = w.ResolveModuleNamespace("octavian:agents")
-    out.hook_calls_off = w.HostLoadModuleCalls()
+    InstallRejectingResolver(w)
+    _ = w.ImportModule("octavian:agents") else {
+        thrown := w.TakeException()
+        text := w.ReadJsString(w.a, thrown) else { return }
+        out.forwarded = (text else { "" }) == "octavian:agents"
+        return
+    }
 }
 
 RunImportHookBody(e: mut Engine, sc: &Scope, st: mut ImportTestState) {
@@ -283,15 +300,14 @@ RunImportHookBody(e: mut Engine, sc: &Scope, st: mut ImportTestState) {
 }
 
 test "L6-08: import octavian:agents resolves synthetically when agents_module is on and forwards when off" (sys: &System) {
-    var st := ImportTestState(a: sys.arena, setup_ok: false, ok: false, hook_calls_on: 99, hook_calls_off: 99, fail_step: 0)
+    var st := ImportTestState(a: sys.arena, setup_ok: false, ok: false, forwarded: false, fail_step: 0)
     RunWithHeap[mut ImportTestState](sys.arena, sys.heap, sys.io, Options.Default(), mut st, RunImportHookBody) else {
         Assert(false)
     }
     Assert(st.fail_step == 0)
     Assert(st.setup_ok)
     Assert(st.ok)
-    Assert(st.hook_calls_on == 0)
-    Assert(st.hook_calls_off == 1)
+    Assert(st.forwarded)
 }
 
 struct BridgeDiag {

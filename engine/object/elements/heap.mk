@@ -20,8 +20,9 @@ export linear mut view struct WordRoot {
     fallback: word.Value
 }
 
-/// Pushes `v` onto `rs` when present, returning a linear `WordRoot` that keeps `v` rooted until `Pop()`.
+/// Pushes a reference onto `rs` when present, returning a linear `WordRoot` that keeps `v` rooted until `Pop()`.
 export PushWordRoot(rs: ?&stdrt.RootScope, v: word.Value): WordRoot from rs {
+    if !word.IsReference(v) { return WordRoot(root: none, fallback: v) }
     if s := rs {
         return WordRoot(root: some(s.Push(v)), fallback: v)
     }

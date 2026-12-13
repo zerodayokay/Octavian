@@ -256,7 +256,7 @@ test "O08 octavian:agents ArrayBuffer transfer detaches sender and delivers inta
 }
 
 // ---------------------------------------------------------------------------
-// 3. Soft & Hard deadlines, Cluster.EnterWithTimeout, RequestFullCollectionOn & CloseOn
+// 3. Soft & Hard deadlines, Cluster.EnterWithHooksAndTimeout, RequestFullCollectionOn & CloseOn
 // ---------------------------------------------------------------------------
 
 struct EnterTimeoutOut {
@@ -404,7 +404,7 @@ RunO08EnterTimeoutBody(e: mut Engine, sc: &Scope, diag: mut O08Diag) {
 
     t0 := native.MonotonicNowNs()
     var out := EnterTimeoutOut(terminated: false, ok: true)
-    _ = cl.EnterWithTimeout[EnterTimeoutOut](&*e, diag.a, some(7), 80, mut out, BodyEnterInfiniteLoop) else {
+    _ = cl.EnterWithHooksAndTimeout[EnterTimeoutOut](&*e, diag.a, some(7), NoEnterHooks, 80, mut out, BodyEnterInfiniteLoop) else {
         diag.fail_step = 21
         return
     }
@@ -417,7 +417,7 @@ RunO08EnterTimeoutBody(e: mut Engine, sc: &Scope, diag: mut O08Diag) {
     diag.ok = true
 }
 
-test "O08 watchdog deadlines (soft RangeError, hard Deadline), EnterWithTimeout, and Agent.CloseOn" (sys: &System) {
+test "O08 watchdog deadlines (soft RangeError, hard Deadline), EnterWithHooksAndTimeout, and Agent.CloseOn" (sys: &System) {
     var d1 := O08Diag(a: sys.arena, io: sys.io, ok: false, fail_step: 0, detail: 0, err_buf: [0; 160], err_len: 0)
     scope to1 := sys.io.Scope() {
         to1.CancelAfter(time.Seconds(15))

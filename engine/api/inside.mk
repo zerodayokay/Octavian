@@ -1,9 +1,10 @@
 // Why: entered host code needs a scoped capability to evaluate scripts, drain microtasks, clone values, and manage heap/realm state.
-// What: Phase, EvalError, EnterError, InsideBody, SecretOf, Inside (EnvMut, Eval, MicrotaskCheckpoint, EnqueueJob, TakeException, VerifyHeap, Describe, Output, SetHostLoadImportedModule, StructuredSerialize*, StructuredDeserialize*, etc.), ExceptionInfo, ReportLine, Failure, and FailureOf.
+// What: Phase, EvalError, EnterError, InsideBody, SecretOf, Inside (EnvMut, Eval, MicrotaskCheckpoint, EnqueueJob, TakeException, VerifyHeap, Describe, Output, StructuredSerialize*, StructuredDeserialize*, etc.), ExceptionInfo, TakeExceptionReport, Failure, and FailureOf.
 // How: wraps a mutable runtime.Env inside a single-agent Inside view whose methods root temporaries and surface parse/runtime/termination errors.
 
 import oct_base.hash
 import oct_exec.agents
+import oct_exec.builtins.errors
 import oct_exec.runtime
 import oct_exec.serialize
 import oct_heap.cage
@@ -73,6 +74,7 @@ export linear view struct Inside {
     code: runtime.ScriptCode
     a: &Arena
     hv: VerifyView
+    snapshot: ?SnapshotSource
     classes: NativeClassRegistry
     ext_buffers: ExternalBufferTable
     replay_hooks: ?runtime.ReplayHooks
@@ -82,7 +84,7 @@ export linear view struct Inside {
 /// Consumes `Inside`, unpinning any deferred replay Promise roots (`[B-5]`) and finalizing/freeing all remaining
 /// adopted external `ArrayBuffer` backing stores.
 Inside.Close(self) {
-    Inside(env: e, code: _, a: _, hv: _, classes: _, ext_buffers: eb, replay_hooks: _, cluster_replay_hooks: _) := self
+    Inside(env: e, code: _, a: _, hv: _, snapshot: _, classes: _, ext_buffers: eb, replay_hooks: _, cluster_replay_hooks: _) := self
     var e_v := e
     for e_v.jobs.DeferredPromiseCount() > 0 {
         removed := e_v.jobs.RemoveDeferredPromise(0)
@@ -107,7 +109,13 @@ export Inside.EnvMut(mut self): mut runtime.Env from self {
 /// Evaluates `src` (named `name`) as a classic script in the agent's current realm (`oct_eval`): its
 /// completion value, or a throw with phase parse (an early error, nothing ran) or runtime (uncaught).
 export Inside.Eval(mut self, name: str, src: str): EvalError!word.Value {
-    return try runtime.ScriptEvaluation(mut self.env, &self.code, self.a, name, src)
+    return runtime.ScriptEvaluation(mut self.env, &self.code, self.a, name, src) else err {
+        match err {
+            runtime.ScriptTerminated { self.env.s.agent_cx.pending = word.Undefined }
+            _ {}
+        }
+        fail err
+    }
 }
 
 /// Runs the agent's microtask queue until it is empty (`oct_microtask_checkpoint`): the jobs in the order
@@ -278,6 +286,29 @@ export Inside.DeferredPromiseCount(&self): int {
     return self.env.jobs.DeferredPromiseCount()
 }
 
+/// Keep a value reachable across allocations, calls and collections.
+/// The returned handle belongs to this agent. Release it once when done.
+export Inside.PinValue(mut self, value: word.Value): ?u64 {
+    return runtime.PinJobRootGen(mut self.env, value)
+}
+
+/// Read the current value after a possible move. A stale handle reads
+/// as undefined. The returned word itself is not a permanent root.
+export Inside.PinnedValue(&self, handle: u64): word.Value {
+    return runtime.GetPinnedJobRootGen(&self.env, handle)
+}
+
+/// Update a live root without changing its handle. Reject a stale handle.
+export Inside.ReplacePinnedValue(mut self, handle: u64, value: word.Value): bool {
+    return runtime.SetPinnedJobRootGen(mut self.env, handle, value)
+}
+
+/// Release a strong root or a pinned weak reference. Releasing an
+/// expired generation fails without disturbing a newer occupant.
+export Inside.ReleasePin(mut self, handle: u64): bool {
+    return runtime.UnpinJobRootGen(mut self.env, handle)
+}
+
 /// Returns the number of active strong pinned job-root slots currently held in `JobQueue` (`[B-5]`).
 export Inside.ActivePinnedRootCount(&self): int {
     return self.env.jobs.ActivePinnedRootCount()
@@ -327,8 +358,28 @@ export struct ExceptionInfo {
 /// getter); its exception is dropped and that part is the default. The thrown value stays pending as it was.
 // OCT: an internal error placeholder (runtime.PlaceholderError) is described as an `InternalError`.
 export Inside.Describe(mut self, a: &Arena, v: word.Value): OutOfMemory!ExceptionInfo from a {
+    return try self.DescribeException(a, v, false)
+}
+
+// Test262 INTERPRETING.md, negative.type, requires the thrown exception's
+// constructor name. Normal embedders report error.name instead. Neither the
+// getter for constructor nor the one for its name can be assumed pure.
+Inside.Test262ErrorName(mut self, a: &Arena, t: &runtime.Temps): OutOfMemory!str from a {
+    ctor := runtime.GenericGetNamed(mut self.env, t.Load(&*self.env.vs, 1), self.env.names.constructor)
+    if !word.IsObject(ctor) {
+        return ""
+    }
+    t.Store(mut *self.env.vs, 2, ctor)
+    if !runtime.IsCallable(mut self.env, t.Load(&*self.env.vs, 2)) {
+        return ""
+    }
+    name := runtime.GenericGetNamed(mut self.env, t.Load(&*self.env.vs, 2), self.env.names.name)
+    return try self.StringText(a, name)
+}
+
+Inside.DescribeException(mut self, a: &Arena, v: word.Value, by_constructor: bool): OutOfMemory!ExceptionInfo from a {
     saved := self.env.s.agent_cx.pending
-    t := runtime.ReserveTopWith(mut self.env, &[saved, v]) else {
+    t := runtime.ReserveTopWith(mut self.env, &[saved, v, word.Undefined]) else {
         self.env.s.agent_cx.pending = saved
         fail OutOfMemory
     }
@@ -351,6 +402,13 @@ export Inside.Describe(mut self, a: &Arena, v: word.Value): OutOfMemory!Exceptio
         return ExceptionInfo(error_type: "", message: try self.StringText(a, text))
     }
     // Either getter can call script and collect (CS38). Reload the described object before each lookup.
+    if by_constructor {
+        kind := try self.Test262ErrorName(a, &t)
+        // A throwing constructor getter is not the original exception.
+        self.env.s.agent_cx.pending = word.Undefined
+        message := runtime.GenericGetNamed(mut self.env, t.Load(&*self.env.vs, 1), self.env.names.message)
+        return ExceptionInfo(error_type: kind, message: try self.StringText(a, message))
+    }
     name := runtime.GenericGetNamed(mut self.env, t.Load(&*self.env.vs, 1), self.env.names.name)
     if word.IsSentinel(name) {
         return ExceptionInfo(error_type: "Error", message: "")
@@ -364,27 +422,74 @@ export Inside.Describe(mut self, a: &Arena, v: word.Value): OutOfMemory!Exceptio
     return ExceptionInfo(error_type: error_type, message: try self.StringText(a, m))
 }
 
-/// The line a host prints for an uncaught exception described by `info`: `Uncaught Name: message` as
-/// Error.prototype.toString joins them (ECMA-262 20.5.3.4: the name alone when the message is empty), or
-/// `Uncaught <String>` for a primitive.
-export ReportLine(a: &Arena, info: &ExceptionInfo): OutOfMemory!str from a {
-    if info.error_type.Len() == 0 {
-        return try a.Fmt("Uncaught {m}\n", (m: info.message))
+/// Consume the pending throw and format it for an uncaught diagnostic.
+/// Take PCs straight from the internal Error data before any name or
+/// message accessor runs. Never read a user-supplied stack property.
+export Inside.TakeExceptionReport(mut self, a: &Arena): OutOfMemory!str from a {
+    var frames: [runtime.MaxStackFrames]runtime.FramePc = [runtime.FramePc(fn_index: 0, pc: 0); runtime.MaxStackFrames]
+    var n := 0
+    if word.IsObject(self.env.s.agent_cx.pending) {
+        idx := word.RefIndex(self.env.s.agent_cx.pending)
+        data := runtime.ReadErrorFrames(mut self.env, idx, mut frames)
+        if word.IsString(data.cached) {
+            text := self.StringText(a, data.cached) else { "" }
+            if text.Len() > 0 {
+                _ = self.TakeException()
+                return try a.Fmt("Uncaught {text}\n", (text: text))
+            }
+        }
+        n = data.count
     }
-    if info.message.Len() == 0 {
-        return try a.Fmt("Uncaught {t}\n", (t: info.error_type))
+    info := try self.Describe(a, self.TakeException())
+    if n == 0 {
+        return try FormatException(a, &info, "")
     }
-    return try a.Fmt("Uncaught {t}: {m}\n", (t: info.error_type, m: info.message))
+    var scratch := try a.Sub()
+    defer scratch.Free()
+    var trace := List[u8].New(&scratch)
+    errors.FormatFrames(&self.env, &scratch, frames[0..n], mut trace) else {
+        return try FormatException(a, &info, "")
+    }
+    tail := str.From(trace.Items()) else { "" }
+    return try FormatException(a, &info, tail)
 }
 
-/// What the agent's host functions wrote since the last ClearOutput (`print`'s lines, host.mk), as WTF-8 bytes.
+// Join name and message as Error.prototype.toString does (20.5.3.4).
+FormatException(a: &Arena, info: &ExceptionInfo, tail: str): OutOfMemory!str from a {
+    if info.error_type.Len() == 0 {
+        return try a.Fmt("Uncaught {m}{s}\n", (m: info.message, s: tail))
+    }
+    if info.message.Len() == 0 {
+        return try a.Fmt("Uncaught {t}{s}\n", (t: info.error_type, s: tail))
+    }
+    return try a.Fmt("Uncaught {t}: {m}{s}\n", (t: info.error_type, m: info.message, s: tail))
+}
+
+/// Standard output since ClearOutput, as WTF-8 bytes. This includes any console log lines.
 export Inside.Output(&self): []u8 from self {
     return self.env.out.Items()
 }
 
-/// Forgets the agent's output once the host has written it.
+/// UTF-8 for text hosts. Valid output borrows the buffer directly. If a
+/// lone surrogate occurs, only the display copy substitutes U+FFFD.
+export Inside.OutputText(&self, a: &Arena): OutOfMemory!str from self, a {
+    bytes := self.Output()
+    text := str.From(bytes) else { return try CopyOutputText(a, bytes) }
+    return text
+}
+
+CopyOutputText(a: &Arena, bytes: []u8): OutOfMemory!str from a {
+    buf := try a.Slice[u8](bytes.Len())
+    (mut buf[..]).CopyFrom(bytes)
+    string.ReplaceLoneSurrogates(mut buf[..])
+    // INVARIANT T9: canonical WTF-8 output is valid UTF-8 once each lone surrogate has been replaced.
+    return str.From(buf[..]).Must()
+}
+
+/// Clear standard output and diagnostics after the host has read both.
 export Inside.ClearOutput(mut self) {
     self.env.out.Clear()
+    self.env.jobs.console_errors.Clear()
 }
 
 /// Reports whether this agent's `[[CanBlock]]` flag is true (`04 11`, `06 2`).
@@ -407,21 +512,6 @@ export Inside.Proposals(&self): u32 {
     return self.env.jobs.Proposals()
 }
 
-/// Installs the host's `HostLoadImportedModule` hook.
-export Inside.SetHostLoadImportedModule(mut self, ctx: u64, f: ?runtime.HostLoadImportedModuleFn) {
-    self.env.jobs.SetHostLoadImportedModule(ctx, f)
-}
-
-/// Returns how many times `HostLoadImportedModule` was invoked on this agent.
-export Inside.HostLoadModuleCalls(&self): u64 {
-    return self.env.jobs.HostLoadModuleCalls()
-}
-
-/// Resolves `specifier` through the module loader (`"octavian:agents"` interception BEFORE `HostLoadImportedModule`).
-export Inside.ResolveModuleNamespace(mut self, specifier: str): word.Value {
-    return runtime.ResolveModuleNamespace(mut self.env, specifier)
-}
-
 /// Returns `(hits, misses)` of this agent's `isolated(f)` identity cache.
 export Inside.IsolatedCacheStats(&self): (hits: u64, misses: u64) {
     return (hits: self.env.jobs.IsolatedCacheHits(), misses: self.env.jobs.IsolatedCacheMisses())
@@ -432,20 +522,10 @@ export Inside.PostSerializeStats(&self): (copied_string_bytes: u64, public_refs:
     return (copied_string_bytes: self.env.jobs.PostStringBytesCopied(), public_refs: self.env.jobs.PostPublicRefCount())
 }
 
-// The UTF-8 text of String `v` in `a`; empty for a value that is no String, or whose WTF-8 holds a lone
-// surrogate (T5), which no `str` holds.
-Inside.StringText(mut self, a: &Arena, v: word.Value): OutOfMemory!str from a {
-    if !word.IsString(v) {
-        return ""
-    }
-    flat := try self.env.s.Flatten(word.RefIndex(v))
-    cl := self.env.s.Cells()
-    span := cl.SpanOf(flat) else {
-        return ""
-    }
-    var buf := try a.Slice[u8](Cast[int](span.len))
-    cl.ReadBytes(span.idx, span.size, span.off, mut buf[..])
-    return str.From(buf[..]) else { "" }
+// Do not lose a whole error name or message over one unpaired code unit.
+Inside.StringText(&self, a: &Arena, v: word.Value): OutOfMemory!str from a {
+    if !word.IsString(v) { return "" }
+    return try string.CopyText(word.RefIndex(v), self.env.s.Cells(), a)
 }
 
 /// Sets the optional SharedArrayBuffer reservation cap (bytes) on this agent's primary realm.

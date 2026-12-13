@@ -540,11 +540,10 @@ IsFinalSigma(b: []u8, pos: int, next_pos: int): bool {
         if !dec.valid {
             break
         }
-        if IsCased(dec.cp) {
-            before_cased = true
-            break
-        }
+        // Case_Ignorable is consumed before testing Cased. The two
+        // properties overlap, for example at U+0345.
         if !IsCaseIgnorable(dec.cp) {
+            before_cased = IsCased(dec.cp)
             break
         }
     }
@@ -558,11 +557,8 @@ IsFinalSigma(b: []u8, pos: int, next_pos: int): bool {
         if !dec.valid {
             break
         }
-        if IsCased(dec.cp) {
-            return false
-        }
         if !IsCaseIgnorable(dec.cp) {
-            break
+            return !IsCased(dec.cp)
         }
     }
     return true

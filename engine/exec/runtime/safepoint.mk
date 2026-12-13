@@ -63,8 +63,10 @@ export const RangeEnvGlobalObj: u32 = 13
 export const RangeRootScope: u32 = 14
 /// Range 15: snapshotted live native Helios stack-map GC root words across `cx.entry_top` .
 export const RangeNativeRoots: u32 = 15
+/// Cached ASCII strings, each allocated on the first successful indexed read.
+const RangeAscii: u32 = 16
 /// The number of ranges.
-const AgentRangeCount: u32 = 16
+const AgentRangeCount: u32 = 17
 
 /// Builds an `AgentRoots` over all agent realms (`peers[0..PeerCount]`), job queue, and agent-local shapes.
 export AgentRoots.Of(r: mut realm.Realm, jobs: mut JobQueue, ss: &shape.ShapeSpace, agent: ?&shape.AgentShapes): AgentRoots from r, jobs, ss, agent {
@@ -171,7 +173,7 @@ impl halo.RootSource for AgentRoots {
             return realm.IntrinsicCount
         }
         if r == RangeJobs {
-            return Trunc[u32](self.jobs.jobs.Len())
+            return Trunc[u32](self.jobs.jobs.Len()) *% JobRootStride
         }
         if r == RangeGlobalDict {
             if g := self.realm.PeerGlobalObjectAt(0) {
@@ -202,6 +204,9 @@ impl halo.RootSource for AgentRoots {
         }
         if r == RangeIsolatedCacheKeys {
             return Trunc[u32](self.jobs.isolated_cache_keys.Len())
+        }
+        if r == RangeAscii {
+            return Trunc[u32](AsciiCount)
         }
         if r == RangeAgentPinned {
             return Trunc[u32](self.jobs.pinned_roots.Len())
@@ -320,6 +325,9 @@ impl halo.RootSource for AgentRoots {
             at := Cast[int](i)
             return if at < ks.Len() { ks[at] } else { word.Undefined }
         }
+        if r == RangeAscii {
+            return if Cast[int](i) < AsciiCount { self.jobs.ascii_units[Cast[int](i)] } else { word.Undefined }
+        }
         if r == RangeAgentPinned {
             ps := self.jobs.pinned_roots.Items()
             at := Cast[int](i)
@@ -399,6 +407,10 @@ impl halo.RootSource for AgentRoots {
             at := Cast[int](i)
             if at < ks.Len() {
                 ks[at] = w
+            }
+        } else if r == RangeAscii {
+            if Cast[int](i) < AsciiCount {
+                self.jobs.ascii_units[Cast[int](i)] = w
             }
         } else if r == RangeAgentPinned {
             ps := self.jobs.pinned_roots.ItemsMut()
@@ -516,19 +528,27 @@ AgentRoots.StorePeerScriptScope(mut self, i: u32, w: word.Value) {
     }
 }
 
-/// Job `i` of the queue; `undefined` past its end (the scanners never ask past `RangeLen`).
+/// Each position names one of a job's three potentially live words.
 AgentRoots.LoadJob(&self, i: u32): word.Value {
-    jobs := self.jobs.jobs.Items()
-    at := Cast[int](i)
-    return if at < jobs.Len() { jobs[at] } else { word.Undefined }
+    at := Cast[int](i / JobRootStride)
+    if at >= self.jobs.jobs.Len() { return word.Undefined }
+    which := i % JobRootStride
+    if which == JobHandlerRoot { return self.jobs.job_meta.Items()[at].handler }
+    if which == JobDerivedRoot { return self.jobs.job_meta.Items()[at].derived }
+    return self.jobs.jobs.Items()[at]
 }
 
-/// Rewrites job `i` of the queue.
+/// Rewrite the corresponding word after a move.
 AgentRoots.StoreJob(mut self, i: u32, w: word.Value) {
-    jobs := self.jobs.jobs.ItemsMut()
-    at := Cast[int](i)
-    if at < jobs.Len() {
-        jobs[at] = w
+    at := Cast[int](i / JobRootStride)
+    if at >= self.jobs.jobs.Len() { return }
+    which := i % JobRootStride
+    if which == JobHandlerRoot {
+        self.jobs.job_meta.ItemsMut()[at].handler = w
+    } else if which == JobDerivedRoot {
+        self.jobs.job_meta.ItemsMut()[at].derived = w
+    } else {
+        self.jobs.jobs.ItemsMut()[at] = w
     }
 }
 
@@ -567,14 +587,13 @@ export DrainPendingCleanups(env: mut Env) {
 /// Enqueues `job` on the agent's microtask queue (HostEnqueuePromiseJob's queue), listing its word in the trusted
 /// remembered list when it names a nursery cell (RT1), so a nursery collection finds it.
 export EnqueueJob(env: mut Env, job: word.Value): OutOfMemory!void {
+    try PushJob(env, job, EmptyJobMeta)
+}
+
+PushJob(env: mut Env, job: word.Value, meta: JobMeta): OutOfMemory!void {
     n := env.jobs.jobs.Len()
-    // Classified before the push, so `job` is read before any call that takes the environment (CS38).
-    young := halo.NamesNursery(&*env.s.bt, job)
-    try env.jobs.Push(job)
-    if young {
-        // A position past 2^24 sets the range's scan-all bit (`Add`), so the clamp never aliases a listed job.
-        env.trusted_rem.Add(RangeJobs, if n > Cast[int](halo.RootIndexMask) { halo.RootIndexMask +% 1 } else { Trunc[u32](n) })
-    }
+    try env.jobs.Push(job, meta)
+    RememberJobRoots(env, Trunc[u32](n))
 }
 
 /// The root source covers all owned realms (`peers[0..PeerCount]`) and the owning agent's shape catalogue .
@@ -958,8 +977,9 @@ export Safepoint(env: mut Env) {
     if check := env.after_collect {
         // A successful OS10 slice includes a nursery collection. A phase change also covers final marking, which
         // can reclaim large cells before the ordinary sweep advances.
-        if env.s.nursery.CollectionCount() != before || phase_before != env.cycle.Phase() {
-            check(env)
+        nursery_collected := env.s.nursery.CollectionCount() != before
+        if nursery_collected || phase_before != env.cycle.Phase() {
+            check(env, nursery_collected)
         }
     }
 }

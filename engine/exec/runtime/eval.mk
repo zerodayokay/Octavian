@@ -10,9 +10,7 @@ import oct_front.prism
 import oct_heap.roots
 import oct_heap.word
 import oct_object.elements
-import oct_object.prop
 import oct_object.realm
-import oct_object.shape
 
 // ECMA-262 19.2.1.2 HostEnsureCanCompileStrings (sec-hostensurecancompilestrings)
 /// Invokes `env.module_hooks.ensure_can_compile_strings` when installed; otherwise permits compilation (`word.True`).
@@ -32,8 +30,9 @@ export HostEnsureCanCompileStrings(env: mut Env, parameter_strings: []word.Value
     return word.True
 }
 
-// Flattens JS String `s_word` and copies its WTF-8 bytes into scratch arena `sc` as a `str`.
-CopyJsStringToStr(env: mut Env, s_word: word.Value, sc: &Arena): ?str from sc {
+/// Copy a JavaScript source string to stable scratch storage without imposing
+/// host UTF-8 constraints on comments, string literals or regexp patterns.
+export CopyJsSource(env: mut Env, s_word: word.Value, sc: &Arena): ?[]u8 from sc {
     flat := env.s.Flatten(word.RefIndex(s_word)) else {
         _ = Fault(env, OutOfMemory)
         return none
@@ -50,11 +49,7 @@ CopyJsStringToStr(env: mut Env, s_word: word.Value, sc: &Arena): ?str from sc {
     if span.len > 0 {
         cl.ReadBytes(span.idx, span.size, span.off, mut raw[..])
     }
-    text := str.From(raw[..]) else {
-        _ = ThrowIn(env, ErrorKind.SyntaxError, "Invalid UTF-8 in source string")
-        return none
-    }
-    return some(text)
+    return some(raw[..])
 }
 
 // ECMA-262 19.2.1.3 EvalDeclarationInstantiation (sec-evaldeclarationinstantiation) for sloppy eval:
@@ -77,7 +72,21 @@ InstantiateSloppyEvalVars(env: mut Env, unit: &prism.ParseUnit, map: &lumen.Atom
     }
     var target_tbl := word.Undefined
     if direct && word.IsObject(caller_dynenv) {
-        target_tbl = EnsureNearestEvalVarTable(env, caller_dynenv)
+        chain := ReserveTopWith(env, &[caller_dynenv]) else {
+            return word.Exc
+        }
+        defer Release(env, chain)
+        // 3.d. Check all lexical conflicts before installing any var. A
+        // with record never participates, even if its object has a trap.
+        for dec in decls {
+            if dec.scope_id == 0 && (dec.kind == prism.DeclKind.Var || dec.kind == prism.DeclKind.Function) {
+                status := CheckEvalDeclaration(env, chain.Load(&*env.vs, 0), map.Of(dec.name_atom))
+                if word.IsSentinel(status) {
+                    return status
+                }
+            }
+        }
+        target_tbl = EnsureNearestEvalVarTable(env, chain.Load(&*env.vs, 0))
         if word.IsSentinel(target_tbl) {
             return target_tbl
         }
@@ -104,7 +113,9 @@ InstantiateSloppyEvalVars(env: mut Env, unit: &prism.ParseUnit, map: &lumen.Atom
         }
         return word.Undefined
     }
-    // Global target: check lexical conflict, then create configurable writable property if absent (19.2.1.3 step 16).
+    // ECMA-262 19.2.1.3 steps 3-16. Validate all names before creating
+    // a property. A conflicting lexical declaration takes precedence.
+    var refused: ?u32 = none
     for dec in decls {
         if dec.scope_id != 0 || (dec.kind != prism.DeclKind.Var && dec.kind != prism.DeclKind.Function) {
             continue
@@ -116,15 +127,13 @@ InstantiateSloppyEvalVars(env: mut Env, unit: &prism.ParseUnit, map: &lumen.Atom
         if env.realm.GlobalObject().ScriptScope().Lookup(atom).IsSome() {
             return ThrowIn(env, ErrorKind.SyntaxError, "Identifier has already been declared")
         }
+        if !CanDeclareGlobal(&*env, atom, dec.kind == prism.DeclKind.Function) {
+            refused = some(atom)
+        }
     }
-    g_obj := EnsureGlobalObject(env)
-    if word.IsSentinel(g_obj) {
-        return g_obj
+    if name := refused {
+        return ThrowNamed(env, ErrorKind.TypeError, name, " cannot be declared")
     }
-    gt := ReserveTopWith(env, &[g_obj]) else {
-        return word.Exc
-    }
-    defer Release(env, gt)
     for dec in decls {
         if dec.scope_id != 0 || (dec.kind != prism.DeclKind.Var && dec.kind != prism.DeclKind.Function) {
             continue
@@ -133,40 +142,23 @@ InstantiateSloppyEvalVars(env: mut Env, unit: &prism.ParseUnit, map: &lumen.Atom
         if atom == lumen.ImageNoAtom {
             continue
         }
-        pk := prop.AtomPropertyKey(env.s.Cells(), atom)
-        own := GetOwnPropertyStatus(env, word.RefIndex(gt.Load(&*env.vs, 0)), pk)
-        if own.outcome == ProxyOwnOutcome.Exc {
-            return word.Exc
-        }
-        if own.outcome == ProxyOwnOutcome.Term {
-            return word.Term
-        }
-        if own.outcome != ProxyOwnOutcome.Found {
-            desc := PropertyDescriptor(
-                present: DescValue | DescWritable | DescEnumerable | DescConfigurable,
-                attrs: shape.AttrWritable | shape.AttrEnumerable | shape.AttrConfigurable,
-                value: word.Undefined,
-                get: word.Undefined,
-                set: word.Undefined,
-            )
-            r := DefineOwnProperty(env, word.RefIndex(gt.Load(&*env.vs, 0)), pk, &desc)
-            if word.IsSentinel(r) {
-                return r
-            }
+        r := CreateGlobalBinding(env, atom, dec.kind == prism.DeclKind.Function, true)
+        if word.IsSentinel(r) {
+            return r
         }
     }
     return word.Undefined
 }
 
 // Pushes and executes a compiled `FunctionKind.Eval` frame with `eval_this` in r0 and `eval_dynenv` in r1.
-RunEvalFrame(env: mut Env, fn_index: u32, eval_this: word.Value, eval_dynenv: word.Value): word.Value {
+RunEvalFrame(env: mut Env, fn_index: u32, eval_this: word.Value, eval_dynenv: word.Value, callee: word.Value, target: word.Value): word.Value {
     e := env.code.GetFunction(fn_index) else {
         return InternalIn(env)
     }
     ray := env.ray else {
         return InternalIn(env)
     }
-    t := ReserveTopWith(env, &[eval_this, eval_dynenv]) else {
+    t := ReserveTopWith(env, &[eval_this, eval_dynenv, callee, target]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -178,11 +170,11 @@ RunEvalFrame(env: mut Env, fn_index: u32, eval_this: word.Value, eval_dynenv: wo
         fn_index: fn_index,
         arity: e.Arity(),
         regs: e.Regs(),
-        argc: 1,
+        argc: u32(e.Arity()),
         return_state: 0,
-        callee: word.Undefined,
-        new_target: word.Undefined,
-        this: t.Load(&*env.vs, 0),
+        callee: t.Load(&*env.vs, 2),
+        new_target: t.Load(&*env.vs, 3),
+        this: if u32(e.Arity()) == lumen.EvalThisCell { word.Undefined } else { t.Load(&*env.vs, 0) },
         realm: h.Cx().realm,
     )
     if PushFrame(mut h, mut *env.vs, &f) != word.Undefined {
@@ -191,7 +183,10 @@ RunEvalFrame(env: mut Env, fn_index: u32, eval_this: word.Value, eval_dynenv: wo
     }
     // Deliver caller's DynEnv (or undefined) in parameter register 1 (`gen_body.mk:InitDynEnv`).
     env.vs.WriteReg(fp, 1, t.Load(&*env.vs, 1))
-    Prologue(mut *env.vs, fp, e.Arity(), e.Regs(), 1)
+    if u32(e.Arity()) == lumen.EvalThisCell {
+        env.vs.WriteReg(fp, lumen.EvalThisCell, t.Load(&*env.vs, 0))
+    }
+    Prologue(mut *env.vs, fp, e.Arity(), e.Regs(), u32(e.Arity()))
     res := ray.RunIn(env, fp, 0)
     if res == word.Exc {
         MaterializePendingError(env)
@@ -212,11 +207,31 @@ export PerformEvalIn(
     allow_super_prop: bool,
     allow_super_call: bool,
 ): word.Value {
+    var flags: u16 = 0
+    if allow_new_target {
+        flags = flags | lumen.FlagEvalNewTarget
+    }
+    if allow_super_prop {
+        flags = flags | lumen.FlagEvalSuperProperty
+    }
+    if allow_super_call {
+        flags = flags | lumen.FlagEvalSuperCall
+    }
+    return PerformEvalWithContext(env, x, strict_caller, direct, caller_dynenv, caller_this, word.Undefined, word.Undefined, flags, none)
+}
+
+// ECMA-262 19.2.1.1 PerformEval (sec-performeval)
+// Preserve the entire function environment across the host policy call,
+// compilation and execution. A derived receiver is still a cell here.
+PerformEvalWithContext(
+    env: mut Env, x: word.Value, strict_caller: bool, direct: bool,
+    caller_dynenv: word.Value, caller_this: word.Value, callee: word.Value, target: word.Value, flags: u16, caller_fp: ?u64,
+): word.Value {
     // 2. If x is not a String, return x.
     if !word.IsString(x) {
         return x
     }
-    t := ReserveTopWith(env, &[x, caller_dynenv, caller_this]) else {
+    t := ReserveTopWith(env, &[x, caller_dynenv, caller_this, callee, target]) else {
         return word.Exc
     }
     defer Release(env, t)
@@ -233,21 +248,34 @@ export PerformEvalIn(
     }
     defer sc.Free()
     s0 := t.Load(&*env.vs, 0)
-    text := CopyJsStringToStr(env, s0, &sc) else {
+    text := CopyJsSource(env, s0, &sc) else {
         return word.Exc
+    }
+    // The host has accepted this source. Empty statements need no name
+    // lookup, declaration instantiation or frame, even inside a class.
+    if prism.IsEmptyEval(&sc, text, strict_caller) {
+        SafepointIfDue(env)
+        return if TermPending(&*env) { word.Term } else { word.Undefined }
     }
     var parse_opts := ScriptParseOptions(&*env)
     parse_opts.strict = strict_caller
-    parse_opts.allow_new_target = direct && allow_new_target
-    parse_opts.allow_super_prop = direct && allow_super_prop
-    parse_opts.allow_super_call = direct && allow_super_call
-    unit := ParseSourceChecked(env, &sc, "<eval>", text, prism.SourceKind.Script, prism.ParseGoal.EvalGoal, &parse_opts) else err {
+    parse_opts.allow_new_target = direct && (flags & lumen.FlagEvalNewTarget) != 0
+    parse_opts.allow_super_prop = direct && (flags & lumen.FlagEvalSuperProperty) != 0
+    parse_opts.allow_super_call = direct && (flags & lumen.FlagEvalSuperCall) != 0
+    parse_opts.in_class_field_init = direct && (flags & lumen.FlagFieldContext) != 0
+    names := EvalPrivateNames(&*env, &sc, caller_fp) else {
+        return Fault(env, OutOfMemory)
+    }
+    unit := ParseBytesWithPrivateNames(env, &sc, "<eval>", text, prism.SourceKind.Script, prism.ParseGoal.EvalGoal, &parse_opts, names) else err {
         return match err {
             ScriptThrow(phase: _) { word.Exc }
             ScriptTerminated { word.Term }
             OutOfMemory { Fault(env, OutOfMemory) }
             _ { InternalIn(env) }
         }
+    }
+    if result := EvalLiteral(env, &unit) {
+        return result
     }
     map := InternUnit(env, &sc, &unit) else {
         return Fault(env, OutOfMemory)
@@ -259,10 +287,19 @@ export PerformEvalIn(
             return inst
         }
     }
-    fn_index := Compile(mut *env.code, &hs.code, &sc, &unit, &map, text, mut *env.jobs) else err {
+    fn_index := Compile(mut *env.code, &hs.code, &sc, &unit, &map, "<eval>", mut *env.jobs) else err {
         return match err {
             OutOfMemory { Fault(env, OutOfMemory) }
             _ { InternalIn(env) }
+        }
+    }
+    if fp := caller_fp {
+        if names.Len() != 0 {
+            wrapper := EvalClosure(env, fp, fn_index, &t, 3)
+            if word.IsSentinel(wrapper) {
+                return wrapper
+            }
+            t.Store(mut *env.vs, 3, wrapper)
         }
     }
     var eval_this := word.Undefined
@@ -276,7 +313,7 @@ export PerformEvalIn(
             return eval_this
         }
     }
-    return RunEvalFrame(env, fn_index, eval_this, eval_dynenv)
+    return RunEvalFrame(env, fn_index, eval_this, eval_dynenv, t.Load(&*env.vs, 3), t.Load(&*env.vs, 4))
 }
 
 // ECMA-262 19.2.1.1 PerformEval (sec-performeval)
@@ -288,9 +325,22 @@ export PerformEval(env: mut Env, x: word.Value, strict_caller: bool, direct: boo
 /// Evaluates `text` in the active realm with a fresh per-evaluation lexical environment (for
 /// `ShadowRealm.prototype.evaluate`, TC39 ShadowRealm 3.2.2 steps 5–16), preserving `Parse` vs `Runtime` phase.
 export ShadowRealmEvalSource(env: mut Env, code: &ScriptCode, a: &Arena, name: str, text: str): ScriptError!word.Value {
+    return try ShadowRealmEvalBytes(env, code, a, name, text.AsBytes())
+}
+
+/// Evaluate the canonical WTF-8 form of a JS String in a ShadowRealm.
+export ShadowRealmEvalBytes(env: mut Env, code: &ScriptCode, a: &Arena, name: str, text: []u8): ScriptError!word.Value {
     var parse_opts := ScriptParseOptions(&*env)
     parse_opts.strict = false
-    unit := try ParseSourceChecked(env, a, name, text, prism.SourceKind.Script, prism.ParseGoal.EvalGoal, &parse_opts)
+    unit := try ParseSourceBytesChecked(env, a, name, text, prism.SourceKind.Script, prism.ParseGoal.EvalGoal, &parse_opts)
+    if result := EvalLiteral(env, &unit) {
+        if result == word.Term { fail ScriptTerminated }
+        if result == word.Exc {
+            MaterializePendingError(env)
+            fail ScriptThrow(phase: Phase.Runtime)
+        }
+        return result
+    }
     map := try InternUnit(env, a, &unit)
     is_strict_eval := unit.bodies.Len() > 0 && unit.bodies[0].strict
     if !is_strict_eval {
@@ -303,7 +353,7 @@ export ShadowRealmEvalSource(env: mut Env, code: &ScriptCode, a: &Arena, name: s
             fail ScriptThrow(phase: Phase.Runtime)
         }
     }
-    fn_index := try Compile(mut *env.code, code, a, &unit, &map, text, mut *env.jobs)
+    fn_index := try Compile(mut *env.code, code, a, &unit, &map, name, mut *env.jobs)
     eval_this := EnsureGlobalObject(env)
     if eval_this == word.Term {
         fail ScriptTerminated
@@ -312,7 +362,7 @@ export ShadowRealmEvalSource(env: mut Env, code: &ScriptCode, a: &Arena, name: s
         MaterializePendingError(env)
         fail ScriptThrow(phase: Phase.Runtime)
     }
-    res := RunEvalFrame(env, fn_index, eval_this, word.Undefined)
+    res := RunEvalFrame(env, fn_index, eval_this, word.Undefined, word.Undefined, word.Undefined)
     if res == word.Term {
         fail ScriptTerminated
     }
@@ -364,20 +414,12 @@ CallEvalAt(env: mut Env, fp: u64, pc: u32, x: &Exited, is_spread: bool): Resume 
     if args.Len() == 0 {
         return FinishCallAt(env, fp, pc, x, word.Undefined)
     }
-    // Check caller function kind for direct eval `new.target` / `super` syntax allowance.
-    var allow_nt := false
-    var allow_sp := false
-    var allow_sc := false
-    if img := FrameImage(&*env.code, &*env.vs, fp) {
-        if info := lumen.ImageFunction(img.Bytes()) {
-            k := info.kind
-            allow_nt = k != lumen.FunctionKind.Script && k != lumen.FunctionKind.Module && k != lumen.FunctionKind.Eval
-            allow_sp = k == lumen.FunctionKind.Method || k == lumen.FunctionKind.Getter || k == lumen.FunctionKind.Setter || k == lumen.FunctionKind.BaseCtor || k == lumen.FunctionKind.DerivedCtor
-            allow_sc = k == lumen.FunctionKind.DerivedCtor
-        }
-    }
-    v := PerformEvalIn(env, args.Items()[0], x.strict, true, t.Load(&*env.vs, 1), env.vs.ReadReg(fp, 0), allow_nt, allow_sp, allow_sc)
-    return FinishCallAt(env, fp, pc, x, v)
+    // Direct eval sees the caller's lexical this, super and new.target.
+    // Neither a nested eval nor an arrow creates a new function environment.
+    ctx := ContextOf(&*env, fp)
+    return FinishCallAt(env, fp, pc, x, PerformEvalWithContext(env, args.Items()[0], x.strict, true,
+        t.Load(&*env.vs, 1), ReceiverBinding(env, fp, &ctx), LexicalCallee(&*env, fp, &ctx),
+        LexicalNewTarget(env, fp, &ctx), ctx.flags, some(fp)))
 }
 
 // ECMA-262 20.2.1.1.1 CreateDynamicFunction (sec-createdynamicfunction)
@@ -444,11 +486,11 @@ CreateDynamicFunctionWithKind(env: mut Env, constructor: word.Value, new_target:
         return InternalIn(env)
     }
     p_w := t.Load(&*env.vs, 0)
-    p_str := CopyJsStringToStr(env, p_w, &sc) else {
+    p_str := CopyJsSource(env, p_w, &sc) else {
         return word.Exc
     }
     b_w := t.Load(&*env.vs, 1)
-    b_str := CopyJsStringToStr(env, b_w, &sc) else {
+    b_str := CopyJsSource(env, b_w, &sc) else {
         return word.Exc
     }
     parse_opts := ScriptParseOptions(&*env)
@@ -459,10 +501,10 @@ CreateDynamicFunctionWithKind(env: mut Env, constructor: word.Value, new_target:
         _ { "function" }
     }
     // 14-15. Separately validate FormalParameters and FunctionBody to prevent `)` / `}` breakout attacks.
-    param_check := sc.Fmt("{pre} anonymous({p}\n) {{}}", (pre: prefix, p: p_str)) else {
+    param_check := FunctionExpressionBytes(&sc, prefix, p_str, "".AsBytes()) else {
         return Fault(env, OutOfMemory)
     }
-    _ = ParseSourceChecked(env, &sc, "<Function:params>", param_check, prism.SourceKind.Script, prism.ParseGoal.ScriptGoal, &parse_opts) else err {
+    _ = ParseSourceBytesChecked(env, &sc, "<Function:params>", param_check, prism.SourceKind.Script, prism.ParseGoal.ScriptGoal, &parse_opts) else err {
         return match err {
             ScriptThrow(phase: _) { word.Exc }
             ScriptTerminated { word.Term }
@@ -471,7 +513,7 @@ CreateDynamicFunctionWithKind(env: mut Env, constructor: word.Value, new_target:
         }
     }
     if dyn_kind == 0 {
-        _ = ParseSourceChecked(env, &sc, "<Function:body>", b_str, prism.SourceKind.Script, prism.ParseGoal.FunctionGoal, &parse_opts) else err {
+        _ = ParseSourceBytesChecked(env, &sc, "<Function:body>", b_str, prism.SourceKind.Script, prism.ParseGoal.FunctionGoal, &parse_opts) else err {
             return match err {
                 ScriptThrow(phase: _) { word.Exc }
                 ScriptTerminated { word.Term }
@@ -480,10 +522,10 @@ CreateDynamicFunctionWithKind(env: mut Env, constructor: word.Value, new_target:
             }
         }
     } else {
-        body_check := sc.Fmt("({pre} anonymous() {{\n{b}\n}})", (pre: prefix, b: b_str)) else {
+        body_check := FunctionExpressionBytes(&sc, prefix, "".AsBytes(), b_str) else {
             return Fault(env, OutOfMemory)
         }
-        _ = ParseSourceChecked(env, &sc, "<Function:body>", body_check, prism.SourceKind.Script, prism.ParseGoal.ScriptGoal, &parse_opts) else err {
+        _ = ParseSourceBytesChecked(env, &sc, "<Function:body>", body_check, prism.SourceKind.Script, prism.ParseGoal.ScriptGoal, &parse_opts) else err {
             return match err {
                 ScriptThrow(phase: _) { word.Exc }
                 ScriptTerminated { word.Term }
@@ -493,10 +535,10 @@ CreateDynamicFunctionWithKind(env: mut Env, constructor: word.Value, new_target:
         }
     }
     // 13 & 16-31. Compile parenthesized function expression and evaluate to obtain the closure object.
-    whole := sc.Fmt("({pre} anonymous({p}\n) {{\n{b}\n}})", (pre: prefix, p: p_str, b: b_str)) else {
+    whole := FunctionExpressionBytes(&sc, prefix, p_str, b_str) else {
         return Fault(env, OutOfMemory)
     }
-    fn_val := ScriptEvaluation(env, &hs.code, &sc, "<Function>", whole) else err {
+    fn_val := EvaluateScriptBytes(env, &hs.code, &sc, "<Function>", whole) else err {
         return match err {
             ScriptThrow(phase: _) { word.Exc }
             ScriptTerminated { word.Term }
@@ -509,7 +551,7 @@ CreateDynamicFunctionWithKind(env: mut Env, constructor: word.Value, new_target:
     nt_now := t.Load(&*env.vs, 2)
     ctor_now := t.Load(&*env.vs, 3)
     if word.IsObject(nt_now) && nt_now != ctor_now && word.IsObject(t.Load(&*env.vs, 0)) {
-        proto := GenericGetNamed(env, nt_now, env.names.prototype)
+        proto := DynamicPrototype(env, &t, 2, dyn_kind)
         if word.IsSentinel(proto) {
             return proto
         }

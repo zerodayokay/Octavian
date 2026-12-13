@@ -353,7 +353,7 @@ Walker.CheckPlacement(mut self, idx: u32, b: u32, d: &BlockMeta, lay: &Layout, l
     gc := lay.gc
     bytes := u64(lay.granules) << 3
     is_large := (gc & cage.GcLarge) != 0
-    // AL2: every cell above 8 KiB, and no other, is large; a filler is sized by the hole it covers.
+    // AL2: classify by the allocator's size limit. A filler spans its hole.
     if !lay.filler && (bytes > halo.MediumMaxBytes) != is_large {
         self.report.Add(Fault.SizeClass, idx, 0)
         return false

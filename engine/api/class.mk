@@ -503,7 +503,7 @@ BuildNativeClassShape(env: mut runtime.Env, t: &runtime.Temps, proto_slot: u64, 
                 fail vm.RangeError
             }
             phash := symbol.KeyHash(env.s.Cells(), pname)
-            add := try env.ss.AddPrivate(ag, sid, pname, phash, false, false)
+            add := try env.ss.AddPrivate(ag, sid, pname, phash, shape.PrivateKind.Field, false)
             sid = add.shape
             i = i +% 1
         }

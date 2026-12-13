@@ -1,8 +1,8 @@
-// Direct Helios IR lowering for closures, capture cells, local cells, and TDZ guards (`CL1`, `CL3`):
-//   - `CreateClosure`: gathers explicit SSA inputs for `ParentReg`/`ParentCell`/`ParentCapture` and emits
-//     `CallFast(LowHostEntryBit | LowHostCreateClosureBit | child_fn_index)` with full safepoint GC rooting.
-//   - `LdNewTarget`, `NewCell`, `LdLocalCell`, `StLocalCell`, `LdLocalCellChecked`, `StLocalCellChecked`,
-//     `CheckTdz`, `LdCapture`, `LdCell`, `StCell`, `LdCellChecked`, `StCellChecked`.
+// Why: The inline capture limit changes the physical location of every
+// capture, including the first slot of an overflowing function.
+// What: Closure, cell, new-target and temporal dead zone lowering.
+// How: Use the verified lexical capture count to select the CL1 inline
+// slots or the CL7 capture list before loading a value or a cell.
 
 import helios_ir
 import layout
@@ -23,8 +23,35 @@ LowEmitHoleGuard(b: mut Builder, g: mut helios_ir.Graph, val: helios_ir.NodeId):
     b.SetBlock(ok_blk)
 }
 
+// A closure keeps at most MaxInlineCaptures lexical captures inline.
+// The class element plan, when present, follows the lexical storage.
+// The slot-to-cell links are immutable even when the cell value changes.
+struct CaptureBase {
+    idx: helios_ir.NodeId
+    offset: u64
+}
+
+CaptureBase.Load(&self, g: mut helios_ir.Graph, blk: helios_ir.BlockId, j: u32): layout.CompileError!helios_ir.NodeId {
+    off := self.offset +% (u64(j) << 3)
+    n := try g.AddImm(blk, helios_ir.Op.LoadField, helios_ir.Rep.Tagged, off, &[self.idx])
+    try g.SetLocs(n, helios_ir.LocSet.Empty())
+    return n
+}
+
+LowCaptureBase(b: &Builder, g: mut helios_ir.Graph): layout.CompileError!CaptureBase {
+    blk := b.Block()
+    idx := try g.Add(blk, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, &[b.callee])
+    inline_base := CaptureBase(idx: idx, offset: closure.OffFirstCapture)
+    if b.Record().captures.Len() <= Cast[int](closure.MaxInlineCaptures) {
+        return inline_base
+    }
+    list := try inline_base.Load(g, blk, 0)
+    list_idx := try g.Add(blk, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, &[list])
+    return CaptureBase(idx: list_idx, offset: closure.OffCaptureListWords)
+}
+
 // `CreateClosure d, k`: gathers explicit SSA inputs for each inline capture (`ParentReg`/`ParentCell`
-// from `b.Reg`, `ParentCapture` from `b.callee` at `closure.CaptureOffset`) and emits a safepoint `CallFast`
+// from `b.Reg`, `ParentCapture` from the parent lexical storage) and emits a safepoint `CallFast`
 // to `HeliosClusterCreateClosure` with `LowHostCreateClosureBit | child_fn_index`.
 LowEmitCreateClosure[S: LowSource](st: mut LowState, src: &S, b: mut Builder, g: mut helios_ir.Graph, ins: &lumen.DecodedInstr): layout.CompileError!bool {
     if ins.operand_count < 2 || ins.operand_count > 3 || ins.operands[1].val < 0 {
@@ -58,9 +85,9 @@ LowEmitCreateClosure[S: LowSource](st: mut LowState, src: &S, b: mut Builder, g:
     blk := b.Block()
     undef := try LowWord(g, blk, word.Undefined)
     hdr0 := if b.callee != helios_ir.NoNode { b.callee } else { undef }
-    var cls_idx := helios_ir.NoNode
+    var base := CaptureBase(idx: helios_ir.NoNode, offset: 0)
     if needs_callee {
-        cls_idx = try g.Add(blk, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, &[b.callee])
+        base = try LowCaptureBase(&*b, g)
     }
     st.args.Clear()
     st.args.Push(hdr0) else { fail LowOom() }
@@ -68,11 +95,7 @@ LowEmitCreateClosure[S: LowSource](st: mut LowState, src: &S, b: mut Builder, g:
     for d in desc.captures {
         v := match d.src_kind {
             .ParentReg | .ParentCell { try b.Reg(int(d.index)) }
-            .ParentCapture {
-                lv := try g.AddImm(blk, helios_ir.Op.LoadField, helios_ir.Rep.Tagged, closure.CaptureOffset(d.index), &[cls_idx])
-                try g.SetLocs(lv, helios_ir.LocSet.Empty())
-                lv
-            }
+            .ParentCapture { try base.Load(g, blk, d.index) }
             _ { return false }
         }
         st.args.Push(v) else { fail LowOom() }
@@ -153,18 +176,14 @@ LowEmitCheckTdz(b: mut Builder, g: mut helios_ir.Graph, ins: &lumen.DecodedInstr
     return true
 }
 
-// `LdCapture d, n`: reads immutable by-value capture slot `n` directly from `b.callee` (`closure.CaptureOffset`).
+// `LdCapture d, n`: reads immutable by-value capture slot `n` from its verified storage.
 LowEmitLdCapture(b: mut Builder, g: mut helios_ir.Graph, ins: &lumen.DecodedInstr): layout.CompileError!bool {
     if ins.operand_count != 2 || b.callee == helios_ir.NoNode || ins.operands[1].val < 0 {
         return false
     }
     cap_idx := Trunc[u32](ins.operands[1].val)
-    off := closure.CaptureOffset(cap_idx)
-    blk := b.Block()
-    cls_idx := try g.Add(blk, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, &[b.callee])
-    val := try g.AddImm(blk, helios_ir.Op.LoadField, helios_ir.Rep.Tagged, off, &[cls_idx])
-    // Value capture slots are written once at CreateClosure and immutable thereafter.
-    try g.SetLocs(val, helios_ir.LocSet.Empty())
+    base := try LowCaptureBase(&*b, g)
+    val := try base.Load(g, b.Block(), cap_idx)
     try b.SetReg(int(ins.operands[0].val), val)
     return true
 }
@@ -175,11 +194,9 @@ LowEmitLdCell(b: mut Builder, g: mut helios_ir.Graph, ins: &lumen.DecodedInstr, 
         return false
     }
     cap_idx := Trunc[u32](ins.operands[1].val)
-    off := closure.CaptureOffset(cap_idx)
     blk := b.Block()
-    cls_idx := try g.Add(blk, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, &[b.callee])
-    cell_w := try g.AddImm(blk, helios_ir.Op.LoadField, helios_ir.Rep.Tagged, off, &[cls_idx])
-    try g.SetLocs(cell_w, helios_ir.LocSet.Empty())
+    base := try LowCaptureBase(&*b, g)
+    cell_w := try base.Load(g, blk, cap_idx)
     cell_idx := try g.Add(blk, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, &[cell_w])
     val := try LowLoadField(g, blk, cell_idx, u64(layout.CaptureCellValue), helios_ir.Rep.Tagged)
     if checked {
@@ -196,12 +213,10 @@ LowEmitStCell(b: mut Builder, g: mut helios_ir.Graph, ins: &lumen.DecodedInstr, 
         return false
     }
     cap_idx := Trunc[u32](ins.operands[0].val)
-    off := closure.CaptureOffset(cap_idx)
     val := try b.Reg(int(ins.operands[1].val))
     blk := b.Block()
-    cls_idx := try g.Add(blk, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, &[b.callee])
-    cell_w := try g.AddImm(blk, helios_ir.Op.LoadField, helios_ir.Rep.Tagged, off, &[cls_idx])
-    try g.SetLocs(cell_w, helios_ir.LocSet.Empty())
+    base := try LowCaptureBase(&*b, g)
+    cell_w := try base.Load(g, blk, cap_idx)
     cell_idx := try g.Add(blk, helios_ir.Op.UnboxIndex, helios_ir.Rep.Index32, &[cell_w])
     if checked {
         cur := try LowLoadField(g, blk, cell_idx, u64(layout.CaptureCellValue), helios_ir.Rep.Tagged)

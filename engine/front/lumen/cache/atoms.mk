@@ -1,6 +1,6 @@
 // Why: cached bytecode must not retain session- or agent-specific atom IDs across compilations.
 //
-// What: AtomLookup, AtomInterner, MapAtomLookup (New, Put, FromUnit), and AtomEntryWriter (New, Seal).
+// What: AtomLookup, AtomInterner, MapAtomLookup (New, Put, FromUnit), and LumaWriter (New, Seal).
 //
 // How: normalizes every atom reference in a CodeRecord to dense cache ordinals 0..M-1 when sealing a
 // LUMA cache entry and remaps those ordinals back into the target agent's atom table on load.
@@ -17,8 +17,6 @@ import std.simd
 // `ImportCell`) is normalized to dense cache ordinals `0..M-1` on store and re-interned into the
 // target agent's atom table on load.
 
-/// Magic tag `"LUMA"` (little-endian u32) for bytecode cache entries carrying a portable Atom Table.
-export const MagicAtoms: u32 = 0x414D_554C
 const OffAtomSecLen: int = 80
 const AtomHeaderBytes: int = 84
 
@@ -139,6 +137,14 @@ export AtomTableBuilder.New(a: &Arena): AtomTableBuilder from a {
         buckets: Map[u64, u32].New(a),
         next: List[i32].New(a),
     )
+}
+
+// Debug verification needs the same portable remap as execution, but
+// its temporary ordinal table need not modify the running cluster.
+impl AtomInterner for AtomTableBuilder {
+    Intern(mut self, bytes: []u8): OutOfMemory!u32 {
+        return try self.InternBytes(bytes)
+    }
 }
 
 // 64-bit FNV-1a hash for deterministic deduplication of atom WTF-8 byte slices.
@@ -369,36 +375,22 @@ export NormalizeRecord[L: AtomLookup](
 /// Decodes a `LUMA` atom table section and interns every entry into `interner`, returning the
 /// `ordinal -> target_atom_id` slice, or none when the section is malformed or truncated (G1).
 export DecodeAtomTable[I: AtomInterner](a: &Arena, sec: []u8, interner: mut I): OutOfMemory!?[]u32 from a {
-    if sec.Len() < 4 {
-        return none
-    }
-    count := int(U32At(sec, 0))
-    if count > (sec.Len() - 4) / 4 {
-        return none
-    }
+    count := ValidateAtomTableFraming(sec) else { return none }
+    return some(try InternValidatedAtoms(a, sec, count, interner))
+}
+
+// Only called on a complete, validated section. A malformed late entry
+// must never leave earlier strings pinned in the cluster atom table.
+InternValidatedAtoms[I: AtomInterner](a: &Arena, sec: []u8, count: int, interner: mut I): OutOfMemory![]u32 from a {
     remap := try a.Slice[u32](count)
     var pos := 4
     for i in 0..count {
-        if pos + 4 > sec.Len() {
-            return none
-        }
         n := int(U32At(sec, pos))
         pos += 4
-        if n < 0 || n > sec.Len() - pos {
-            return none
-        }
-        ab := sec[pos..pos + n]
-        // B-6: reject malformed WTF-8 as corrupt payload (`none`), never letting interners misclassify it as OOM.
-        if !simd.ValidWtf8(ab) {
-            return none
-        }
-        remap[i] = try interner.Intern(ab)
+        remap[i] = try interner.Intern(sec[pos..pos + n])
         pos += n
     }
-    if pos != sec.Len() {
-        return none
-    }
-    return some(remap[..])
+    return remap[..]
 }
 
 /// Maps a cache atom ordinal `ord` into `remap`, keeping `ImageNoAtom` (returns none if out of bounds).
@@ -664,49 +656,67 @@ export ApplyRemap(rec: mut lumen.CodeRecord, remap: []u32, made: []u32) {
     }
 }
 
+// The index preserves Prism body identities across cache hits without
+// embedding the caller's source or parsing the same file a second time.
+const IndexEntryBytes: int = 8
+const BodyIdOffset: int = 4
+
+struct ImageIndex {
+    size: u32
+    body_id: u32
+}
+
+WriteIndex(bytes: mut []u8, offset: int, index: []ImageIndex) {
+    for i in 0..index.Len() {
+        at := offset + IndexEntryBytes * i
+        _ = bits.WriteU32LE(bytes, at, index[i].size)
+        _ = bits.WriteU32LE(bytes, at + BodyIdOffset, index[i].body_id)
+    }
+}
+
 /// Builds a portable `"LUMA"` cache entry with full atom-table normalization while delegating live
-/// function creation to `inner`. Use `LoadWithAtoms` to load and remap into any target session.
-export view struct AtomEntryWriter[S: lumen.RecordSink, L: AtomLookup] {
+/// function creation to `inner`. Use `LoadScript` to load and remap into any target session.
+export view struct LumaWriter[S: lumen.RecordSink] {
     /// The underlying sink (accessible after `Seal`).
     export inner: S
-    lookup: &L
+    lookup: MapAtomLookup
     a: &Arena
     out: List[u8]
-    lens: List[u32]
+    index: List[ImageIndex]
     ordinals: Map[u32, u32]
     atoms: AtomTableBuilder
 }
 
 /// Creates a portable atom-normalizing cache entry writer over `inner` and `lookup`.
-export AtomEntryWriter[S, L].New(a: &Arena, inner: S, lookup: &L): OutOfMemory!AtomEntryWriter[S, L] from a, inner, lookup {
+export LumaWriter[S].New(a: &Arena, inner: S, lookup: MapAtomLookup): OutOfMemory!LumaWriter[S] from a, inner, lookup {
     var out := List[u8].New(a)
     try out.Resize(AtomHeaderBytes, 0)
-    return AtomEntryWriter[S, L](
+    return LumaWriter[S](
         inner: inner,
         lookup: lookup,
         a: a,
         out: out,
-        lens: List[u32].New(a),
+        index: List[ImageIndex].New(a),
         ordinals: Map[u32, u32].New(a),
         atoms: AtomTableBuilder.New(a),
     )
 }
 
-impl[S: lumen.RecordSink, L: AtomLookup] lumen.RecordSink for AtomEntryWriter[S, L] {
-    Make(mut self, rec: &lumen.CodeRecord): lumen.LumenError!u32 {
-        fn_index := try self.inner.Make(rec)
-        norm := try NormalizeRecord(self.a, rec, self.lookup, mut self.atoms, &self.ordinals)
+impl[S: lumen.RecordSink] lumen.RecordSink for LumaWriter[S] {
+    Make(mut self, rec: &lumen.CodeRecord, body_id: u32): lumen.LumenError!u32 {
+        fn_index := try self.inner.Make(rec, body_id)
+        norm := try NormalizeRecord(self.a, rec, &self.lookup, mut self.atoms, &self.ordinals)
         img := try lumen.WriteImage(self.a, &norm)
         try self.out.Extend(img)
-        try self.ordinals.Set(fn_index, Trunc[u32](self.lens.Len()))
-        try self.lens.Push(Trunc[u32](img.Len()))
+        try self.ordinals.Set(fn_index, Trunc[u32](self.index.Len()))
+        try self.index.Push(ImageIndex(size: Trunc[u32](img.Len()), body_id: body_id))
         return fn_index
     }
 }
 
-/// Seals the portable `"LUMA"` entry (header + normalized images + length table + atom table + BLAKE3 trailer).
-export AtomEntryWriter[S, L].Seal(self, root: u32, key: &Key, build: &BuildId): (entry: ?[]u8, inner: S) from self {
-    AtomEntryWriter(inner, lookup: _, a, out, lens, ordinals, atoms) := self
+/// Seals the portable `"LUMA"` entry (header + normalized images + image index + atom table + BLAKE3 trailer).
+export LumaWriter[S].Seal(self, root: u32, key: &Key, build: &BuildId): (entry: ?[]u8, inner: S) from self {
+    LumaWriter(inner, lookup: _, a, out, index, ordinals, atoms) := self
     root_ordinal := ordinals.Get(&root) else {
         return (entry: none, inner)
     }
@@ -714,24 +724,22 @@ export AtomEntryWriter[S, L].Seal(self, root: u32, key: &Key, build: &BuildId): 
         return (entry: none, inner)
     }
     var entry := out
-    lens_at := entry.Len()
-    atoms_at := lens_at + 4 * lens.Len()
+    index_at := entry.Len()
+    atoms_at := index_at + IndexEntryBytes * index.Len()
     body := atoms_at + atom_sec.Len()
     entry.Resize(body + TrailerBytes, 0) else {
         return (entry: none, inner)
     }
     bytes := entry.ItemsMut()
-    for i in 0..lens.Len() {
-        _ = bits.WriteU32LE(bytes, lens_at + 4 * i, lens.Items()[i])
-    }
+    WriteIndex(bytes, index_at, index.Items())
     if atom_sec.Len() > 0 {
         (mut bytes[atoms_at..body]).CopyFrom(atom_sec)
     }
-    _ = bits.WriteU32LE(bytes, OffMagic, MagicAtoms)
+    _ = bits.WriteU32LE(bytes, OffMagic, LumaMagic)
     _ = bits.WriteU32LE(bytes, OffVersion, lumen.LumenFormatVersion)
     (mut bytes[OffBuild..OffBuild + 32]).CopyFrom(build)
     (mut bytes[OffKey..OffKey + 32]).CopyFrom(key)
-    _ = bits.WriteU32LE(bytes, OffCount, Trunc[u32](lens.Len()))
+    _ = bits.WriteU32LE(bytes, OffCount, Trunc[u32](index.Len()))
     _ = bits.WriteU32LE(bytes, OffRoot, *root_ordinal)
     _ = bits.WriteU32LE(bytes, OffAtomSecLen, Trunc[u32](atom_sec.Len()))
     trailer := hash.Blake3(bytes[0..body])

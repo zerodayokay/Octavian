@@ -53,6 +53,7 @@ ProxyDefineOwnPropertyHookAdapter(
 /// Returns the `runtime.ProxyHooks` dispatch table for `Env.proxy`.
 export BuildProxyHooks(): runtime.ProxyHooks {
     return runtime.ProxyHooks(
+        standard_forwarding: true,
         get_prototype_of: ProxyGetPrototypeOf,
         set_prototype_of: ProxySetPrototypeOf,
         is_extensible: ProxyIsExtensible,

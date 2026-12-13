@@ -1,6 +1,7 @@
 // JS-backed WebAssembly cell accessors and linear-memory / table helper operations for `NativeWasmInst`.
 // 100% pure safe Mk (zero unsafe); strict CS38 moving-GC rooting across every allocating operation.
 
+import oct_base.bits
 import front_wasm = oct_front.wasm
 import oct_exec.builtins.bigint
 import oct_exec.builtins.buffer
@@ -310,7 +311,7 @@ JsConvertToWasmSlot(env: mut runtime.Env, f: &JsWasmCallFrame, t: &runtime.Temps
     return match vt {
         .I32 {
             n := object.ToNumber(env, t.Load(&*env.vs, val_slot)) else { return none }
-            some(wasm_jit.WasmArgSlot(lo: u64(Trunc[u32](object.Int32Of(n))), hi: 0))
+            some(wasm_jit.WasmArgSlot(lo: u64(Trunc[u32](bits.ToInt32(n))), hi: 0))
         }
         .I64 {
             i := bigint.ToBigInt64(env, t.Load(&*env.vs, val_slot)) else { return none }

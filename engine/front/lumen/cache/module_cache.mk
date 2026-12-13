@@ -6,7 +6,7 @@ import std.simd
 
 // Portable `"LUMA"` module-level bytecode cache envelope.
 //
-// Script `"LUMA"` (existing, bit-for-bit preserved):
+// Script LUMA header:
 //   0..4   magic "LUMA" (`LumaMagic = 0x414D_554C`)
 //   4..8   version `LumenFormatVersion`
 //   8..40  build_id (32B)
@@ -14,7 +14,7 @@ import std.simd
 //   72..76 function count N
 //   76..80 root ordinal
 //   80..84 atom_sec_len
-//   84..   N normalized CodeRecord images + 4*N image lengths + atom table + 32B BLAKE3 trailer
+//   84..   N normalized CodeRecord images + 8*N index bytes (image size, source body ID) + atom table + 32B BLAKE3 trailer
 //
 // Module `"LUMA"` (extends header by 4 bytes, distinguishes via version `LumaModuleVersion`):
 //   0..4   magic "LUMA" (`LumaMagic = 0x414D_554C`)
@@ -25,10 +25,10 @@ import std.simd
 //   76..80 root ordinal
 //   80..84 atom_sec_len
 //   84..88 mod_sec_len
-//   88..   N normalized CodeRecord images + 4*N image lengths + atom table + module metadata + 32B BLAKE3 trailer
+//   88..   N normalized CodeRecord images + 8*N index bytes (image size, source body ID) + atom table + module metadata + 32B BLAKE3 trailer
 
 /// Magic tag `"LUMA"` (little-endian u32: `0x414D_554C`).
-export const LumaMagic: u32 = MagicAtoms
+export const LumaMagic: u32 = 0x414D_554C
 
 /// Version word marking a module-level `"LUMA"` envelope carrying serialized `CompiledModule` metadata.
 export const LumaModuleVersion: u32 = (u32(1) << 16) | lumen.LumenFormatVersion
@@ -36,7 +36,7 @@ export const LumaModuleVersion: u32 = (u32(1) << 16) | lumen.LumenFormatVersion
 const OffModSecLen: int = 84
 const ModuleHeaderBytes: int = 88
 
-// Module metadata `flags` bits inside `mod_sec[4..8]` (backward-compatible v1 extension).
+// Module metadata `flags` bits inside `mod_sec[4..8]`.
 const LumaModFlagHasTla: u32 = 1 << 0
 const LumaModFlagHasVxts: u32 = 1 << 1
 const LumaModFlagsValidMask: u32 = LumaModFlagHasTla | LumaModFlagHasVxts
@@ -101,7 +101,7 @@ struct LumaLayout {
     hdr_bytes: int
     count: int
     root: int
-    lens_at: int
+    index_at: int
     atoms_at: int
     atoms_len: int
     mod_at: int
@@ -112,8 +112,8 @@ struct LumaLayout {
     vxts_len: int
 }
 
-// Validates header, BLAKE3 trailer, length table, atom table framing, and module metadata framing
-// without allocating (100% G1 panic-free on arbitrary bytes).
+// Validates header, BLAKE3 trailer, image index, atom table framing, and module metadata framing
+// without allocating.
 CheckLumaLayout(bytes: []u8, expected_build: ?&BuildId, expected_key: ?&Key): LumaError!LumaLayout {
     if bytes.Len() < AtomHeaderBytes + TrailerBytes {
         fail LumaError(kind: LumaErrorKind.Truncated)
@@ -164,15 +164,20 @@ CheckLumaLayout(bytes: []u8, expected_build: ?&BuildId, expected_key: ?&Key): Lu
     }
     mod_at := body - mod_len
     atoms_at := mod_at - atoms_len
-    if count > (atoms_at - hdr_bytes) / 4 {
+    if count > (atoms_at - hdr_bytes) / IndexEntryBytes {
         fail LumaError(kind: LumaErrorKind.CorruptPayload)
     }
-    lens_at := atoms_at - 4 * count
-    images := lens_at - hdr_bytes
+    index_at := atoms_at - IndexEntryBytes * count
+    images := index_at - hdr_bytes
     var total := 0
     for i in 0..count {
-        n := int(U32At(bytes, lens_at + 4 * i))
-        if n <= 0 || n > images - total {
+        at := index_at + IndexEntryBytes * i
+        id := U32At(bytes, at + BodyIdOffset)
+        if id != lumen.NoSourceBody && int(id) >= count {
+            fail LumaError(kind: LumaErrorKind.CorruptPayload)
+        }
+        n := int(U32At(bytes, at))
+        if n < lumen.ImageCodeOffset || n > images - total {
             fail LumaError(kind: LumaErrorKind.CorruptPayload)
         }
         total += n
@@ -197,7 +202,7 @@ CheckLumaLayout(bytes: []u8, expected_build: ?&BuildId, expected_key: ?&Key): Lu
         hdr_bytes: hdr_bytes,
         count: count,
         root: root,
-        lens_at: lens_at,
+        index_at: index_at,
         atoms_at: atoms_at,
         atoms_len: atoms_len,
         mod_at: mod_at,
@@ -445,7 +450,7 @@ export ExtractLumaTypeSummary(bytes: []u8): LumaError!?[]u8 from bytes {
 }
 
 /// Verifies a `"LUMA"` binary cache envelope's header, version, optional `expected_build`, BLAKE3
-/// checksum, length table, atom table, and module metadata framing (100% G1 panic-free).
+/// checksum, image index, atom table, and module metadata framing.
 export VerifyLumaWithBuild(bytes: []u8, expected_build: ?&BuildId): LumaError!LumaHeader {
     lay := try CheckLumaLayout(bytes, expected_build, none)
     var bid: BuildId = [0; 32]
@@ -698,9 +703,9 @@ DecodeModuleMeta(
     ))
 }
 
-/// Seals a module-level `"LUMA"` entry (88B header + normalized images + length table + atom table
+/// Seals a module-level `"LUMA"` entry (88B header + normalized images + image index + atom table
 /// + serialized `CompiledModule` metadata + BLAKE3 trailer).
-export AtomEntryWriter[S, L].SealModule(
+export LumaWriter[S].SealModule(
     self,
     cm: &lumen.CompiledModule,
     key: &Key,
@@ -710,14 +715,14 @@ export AtomEntryWriter[S, L].SealModule(
 }
 
 /// Seals a module-level `"LUMA"` entry with an optional embedded `"VXTS"` v1 TypeSummary payload.
-export AtomEntryWriter[S, L].SealModuleWithVxts(
+export LumaWriter[S].SealModuleWithVxts(
     self,
     cm: &lumen.CompiledModule,
     key: &Key,
     build: &BuildId,
     vxts_bytes: []u8,
 ): (entry: ?[]u8, inner: S) from self {
-    AtomEntryWriter(inner, lookup, a, out, lens, ordinals, atoms) := self
+    LumaWriter(inner, lookup, a, out, index, ordinals, atoms) := self
     root_ordinal := ordinals.Get(&cm.root_fn) else {
         return (entry: none, inner)
     }
@@ -725,7 +730,7 @@ export AtomEntryWriter[S, L].SealModuleWithVxts(
         return (entry: none, inner)
     }
     var ab := atoms
-    mod_sec := EncodeModuleMetaWithVxts(a, cm, lookup, mut ab, vxts_bytes) else {
+    mod_sec := EncodeModuleMetaWithVxts(a, cm, &lookup, mut ab, vxts_bytes) else {
         return (entry: none, inner)
     }
     atom_sec := ab.Encode(a) else {
@@ -736,19 +741,17 @@ export AtomEntryWriter[S, L].SealModuleWithVxts(
         return (entry: none, inner)
     }
     imgs := raw_imgs[AtomHeaderBytes..]
-    lens_at := ModuleHeaderBytes + imgs.Len()
-    atoms_at := lens_at + 4 * lens.Len()
+    index_at := ModuleHeaderBytes + imgs.Len()
+    atoms_at := index_at + IndexEntryBytes * index.Len()
     mod_at := atoms_at + atom_sec.Len()
     body := mod_at + mod_sec.Len()
     buf := a.Slice[u8](body + TrailerBytes) else {
         return (entry: none, inner)
     }
     if imgs.Len() > 0 {
-        (mut buf[ModuleHeaderBytes..lens_at]).CopyFrom(imgs)
+        (mut buf[ModuleHeaderBytes..index_at]).CopyFrom(imgs)
     }
-    for i in 0..lens.Len() {
-        _ = bits.WriteU32LE(buf, lens_at + 4 * i, lens.Items()[i])
-    }
+    WriteIndex(buf, index_at, index.Items())
     if atom_sec.Len() > 0 {
         (mut buf[atoms_at..mod_at]).CopyFrom(atom_sec)
     }
@@ -759,104 +762,11 @@ export AtomEntryWriter[S, L].SealModuleWithVxts(
     _ = bits.WriteU32LE(buf, OffVersion, LumaModuleVersion)
     (mut buf[OffBuild..OffBuild + 32]).CopyFrom(build)
     (mut buf[OffKey..OffKey + 32]).CopyFrom(key)
-    _ = bits.WriteU32LE(buf, OffCount, Trunc[u32](Cast[u64](lens.Len())))
+    _ = bits.WriteU32LE(buf, OffCount, Trunc[u32](Cast[u64](index.Len())))
     _ = bits.WriteU32LE(buf, OffRoot, *root_ordinal)
     _ = bits.WriteU32LE(buf, OffAtomSecLen, Trunc[u32](Cast[u64](atom_sec.Len())))
     _ = bits.WriteU32LE(buf, OffModSecLen, Trunc[u32](Cast[u64](mod_sec.Len())))
     trailer := hash.Blake3(buf[0..body])
     (mut buf[body..]).CopyFrom(&trailer)
     return (entry: some(buf[..]), inner)
-}
-
-/// Loads a portable script `"LUMA"` entry (optionally checking `expected_key`) into `sink` and
-/// re-interns all atoms through `interner`. Creates zero functions on any validation failure (`G1`/`SX19`).
-export LoadWithAtomsAnyKey[S: lumen.RecordSink, I: AtomInterner](
-    a: &Arena,
-    entry: []u8,
-    expected_key: ?&Key,
-    build: &BuildId,
-    sink: mut S,
-    interner: mut I,
-): lumen.LumenError!?u32 {
-    lay := CheckLumaLayout(entry, some(build), expected_key) else {
-        return none
-    }
-    if lay.is_module {
-        return none
-    }
-    remap := try DecodeAtomTable(a, entry[lay.atoms_at..lay.atoms_at + lay.atoms_len], interner) else {
-        return none
-    }
-    var recs := List[lumen.CodeRecord].New(a)
-    var at := lay.hdr_bytes
-    for i in 0..lay.count {
-        n := int(U32At(entry, lay.lens_at + 4 * i))
-        rec := lumen.ReadImage(a, entry[at..at + n]) else err {
-            match err {
-                OutOfMemory { fail OutOfMemory }
-                _ { return none }
-            }
-        }
-        if !CheckRecordOrdinals(&rec, remap.Len(), i) {
-            return none
-        }
-        try recs.Push(rec)
-        at += n
-    }
-    var made := try a.Slice[u32](lay.count)
-    for i in 0..lay.count {
-        ApplyRemap(mut recs.ItemsMut()[i], remap, made[..])
-        made[i] = try sink.Make(&recs.Items()[i])
-    }
-    return some(made[lay.root])
-}
-
-/// Loads a portable module `"LUMA"` entry (optionally checking `expected_key`) into `sink`,
-/// re-interning every atom through `interner` and returning the remapped `CompiledModule`.
-/// Validates every header field, BLAKE3 trailer, atom table, module metadata, and CodeRecord BEFORE
-/// emitting any function into `sink` (`G1`/`SX19`).
-export LoadModuleWithAtoms[S: lumen.RecordSink, I: AtomInterner](
-    a: &Arena,
-    entry: []u8,
-    expected_key: ?&Key,
-    build: &BuildId,
-    sink: mut S,
-    interner: mut I,
-): lumen.LumenError!?lumen.CompiledModule from a {
-    lay := CheckLumaLayout(entry, some(build), expected_key) else {
-        return none
-    }
-    if !lay.is_module {
-        return none
-    }
-    remap := try DecodeAtomTable(a, entry[lay.atoms_at..lay.atoms_at + lay.atoms_len], interner) else {
-        return none
-    }
-    var recs := List[lumen.CodeRecord].New(a)
-    var at := lay.hdr_bytes
-    for i in 0..lay.count {
-        n := int(U32At(entry, lay.lens_at + 4 * i))
-        rec := lumen.ReadImage(a, entry[at..at + n]) else err {
-            match err {
-                OutOfMemory { fail OutOfMemory }
-                _ { return none }
-            }
-        }
-        if !CheckRecordOrdinals(&rec, remap.Len(), i) {
-            return none
-        }
-        try recs.Push(rec)
-        at += n
-    }
-    // Decode module metadata before touching `sink` so any failure leaves `sink` untouched.
-    var cm := try DecodeModuleMeta(a, entry[lay.mod_at..lay.mod_at + lay.mod_len], remap, 0) else {
-        return none
-    }
-    var made := try a.Slice[u32](lay.count)
-    for i in 0..lay.count {
-        ApplyRemap(mut recs.ItemsMut()[i], remap, made[..])
-        made[i] = try sink.Make(&recs.Items()[i])
-    }
-    cm.root_fn = made[lay.root]
-    return some(cm)
 }

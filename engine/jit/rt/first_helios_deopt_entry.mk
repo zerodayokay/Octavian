@@ -368,7 +368,7 @@ FirstHeliosDeoptDispatchScope(env: mut runtime.Env, run: mut FirstHeliosDeoptSco
                     return FirstHeliosDeoptAction.Done(val: EntInternal(env))
                 }
                 if check := env.after_collect {
-                    check(env)
+                    check(env, true)
                 }
                 c_after := env.vs.ReadFrameCell(recon.fp, stack.CellCallee)
                 a_after := env.vs.ReadFrameCell(recon.fp, stack.CellArgsBase)

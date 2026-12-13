@@ -1,3 +1,8 @@
+// Why: Integer-indexed exotic objects have distinct conversion and bounds rules.
+// What: TypedArray element reads, writes and own-property dispatch.
+// How: Coerce before witnessing a write and route raw bits through the
+// heap, shared, external or Wasm backing selected by the witness.
+
 import oct_base.bits
 import oct_base.num
 import oct_heap.cage
@@ -14,63 +19,6 @@ import oct_object.value
 import oct_platform.vm
 import stdmath = std.math
 
-// ECMA-262 10.4.5 Integer-Indexed Exotic Objects (TypedArray element dispatch, 01-values-objects.md TA1 / EX6):
-// CanonicalNumericIndexString, IsValidIntegerIndex, TypedArrayGetElement, TypedArraySetElement,
-// TypedArrayDefineOwnProperty, and TypedArrayOwnIndexes across all 12 TypedArray kinds (Int8..BigUint64,
-// including Float16, Uint8Clamped, BigInt64/BigUint64, AUTO length-tracking over resizable ArrayBuffers, and
-// detached/OOB handling).
-
-/// Byte offset of `[[ViewedArrayBuffer]]` inside a TypedArray cell (word 2, Value).
-const OffTaBuffer: u64 = cage.ObjectHeaderBytes
-
-/// Byte offset of `[[ByteOffset]]` inside a TypedArray cell (word 3, raw u64).
-const OffTaByteOffset: u64 = cage.ObjectHeaderBytes +% 8
-
-/// Byte offset of `[[ByteLength]]` inside a TypedArray cell (word 4, raw u64; `AutoLength` for AUTO).
-const OffTaByteLength: u64 = cage.ObjectHeaderBytes +% 16
-
-/// Byte offset of `[[ArrayLength]]` inside a TypedArray cell (word 5, raw u64; `AutoLength` for AUTO).
-const OffTaArrayLength: u64 = cage.ObjectHeaderBytes +% 24
-
-/// Fixed byte size of an `Instance*Array` cell with 0 inline property slots (16 + 4 * 8 = 48).
-const TypedArrayCellBytes: u64 = cage.ObjectHeaderBytes +% 32
-
-/// Sentinel value for `[[ByteLength]]` and `[[ArrayLength]]` on a length-tracking TypedArray (`AUTO`).
-const AutoLength: u64 = 0xFFFF_FFFF_FFFF_FFFF
-
-/// Byte offset of packed metadata inside `InstanceArrayBuffer` / `InstanceSharedArrayBuffer` (word 2, raw u64).
-const OffBufferMeta: u64 = cage.ObjectHeaderBytes
-
-/// Fixed byte size of `InstanceSharedArrayBuffer` (24 bytes: header + 1 raw word).
-const ArrayBufferCellBytes: u64 = cage.ObjectHeaderBytes +% 8
-
-/// Byte offset of extended backing descriptor inside `InstanceArrayBuffer` (word 3, raw u64).
-const OffBufferExt: u64 = cage.ObjectHeaderBytes +% 8
-
-/// Fixed byte size of `InstanceArrayBuffer` (32 bytes: header + 2 raw words).
-const ArrayBufferFullCellBytes: u64 = cage.ObjectHeaderBytes +% 16
-
-/// Low 32-bit mask for `StoreIndex.raw` or `wasm_mem_id` in `OffBufferExt`.
-const BufferExtIdMask: u64 = 0xFFFF_FFFF
-
-/// Flag bit 34 in `OffBufferExt`: external/guarded Wasm linear memory accessed via `env.WasmHooks()`.
-const FlagBufferExternalMem: u64 = u64(1) << 34
-
-/// Flag bit 35 in `OffBufferExt`: non-moving `DataCage` `data.Stores` backing.
-const FlagBufferDataStore: u64 = u64(1) << 35
-
-/// Flag bit 36 in `OffBufferExt`: `OffBufferMeta` lengths are scaled in 64 KiB Wasm pages.
-const FlagBufferLenInWasmPages: u64 = u64(1) << 36
-
-/// Flag bit 37 in `OffBufferExt`: host-backed external memory dispatched via `Env.HostExtRead`/`HostExtWrite`.
-const FlagBufferHostExt: u64 = u64(1) << 37
-
-/// Mask for 31-bit byte length in `OffBufferMeta`.
-const BufferLenMask: u64 = 0x7FFF_FFFF
-
-/// Flag bit 31 in `OffBufferMeta`: buffer is detached.
-const FlagBufferDetached: u64 = u64(1) << 31
-
 /// Poll cadence mask for BI3 polls.
 const TaPollMask: int = 4095
 
@@ -79,141 +27,6 @@ const MaxBigIntDecimalDigits: int = 323_228_497
 
 /// Empty limb slice for `0n`.
 const ZeroBigIntLimbs: [0]u64 = []
-
-/// Element shift (`log2(elementSize)`) for TypedArray `inst_type`.
-ElemShift(inst_type: u16): u64 {
-    return match inst_type {
-        cell.InstanceInt8Array | cell.InstanceUint8Array | cell.InstanceUint8ClampedArray { 0 }
-        cell.InstanceInt16Array | cell.InstanceUint16Array | cell.InstanceFloat16Array { 1 }
-        cell.InstanceInt32Array | cell.InstanceUint32Array | cell.InstanceFloat32Array { 2 }
-        _ { 3 }
-    }
-}
-
-/// True when `inst_type` is `BigInt64Array` or `BigUint64Array`.
-IsBigIntTypedArray(inst_type: u16): bool {
-    return inst_type == cell.InstanceBigInt64Array || inst_type == cell.InstanceBigUint64Array
-}
-
-/// Witness record caching a TypedArray's underlying buffer byte length (ECMA-262 10.4.5.10).
-struct TypedArrayWitness {
-    ta_idx: u32
-    buf_idx: u32
-    inst_type: u16
-    byte_offset: u64
-    raw_byte_len: u64
-    raw_array_len: u64
-    cached_buf_len: u64
-    detached: bool
-    is_shared: bool
-    store_idx: trusted.StoreIndex
-}
-
-DetachedTypedArrayWitness(ta_idx: u32, inst_type: u16): TypedArrayWitness {
-    return TypedArrayWitness(
-        ta_idx: ta_idx,
-        buf_idx: 0,
-        inst_type: inst_type,
-        byte_offset: 0,
-        raw_byte_len: 0,
-        raw_array_len: 0,
-        cached_buf_len: 0,
-        detached: true,
-        is_shared: false,
-        store_idx: trusted.NoStore,
-    )
-}
-
-// ECMA-262 10.4.5.10 MakeTypedArrayWithBufferWitnessRecord (sec-maketypedarraywithbufferwitnessrecord)
-MakeTypedArrayWitness(env: &Env, ta_idx: u32, inst_type: u16): TypedArrayWitness {
-    buf_val := env.s.bt.CellLoadValue(env.s.c, ta_idx, TypedArrayCellBytes, OffTaBuffer)
-    if !word.IsObject(buf_val) {
-        return DetachedTypedArrayWitness(ta_idx, inst_type)
-    }
-    buf_idx := word.RefIndex(buf_val)
-    sid := env.s.bt.CellLoadShapeId(env.s.c, buf_idx, cage.ObjectHeaderBytes)
-    buf_inst := env.ss.GetShape(sid).instance_type
-    byte_offset := env.s.bt.CellLoadValue(env.s.c, ta_idx, TypedArrayCellBytes, OffTaByteOffset)
-    raw_byte_len := env.s.bt.CellLoadValue(env.s.c, ta_idx, TypedArrayCellBytes, OffTaByteLength)
-    raw_array_len := env.s.bt.CellLoadValue(env.s.c, ta_idx, TypedArrayCellBytes, OffTaArrayLength)
-    if buf_inst == cell.InstanceSharedArrayBuffer {
-        raw_store := env.s.bt.CellLoadValue(env.s.c, buf_idx, ArrayBufferCellBytes, OffBufferMeta)
-        s_idx := trusted.StoreIndex(raw: Trunc[u32](raw_store & 0xFFFF_FFFF))
-        cached_len := env.realm.SharedStoreByteLength(s_idx)
-        return TypedArrayWitness(
-            ta_idx: ta_idx,
-            buf_idx: buf_idx,
-            inst_type: inst_type,
-            byte_offset: byte_offset,
-            raw_byte_len: raw_byte_len,
-            raw_array_len: raw_array_len,
-            cached_buf_len: cached_len,
-            detached: false,
-            is_shared: true,
-            store_idx: s_idx,
-        )
-    }
-    if buf_inst != cell.InstanceArrayBuffer {
-        return DetachedTypedArrayWitness(ta_idx, inst_type)
-    }
-    meta := env.s.bt.CellLoadValue(env.s.c, buf_idx, ArrayBufferCellBytes, OffBufferMeta)
-    ext := env.s.bt.CellLoadValue(env.s.c, buf_idx, ArrayBufferFullCellBytes, OffBufferExt)
-    detached := (meta & FlagBufferDetached) != 0
-    raw_len := meta & BufferLenMask
-    cached_len := if detached {
-        u64(0)
-    } else if (ext & FlagBufferLenInWasmPages) != 0 {
-        raw_len << 16
-    } else {
-        raw_len
-    }
-    return TypedArrayWitness(
-        ta_idx: ta_idx,
-        buf_idx: buf_idx,
-        inst_type: inst_type,
-        byte_offset: byte_offset,
-        raw_byte_len: raw_byte_len,
-        raw_array_len: raw_array_len,
-        cached_buf_len: cached_len,
-        detached: detached,
-        is_shared: false,
-        store_idx: trusted.NoStore,
-    )
-}
-
-// ECMA-262 10.4.5.14 IsTypedArrayOutOfBounds (sec-istypedarrayoutofbounds)
-TaWitnessOutOfBounds(w: &TypedArrayWitness): bool {
-    // 1-3. If cachedBufferByteLength is DETACHED, return true.
-    if w.detached {
-        return true
-    }
-    // 4. If byteOffsetStart > bufferByteLength, return true.
-    if w.byte_offset > w.cached_buf_len {
-        return true
-    }
-    // 5. If [[ArrayLength]] is AUTO, only byteOffsetStart > bufferByteLength fails.
-    if w.raw_array_len == AutoLength {
-        return false
-    }
-    // 6. Else, byteOffsetEnd = byteOffsetStart + [[ByteLength]].
-    return w.raw_byte_len > (w.cached_buf_len -% w.byte_offset)
-}
-
-// ECMA-262 10.4.5.13 TypedArrayLength (sec-typedarraylength)
-// Clamps fixed lengths to `(min(raw_byte_len, cached_buf_len - byte_offset)) >> shift` (`01-values-objects.md` TA3, G1).
-TaWitnessLength(w: &TypedArrayWitness): u64 {
-    if TaWitnessOutOfBounds(w) {
-        return 0
-    }
-    shift := ElemShift(w.inst_type)
-    avail := (w.cached_buf_len -% w.byte_offset) >> shift
-    if w.raw_array_len == AutoLength {
-        return avail
-    }
-    max_fixed := w.raw_byte_len >> shift
-    cap := if max_fixed < avail { max_fixed } else { avail }
-    return if w.raw_array_len < cap { w.raw_array_len } else { cap }
-}
 
 // ECMA-262 7.1.23 CanonicalNumericIndexString (sec-canonicalnumericindexstring)
 /// Returns `some(n)` when property `key` is a canonical numeric index string (`"-0"`, array index, `"NaN"`,
@@ -277,10 +90,6 @@ CanonicalNumericIndexBytes(bytes: []u8): ?f64 {
 /// Checks whether `index` is a valid integer index in `[0, length)` for `w` (non-detached, in-bounds, integral,
 /// not `-0`). Returns `some(u64(index))` if valid, else `none`.
 IsValidIntegerIndexWitness(w: &TypedArrayWitness, index: f64): ?u64 {
-    // 1, 4-6. Detached or out-of-bounds TypedArray is never valid.
-    if TaWitnessOutOfBounds(w) {
-        return none
-    }
     // 2. If index is not an integral Number, return false.
     if !stdmath.IsFinite(index) || stdmath.RoundToZero(index) != index {
         return none
@@ -289,7 +98,7 @@ IsValidIntegerIndexWitness(w: &TypedArrayWitness, index: f64): ?u64 {
     if index == 0.0 && (index.Bits() >> 63) != 0 {
         return none
     }
-    // 7-8. If R(index) < 0 or R(index) >= length, return false.
+    // 1, 4-8. A detached or out-of-bounds view has length zero.
     if index < 0.0 {
         return none
     }
@@ -299,13 +108,6 @@ IsValidIntegerIndexWitness(w: &TypedArrayWitness, index: f64): ?u64 {
     }
     // 9. Return true.
     return some(Cast[u64](index))
-}
-
-// ECMA-262 10.4.5.16 IsValidIntegerIndex (sec-isvalidintegerindex)
-/// Convenience check of `IsValidIntegerIndex` for TypedArray `ta_idx` of `inst_type`.
-export IsValidIntegerIndex(env: &Env, ta_idx: u32, inst_type: u16, index: f64): bool {
-    w := MakeTypedArrayWitness(env, ta_idx, inst_type)
-    return IsValidIntegerIndexWitness(&w, index).IsSome()
 }
 
 /// Reads 1 byte at byte offset `pos` from `LayoutInt32Store` `store_idx`.
@@ -371,136 +173,6 @@ TaWriteU64LE(env: &Env, store_idx: u32, store_size: u64, pos: u64, v: u64): bool
     return TaWriteU32LE(env, store_idx, store_size, pos, lo) && TaWriteU32LE(env, store_idx, store_size, pos +% 4, hi)
 }
 
-TaFloat16ToF64(h: u16): f64 {
-    sign := u64((h >> 15) & 1) << 63
-    exp := u64((h >> 10) & 0x1F)
-    mant := u64(h & 0x3FF)
-    if exp == 0 {
-        if mant == 0 {
-            return f64.FromBits(sign)
-        }
-        var m := mant
-        var e: u64 = 1009
-        for (m & 0x400) == 0 {
-            m = m << 1
-            e = e -% 1
-        }
-        return f64.FromBits(sign | (e << 52) | ((m & 0x3FF) << 42))
-    }
-    if exp == 31 {
-        if mant == 0 {
-            return f64.FromBits(sign | 0x7FF0_0000_0000_0000)
-        }
-        return stdmath.Nan
-    }
-    return f64.FromBits(sign | ((exp +% 1008) << 52) | (mant << 42))
-}
-
-TaF64ToFloat16(x: f64): u16 {
-    b := x.Bits()
-    sign := Trunc[u16]((b >> 48) & 0x8000)
-    exp := Cast[int]((b >> 52) & 0x7FF)
-    mant := b & 0x000F_FFFF_FFFF_FFFF
-    if exp == 0x7FF {
-        if mant != 0 {
-            return 0x7E00
-        }
-        return sign | 0x7C00
-    }
-    if exp == 0 {
-        return sign
-    }
-    unbiased := exp - 1023
-    if unbiased < -25 {
-        return sign
-    }
-    if unbiased > 15 {
-        return sign | 0x7C00
-    }
-    sig53 := (u64(1) << 52) | mant
-    if unbiased >= -14 {
-        half_bit := u64(1) << 41
-        rem := sig53 & ((u64(1) << 42) -% 1)
-        var q := sig53 >> 42
-        if rem > half_bit || (rem == half_bit && (q & 1) != 0) {
-            q = q +% 1
-        }
-        var out_exp := unbiased + 15
-        if q == 2048 {
-            q = 1024
-            out_exp += 1
-        }
-        if out_exp >= 31 {
-            return sign | 0x7C00
-        }
-        return sign | (Trunc[u16](out_exp) << 10) | Trunc[u16](q & 0x3FF)
-    }
-    shift := 28 - unbiased
-    q_sub := sig53 >> shift
-    mask := (u64(1) << shift) -% 1
-    rem_sub := sig53 & mask
-    half_sub := u64(1) << (shift - 1)
-    var rounded := q_sub
-    if rem_sub > half_sub || (rem_sub == half_sub && (rounded & 1) != 0) {
-        rounded = rounded +% 1
-    }
-    return sign | Trunc[u16](rounded)
-}
-
-TaF64ToF32Bits(x: f64): u32 {
-    if stdmath.IsNan(x) {
-        return 0x7FC0_0000
-    }
-    sign_bit := Trunc[u32]((x.Bits() >> 32) & 0x8000_0000)
-    if x == 0.0 {
-        return sign_bit
-    }
-    if stdmath.IsInf(x) || stdmath.Abs(x) >= f64.FromBits(0x47EF_FFFF_F000_0000) {
-        return sign_bit | 0x7F80_0000
-    }
-    return Cast[f32](x).Bits()
-}
-
-// ECMA-262 7.1.9 ToUint32 (sec-touint32) on an already converted f64.
-TaUint32Of(n: f64): u32 {
-    if !stdmath.IsFinite(n) || n == 0.0 {
-        return 0
-    }
-    two_pow_32: f64 = 4294967296.0
-    var m := stdmath.Mod(stdmath.RoundToZero(n), two_pow_32)
-    if m < 0.0 {
-        m = m + two_pow_32
-    }
-    return Cast[u32](m)
-}
-
-// ECMA-262 7.1.8 ToInt32 (sec-toint32) on an already converted f64.
-TaInt32Of(n: f64): i32 {
-    return bits.U32AsI32(TaUint32Of(n))
-}
-
-// ECMA-262 7.1.14 ToUint8Clamp (sec-touint8clamp)
-TaToUint8Clamp(n: f64): u8 {
-    if stdmath.IsNan(n) || n <= 0.0 {
-        return 0
-    }
-    if n >= 255.0 {
-        return 255
-    }
-    f := stdmath.Floor(n)
-    b := Cast[u8](f)
-    if f + 0.5 < n {
-        return b +% 1
-    }
-    if n < f + 0.5 {
-        return b
-    }
-    if (b & 1) != 0 {
-        return b +% 1
-    }
-    return b
-}
-
 TaBufferStoreSize(env: &Env, store_idx: u32): u64 {
     cap := env.s.bt.CellLoadRef32(env.s.c, store_idx, elements.StoreHeaderBytes, elements.OffStoreCapacity)
     return elements.LatticeStoreBytes(elements.KindPackedInt32, cap)
@@ -527,7 +199,7 @@ TaReadSharedBits(env: &Env, w: &TypedArrayWitness, pos: u64, shift: u64): ?u64 {
 
 /// Reads raw element bits at byte offset `pos` from an unshared `ArrayBuffer` (Heap, DataStore, or ExternalMem).
 TaReadLocalBits(env: &Env, w: &TypedArrayWitness, pos: u64, shift: u64): ?u64 {
-    ext := env.s.bt.CellLoadValue(env.s.c, w.buf_idx, ArrayBufferFullCellBytes, OffBufferExt)
+    ext := w.backing
     if (ext & FlagBufferDataStore) != 0 {
         sv := env.realm.SharedStoreView(trusted.StoreIndex(raw: Trunc[u32](ext & BufferExtIdMask)))
         elem_bytes := u64(1) << shift
@@ -585,7 +257,7 @@ TaDecodeBits(env: mut Env, inst_type: u16, raw: u64): word.Value {
         cell.InstanceUint16Array { word.BoxInt32(i32(Trunc[u16](raw))) }
         cell.InstanceInt32Array { word.BoxInt32(bits.U32AsI32(Trunc[u32](raw))) }
         cell.InstanceUint32Array { value.FromNumber(f64(Trunc[u32](raw))) }
-        cell.InstanceFloat16Array { word.Box(TaFloat16ToF64(Trunc[u16](raw))) }
+        cell.InstanceFloat16Array { word.Box(bits.Float16ToF64(Trunc[u16](raw))) }
         cell.InstanceFloat32Array { word.Box(f64(f32.FromBits(Trunc[u32](raw)))) }
         cell.InstanceFloat64Array { word.Box(f64.FromBits(raw)) }
         cell.InstanceBigInt64Array { TypedGetBigInt64(env, raw) }
@@ -657,17 +329,16 @@ TypedGetBigUint64(env: mut Env, u: u64): word.Value {
 }
 
 /// Encodes converted `(num_val, bi_bits)` into raw little-endian element bits for `inst_type`.
-TaEncodeBits(inst_type: u16, num_val: f64, bi_bits: u64): u64 {
+export TaEncodeBits(inst_type: u16, num_val: f64, bi_bits: u64): u64 {
+    // Signed and unsigned elements have identical low bits at the same
+    // width. The signed interpretation is applied on load.
     return match inst_type {
-        cell.InstanceInt8Array { u64(Trunc[u8](TaInt32Of(num_val))) }
-        cell.InstanceUint8Array { u64(Trunc[u8](TaUint32Of(num_val))) }
-        cell.InstanceUint8ClampedArray { u64(TaToUint8Clamp(num_val)) }
-        cell.InstanceInt16Array { u64(Trunc[u16](TaInt32Of(num_val))) }
-        cell.InstanceUint16Array { u64(Trunc[u16](TaUint32Of(num_val))) }
-        cell.InstanceInt32Array { u64(bits.I32Bits(TaInt32Of(num_val))) }
-        cell.InstanceUint32Array { u64(TaUint32Of(num_val)) }
-        cell.InstanceFloat16Array { u64(TaF64ToFloat16(num_val)) }
-        cell.InstanceFloat32Array { u64(TaF64ToF32Bits(num_val)) }
+        cell.InstanceInt8Array | cell.InstanceUint8Array { u64(Trunc[u8](bits.ToUint32(num_val))) }
+        cell.InstanceUint8ClampedArray { u64(bits.ToUint8Clamp(num_val)) }
+        cell.InstanceInt16Array | cell.InstanceUint16Array { u64(Trunc[u16](bits.ToUint32(num_val))) }
+        cell.InstanceInt32Array | cell.InstanceUint32Array { u64(bits.ToUint32(num_val)) }
+        cell.InstanceFloat16Array { u64(bits.F64ToFloat16(num_val)) }
+        cell.InstanceFloat32Array { u64(bits.F64ToF32Bits(num_val)) }
         cell.InstanceFloat64Array { num_val.Bits() }
         _ { bi_bits }
     }
@@ -698,7 +369,7 @@ TaWriteSharedBits(env: &Env, w: &TypedArrayWitness, pos: u64, shift: u64, raw: u
 
 /// Writes raw element bits at byte offset `pos` into an unshared `ArrayBuffer` (Heap, DataStore, or ExternalMem).
 TaWriteLocalBits(env: &Env, w: &TypedArrayWitness, pos: u64, shift: u64, raw: u64): bool {
-    ext := env.s.bt.CellLoadValue(env.s.c, w.buf_idx, ArrayBufferFullCellBytes, OffBufferExt)
+    ext := w.backing
     if (ext & FlagBufferDataStore) != 0 {
         sv := env.realm.SharedStoreView(trusted.StoreIndex(raw: Trunc[u32](ext & BufferExtIdMask)))
         elem_bytes := u64(1) << shift

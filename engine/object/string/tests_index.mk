@@ -59,11 +59,17 @@ FlattenBody(input: []u8, a: &Arena, h: mut StrHeap, env: &HeapEnv, ck: mut Check
     ck.That(CheckString(cl, acc, none) == cx.CheckPassed)
     // Indexing flattens it once: one flat cell of its size is allocated, and the rope becomes thin.
     before := h.agent_cx.alloc_top
+    ck.That(UnitIs(h.Cells().CodeUnitNoAlloc(acc, 0), 0x30))
+    ck.That(UnitIs(h.Cells().CodeUnitNoAlloc(acc, 1234), 0x34))
+    ck.That(UnitIs(h.Cells().CodeUnitNoAlloc(acc, 2599), 0x39))
+    ck.That(h.Cells().CodeUnitNoAlloc(acc, 2600).IsNone())
+    ck.That(h.Cells().Form(acc) == FormRope && h.agent_cx.alloc_top == before)
     ck.That(UnitIs(try h.CharCodeAt(acc, 2599), 0x39))
     after := h.agent_cx.alloc_top
     ck.That(u64(after -% before) == FlatCellSize(2600))
     ck.That(h.Cells().Form(acc) == FormThin)
     ck.That(UnitIs(try h.CharCodeAt(acc, 1234), 0x34) && h.agent_cx.alloc_top == after)
+    ck.That(UnitIs(h.Cells().CodeUnitNoAlloc(acc, 1234), 0x34))
     // T11: a rope at `tuning.MaxRopeDepth` flattens the deeper side on the next `+=`, so no rope grows past the cap.
     var deep := try h.Concat(piece, piece)
     ck.That(h.Cells().bt.CellCasAux16(h.Cells().c, deep, FixedCellBytes, 1, tuning.MaxRopeDepth).ok)
@@ -112,6 +118,7 @@ IndexBody(input: []u8, a: &Arena, h: mut StrHeap, env: &HeapEnv, ck: mut Checks)
     ck.That(h.Cells().Form(sl) == FormSlice)
     for i in [0, 1, 63, 64, 300, 549] {
         ck.That(UnitIs(try h.CharCodeAt(sl, Cast[u64](i)), ref[100 + i]))
+        ck.That(UnitIs(h.Cells().CodeUnitNoAlloc(sl, Cast[u64](i)), ref[100 + i]))
     }
     // The same text as a rope of two halves cut inside a pair (T5 rejoins it) indexes the same.
     k1 := EncodeUnits(ref[0..351], mut bytes[0..4096])
@@ -119,6 +126,9 @@ IndexBody(input: []u8, a: &Arena, h: mut StrHeap, env: &HeapEnv, ck: mut Checks)
     k2 := EncodeUnits(ref[351..n], mut bytes[0..4096])
     right := try h.NewFlat(bytes[0..k2])
     r := try h.Concat(left, right)
+    for i in 0..n {
+        ck.That(UnitIs(h.Cells().CodeUnitNoAlloc(r, Cast[u64](i)), ref[i]))
+    }
     for i in 0..n {
         ck.That(UnitIs(try h.CharCodeAt(r, Cast[u64](i)), ref[i]))
     }

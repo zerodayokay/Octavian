@@ -708,3 +708,13 @@ RunMemberQuery(
     }
     return some(text)
 }
+
+// FirstField returns the bytes before the first space or tab.
+FirstField(s: str): str from s {
+    bs := s.AsBytes()
+    var i := 0
+    for i < bs.Len() && !IsSpace(bs[i]) {
+        i += 1
+    }
+    return s[0..i]
+}

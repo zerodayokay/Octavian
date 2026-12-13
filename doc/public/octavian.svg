@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Octavian">
+  <circle cx="32" cy="32" r="31" fill="#cf4020"/>
+  <circle cx="32" cy="32" r="26.5" fill="none" stroke="#ffebd3" stroke-width="1.25"/>
+  <path fill="#fff0db" fill-rule="evenodd" d="M32 12c11 0 17 8 17 20S43 52 32 52 15 44 15 32 21 12 32 12Zm0 2c-7 0-10 8-10 18s3 18 10 18 10-8 10-18-3-18-10-18Z"/>
+</svg>

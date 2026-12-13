@@ -5,6 +5,7 @@
 // How: repurposes reaction record closures from KindReaction to KindReactionJob upon
 // settlement with zero allocation and extracts handler calls for debugger stepping.
 
+import oct_heap.trusted
 import oct_heap.word
 import oct_object.cell
 import oct_object.closure
@@ -48,7 +49,12 @@ CaptureOff(j: u32): u64 {
 // Turns reaction record `r` into the job of settled promise `p` (27.5.2.1 NewPromiseReactionJob): its kind and its
 // link, which TakeReaction has read.
 ArmReaction(h: mut elements.ObjectHeap, r: u32, p: u32): bool {
-    return h.StoreValue(r, ReactionBytes(), CaptureOff(0), word.BoxInt32(KindReactionJob)) && h.StoreValue(r, ReactionBytes(), CaptureOff(ReactionLink), word.EncodeObjectUnchecked(p))
+    // An await record already knows how to dispatch either outcome.
+    if h.LoadValue(r, ReactionBytes(), CaptureOff(0)) != word.BoxInt32(KindAwaitPromise) &&
+        !h.StoreValue(r, ReactionBytes(), CaptureOff(0), word.BoxInt32(KindReactionJob)) {
+        return false
+    }
+    return h.StoreValue(r, ReactionBytes(), CaptureOff(ReactionLink), word.EncodeObjectUnchecked(p))
 }
 
 // ECMA-262 27.5.1.2 PromiseReaction Records (sec-promisereaction-records); 27.5.5.4.1 steps 3 to 8
@@ -58,27 +64,25 @@ ArmReaction(h: mut elements.ObjectHeap, r: u32, p: u32): bool {
 /// allocation. One allocation.
 NewReactionRecord(env: mut Env, t: &Temps, cap: u64, handlers: u64, settled: ?u64): word.Value {
     kind := if settled.IsNone() { KindReaction } else { KindReactionJob }
-    r := NewPromiseRecord(env, kind, ReactionCaptures) else err {
+    sid := PromiseRecordShape(env, ReactionCaptures) else err {
         return Fault(env, err)
     }
-    ri := word.RefIndex(r)
+    idx := PromiseInternalIndex(&*env) else {
+        return InternalIn(env)
+    }
+    rec := env.ss.GetShape(sid)
+    // No safepoint between reading the roots and initializing this cell.
+    // Avoid initializing the captures to undefined only to rewrite them.
     var h := HeapOf(mut *env.s)
-    size := ReactionBytes()
-    for j in 0..3 {
-        if !closure.InitCapture(mut h, ri, size, ReactionCapPromise +% Trunc[u32](j), t.Load(&*env.vs, cap +% Cast[u64](j))) {
-            return InternalIn(env)
-        }
+    link := if sp := settled { t.Load(&*env.vs, sp) } else { word.Undefined }
+    captures: [ReactionCaptures]word.Value = [
+        word.BoxInt32(kind), link, t.Load(&*env.vs, cap), t.Load(&*env.vs, cap +% 1),
+        t.Load(&*env.vs, cap +% 2), t.Load(&*env.vs, handlers), t.Load(&*env.vs, handlers +% 1),
+    ]
+    r := closure.NewFunction(mut h, sid, &rec, idx, word.Undefined, &captures) else err {
+        return Fault(env, err)
     }
-    if !closure.InitCapture(mut h, ri, size, ReactionOnFulfilled, t.Load(&*env.vs, handlers)) || !closure.InitCapture(mut h, ri, size, ReactionOnRejected, t.Load(&*env.vs, handlers +% 1)) {
-        return InternalIn(env)
-    }
-    sp := settled else {
-        return word.EncodeObjectUnchecked(ri)
-    }
-    if !closure.InitCapture(mut h, ri, size, ReactionLink, t.Load(&*env.vs, sp)) {
-        return InternalIn(env)
-    }
-    return word.EncodeObjectUnchecked(ri)
+    return word.EncodeObjectUnchecked(r)
 }
 
 // ECMA-262 27.5.2.2 NewPromiseResolveThenableJob ( promiseToResolve, thenable, then ) (sec-newpromiseresolvethenablejob)
@@ -107,56 +111,87 @@ NewThenableJob(env: mut Env, t: &Temps): word.Value {
 /// handler of the settled promise's state with its result, then resolves or rejects the derived capability with what
 /// the handler returned or threw. Undefined, or EXC or TERM with an error pending (the drain stops).
 RunReactionJob(env: mut Env, fp: u64): word.Value {
-    t := Reserve(env, fp, 0, 1) else {
-        return word.Exc
-    }
-    defer Release(env, t)
-    return ReactionJobIn(env, fp, &t)
+    return React(env, ReactionRoot(index: -1, fp: fp))
 }
 
-// RunReactionJob's steps with temporary 0 of `t` for the handler's result.
-ReactionJobIn(env: mut Env, fp: u64, t: &Temps): word.Value {
-    // b. Let type be reaction.[[Type]]: the settled promise's state. c. Let handler be reaction.[[Handler]].
-    fulfilled := PromiseStateOf(env, JobPromise(env, fp)) == PromiseFulfilled
-    // The job's argument, the promise's result, waits in temporary 0 until the handler takes it.
-    t.Store(mut *env.vs, 0, PromiseResultOf(env, JobPromise(env, fp)))
-    handler := PromiseSlot(env, fp, if fulfilled { ReactionOnFulfilled } else { ReactionOnRejected })
-    var abrupt := false
-    if handler == word.Undefined {
-        // d. If handler is empty, then i. If type is fulfill, let handlerResult be NormalCompletion(argument).
-        // ii. Else, let handlerResult be ThrowCompletion(argument).
-        abrupt = !fulfilled
-    } else {
-        // e. Else, let handlerResult be Completion(HostCallJobCallback(handler, undefined, « argument »)).
-        res := CallFunction(env, handler, word.Undefined, &[t.Load(&*env.vs, 0)])
-        if res == word.Term {
-            return res
-        }
-        if res != word.Exc {
-            t.Store(mut *env.vs, 0, res)
-        } else {
-            abrupt = true
-            t.Store(mut *env.vs, 0, TakePending(env))
-        }
+// Index rather than an interior pointer: the callback may grow the queue
+// or collect. RetireJob cannot compact an active outer turn.
+struct ReactionRoot {
+    index: int
+    fp: u64
+}
+
+ReactionRoot.Load(&self, env: &Env): word.Value {
+    if self.index >= 0 { return env.jobs.jobs.Items()[self.index] }
+    return CalleeArg(env, self.fp)
+}
+
+DispatchReaction(env: mut Env, index: int): word.Value {
+    job := env.jobs.jobs.Items()[index]
+    kind := QueuedReactionKind(&*env, job)
+    if kind == KindReactionJob {
+        return React(env, ReactionRoot(index: index, fp: 0))
     }
-    // f. If promiseCapability is undefined, then i. Assert: handlerResult is not an abrupt completion. ii. Return
-    // empty.
-    if PromiseSlot(env, fp, ReactionCapPromise) == word.Undefined {
+    if kind == KindAwaitPromise || kind == KindAwaitValue {
+        if word.IsSentinel(StackIn(env)) { return word.Exc }
+        return RunAwaitJob(env, env.jobs.jobs.Items()[index], kind == KindAwaitValue)
+    }
+    return InternalIn(env)
+}
+
+QueuedReactionKind(env: &Env, job: word.Value): i32 {
+    w := env.s.bt.CellLoadValue(env.s.c, word.RefIndex(job), ReactionBytes(), CaptureOff(0))
+    return if word.IsInt32(w) { word.UnboxInt32(w) } else { -1 }
+}
+
+ReactionField(record: &trusted.CellReader, slot: u32): word.Value {
+    return record.Value(CaptureOff(slot))
+}
+
+struct Settlement {
+    rejected: bool
+    value: word.Value
+}
+
+SettledResult(env: &Env, link: word.Value): ?Settlement {
+    if !word.IsObject(link) { return none }
+    p := env.s.bt.ReadCell(env.s.c, word.RefIndex(link), PromiseCellBytes()) else { return none }
+    state := p.U32(OffPromiseState) & PromiseStateMask
+    if state != PromiseFulfilled && state != PromiseRejected { return none }
+    return some(Settlement(rejected: state == PromiseRejected, value: p.Value(OffPromiseResult)))
+}
+
+// Both the debugger's native entry and the regular queue keep the complete
+// record rooted. Read the capability afresh once the callback has run.
+React(env: mut Env, root: ReactionRoot): word.Value {
+    record := env.s.bt.ReadCell(env.s.c, word.RefIndex(root.Load(&*env)), ReactionBytes()) else {
+        return InternalIn(env)
+    }
+    p := SettledResult(&*env, ReactionField(&record, ReactionLink)) else {
+        return InternalIn(env)
+    }
+    handler := ReactionField(&record, if p.rejected { ReactionOnRejected } else { ReactionOnFulfilled })
+    var result := p.value
+    var abrupt := p.rejected
+    if handler != word.Undefined {
+        v := CallFunction(env, handler, word.Undefined, &[result])
+        if v == word.Term { return v }
+        abrupt = v == word.Exc
+        result = if abrupt { TakePending(env) } else { v }
+    }
+    fresh := env.s.bt.ReadCell(env.s.c, word.RefIndex(root.Load(&*env)), ReactionBytes()) else {
+        return InternalIn(env)
+    }
+    promise := ReactionField(&fresh, ReactionCapPromise)
+    if promise == word.Undefined {
         if abrupt {
-            env.s.agent_cx.pending = t.Load(&*env.vs, 0)
+            env.s.agent_cx.pending = result
             return word.Exc
         }
         return word.Undefined
     }
-    // g. Assert: promiseCapability is a PromiseCapability Record. h. If handlerResult is an abrupt completion, return
-    // ? Call(promiseCapability.[[Reject]], undefined, « handlerResult.[[Value]] »). i. Else, return
-    // ? Call(promiseCapability.[[Resolve]], undefined, « handlerResult.[[Value]] »).
-    return SettleCapability(env, PromiseSlot(env, fp, ReactionCapPromise), PromiseSlot(env, fp, if abrupt { ReactionCapReject } else { ReactionCapResolve }), abrupt, t.Load(&*env.vs, 0))
-}
-
-// The settled promise of the reaction job running at `fp` (its link capture).
-JobPromise(env: mut Env, fp: u64): u32 {
-    return word.RefIndex(PromiseSlot(env, fp, ReactionLink))
+    f := ReactionField(&fresh, if abrupt { ReactionCapReject } else { ReactionCapResolve })
+    return SettleCapability(env, promise, f, abrupt, result)
 }
 
 JobCaptureOf(env: mut Env, job: word.Value, j: u32): word.Value {
@@ -174,12 +209,12 @@ export IsReactionJob(env: mut Env, job: word.Value): bool {
         return false
     }
     defer Release(env, t)
-    idx := PromiseInternalIndex(env) else {
+    idx := PromiseInternalIndex(&*env) else {
         return false
     }
     var h := HeapOf(mut *env.s)
     ji := word.RefIndex(t.Load(&*env.vs, 0))
-    ity := env.ss.GetShape(h.ShapeId(ji)).instance_type
+    ity := env.ss.Table().Ref(h.ShapeId(ji)).Header().instance_type
     if !cell.IsFunctionType(ity) {
         return false
     }

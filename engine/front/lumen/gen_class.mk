@@ -75,20 +75,13 @@ view struct ClassUnitPlan {
     bodies: mut []BodyClassPlan
 }
 
-// Resolves the Prism private identifier atom of an uninitialized private ClassField from `decls` by source pos.
-FindPrivateFieldAtom(decls: []prism.PrivateNameDecl, elem_pos: u32, is_static: bool): u32 {
-    for d in decls {
-        if d.pos >= elem_pos && d.is_static == is_static && !d.is_getter && !d.is_setter {
-            return d.name_atom
-        }
-    }
-    return prism.NoAtom
-}
-
 // Key combining `(class_id, name_atom)` into a u64 map key.
 PrivKey(class_id: u32, atom: u32): u64 {
     return (u64(class_id) << 32) | u64(atom)
 }
+
+// A private name from an enclosing eval caller has no class in this unit.
+const EvalPrivateOwner: u32 = 0xffff_ffff
 
 // Resolves `#atom` starting at `start_class_idx` up the enclosing class chain.
 ResolvePrivateDeclClass(unit: &prism.ParseUnit, start_class_idx: i32, atom: u32): ?u32 {
@@ -102,6 +95,11 @@ ResolvePrivateDeclClass(unit: &prism.ParseUnit, start_class_idx: i32, atom: u32)
         }
         c = ci.parent_class_id
     }
+    for binding in unit.eval_privates {
+        if binding.atom == atom {
+            return some(EvalPrivateOwner)
+        }
+    }
     return none
 }
 
@@ -109,7 +107,7 @@ ResolvePrivateDeclClass(unit: &prism.ParseUnit, start_class_idx: i32, atom: u32)
 BuildClassUnitPlan(a: &Arena, unit: &prism.ParseUnit, ctor_atom: u32): GenError!ClassUnitPlan from a {
     nc := unit.classes.Len()
     nb := unit.bodies.Len()
-    if nc == 0 {
+    if nc == 0 && unit.eval_privates.Len() == 0 {
         var empty_c := List[ClassPlan].New(a)
         var empty_b := List[BodyClassPlan].New(a)
         for _ in 0..nb {
@@ -201,17 +199,10 @@ BuildClassUnitPlan(a: &Arena, unit: &prism.ParseUnit, ctor_atom: u32): GenError!
                         cplans[cid].ctor_body_id = Trunc[i32](br.extra[int(el.a) + 1])
                     }
                 } else if el.kind == prism.NodeKind.ClassField && (el.flags & prism.NodeFlagPrivate) != 0 {
-                    // Mark private field flag on PrivateSlotPlan and record private field initializer body.
+                    // Use the lexical key for private capture resolution.
                     if el.b != 0 && int(el.b) < nb {
-                        fatom := unit.bodies[int(el.b)].name_atom
                         pf_cls[int(el.b)] = Trunc[u32](cid)
-                        pf_atom[int(el.b)] = fatom
-                        for pi in 0..cplans[cid].privates.Len() {
-                            if cplans[cid].privates[pi].atom == fatom {
-                                // Field info already tracked in ClassBlueprint.
-                                break
-                            }
-                        }
+                        pf_atom[int(el.b)] = br.nodes[int(el.a)].a
                     }
                 }
             }
@@ -230,6 +221,26 @@ BuildClassUnitPlan(a: &Arena, unit: &prism.ParseUnit, ctor_atom: u32): GenError!
         // Private field initializer needs a capture for the private field it defines.
         if pf_atom[bi] != prism.NoAtom {
             _ = try EnsurePrivateCapChain(unit, &cplans[..], mut cap_lists, mut cap_maps, bi, pf_cls[bi], pf_atom[bi])
+        }
+        // A direct eval may mention any private name visible here. Capture
+        // the nearest declaration once, including through intervening closures.
+        if br.has_direct_eval {
+            var visible := Set[u32].New(a)
+            var cid := br.enclosing_class_idx
+            for cid >= 0 {
+                info := &unit.classes[int(cid)]
+                for decl in info.decls {
+                    if try visible.Add(decl.name_atom) {
+                        _ = try EnsurePrivateCapChain(unit, &cplans[..], mut cap_lists, mut cap_maps, bi, info.class_id, decl.name_atom)
+                    }
+                }
+                cid = info.parent_class_id
+            }
+            for binding in unit.eval_privates {
+                if !visible.Has(&binding.atom) {
+                    _ = try EnsurePrivateCapChain(unit, &cplans[..], mut cap_lists, mut cap_maps, bi, EvalPrivateOwner, binding.atom)
+                }
+            }
         }
         for pu in br.private_uses {
             decl_cls := ResolvePrivateDeclClass(unit, pu.class_idx, pu.name_atom) else {
@@ -275,19 +286,26 @@ EnsurePrivateCapChain(
     if existing := cap_maps.Items()[use_body].Get(&key) {
         return Trunc[i32](*existing)
     }
-    owner := int(cplans[int(decl_cls)].owner_body_id)
+    if decl_cls == EvalPrivateOwner && use_body == 0 {
+        // The root is an eval frame. Its private captures come directly
+        // from the caller's closure, which need not be its lexical home.
+        for binding in unit.eval_privates {
+            if binding.atom == atom {
+                idx := Trunc[u32](cap_lists.Items()[use_body].Len())
+                try cap_lists.ItemsMut()[use_body].Push(PrivateCapPlan(
+                    class_id: decl_cls, atom: atom, cap_index: 0,
+                    parent_priv_idx: Trunc[i32](binding.capture),
+                ))
+                try cap_maps.ItemsMut()[use_body].Set(key, idx)
+                return Trunc[i32](idx)
+            }
+        }
+        fail GenInternal(pos: unit.bodies[use_body].start_pos)
+    }
+    owner := if decl_cls == EvalPrivateOwner { -1 } else { int(cplans[int(decl_cls)].owner_body_id) }
     if use_body == owner {
-        // Direct use inside the class's own owner body (e.g. computed key `[#x in o]()`).
-        // Add a local synthetic capture entry so LV7 (`n < rec.captures.Len()`) holds.
-        idx := Trunc[u32](cap_lists.Items()[use_body].Len())
-        try cap_lists.ItemsMut()[use_body].Push(PrivateCapPlan(
-            class_id: decl_cls,
-            atom: atom,
-            cap_index: 0,
-            parent_priv_idx: -1,
-        ))
-        try cap_maps.ItemsMut()[use_body].Set(key, idx)
-        return Trunc[i32](idx)
+        // Computed keys can read the owner register directly.
+        return -1
     }
     parent := unit.bodies[use_body].parent_body_id
     if parent < 0 {
@@ -339,7 +357,8 @@ SynthesizeDefaultCtor[S: RecordSink](
     }
     cb.SetFlags(flags)
     name_atom := if cp.name_atom != prism.NoAtom { map.Of(cp.name_atom) } else { 0 }
-    cb.SetMetadata(name_atom, 0, 0)
+    cls := &unit.classes[int(cp.class_id)]
+    cb.SetMetadata(name_atom, cls.start_pos, cls.end_pos - cls.start_pos)
     if !cp.has_super {
         cb.SetRegisters(0, 1)
         _ = try cb.Emit(ops.Op.LdUndef, &[OpReg(1)])
@@ -347,23 +366,30 @@ SynthesizeDefaultCtor[S: RecordSink](
     } else {
         cb.SetRegisters(0, 2)
         slot := try cb.AllocSlot(ops.OpMetaOf(ops.Op.SuperCallSpread).slot_kind)
+        _ = try cb.Emit(ops.Op.LdSuperConstructor, &[OpReg(2)])
         _ = try cb.Emit(ops.Op.CreateRest, &[OpReg(1), OpImm(0)])
-        _ = try cb.Emit(ops.Op.SuperCallSpread, &[OpReg(2), OpReg(1), OpSlot(slot)])
-        _ = try cb.Emit(ops.Op.BindThis, &[OpReg(0), OpReg(2)])
+        _ = try cb.Emit(ops.Op.SuperCallSpread, &[OpReg(2), OpReg(1), OpReg(2), OpSlot(slot)])
         _ = try cb.Emit(ops.Op.Return, &[OpReg(0)])
     }
     rec := try cb.Build()
-    return try sink.Make(&rec)
+    return try sink.Make(&rec, NoSourceBody)
 }
 
-// Resolves a private name `#atom` at `pos` inside the current body to its `Capture` index (LV7).
-FnGen.PrivateCapture(&self, atom: u32, pos: u32): GenError!u32 {
-    decl_cls := ResolvePrivateDeclClass(self.unit, self.br.enclosing_class_idx, atom) else {
+// A computed key reads a fresh local identity. Closures capture that same
+// value, even when the surrounding body evaluates another class later.
+FnGen.PrivateKey(mut self, atom: u32, pos: u32): GenError!Val {
+    decl_cls := ResolvePrivateDeclClass(self.unit, self.active_private_class, atom) else {
         fail GenInternal(pos: pos)
+    }
+    if decl_cls != EvalPrivateOwner && int(self.class_plans.classes[int(decl_cls)].owner_body_id) == self.body {
+        local := try FindPrivateOwnerReg(self.class_plans.classes[..], decl_cls, atom, pos)
+        return Val(reg: local, temp: false)
     }
     for pc in self.lay.priv_caps {
         if pc.class_id == decl_cls && pc.atom == atom {
-            return pc.cap_index
+            reg := try self.Temp()
+            try self.E2(ops.Op.LdCapture, OpReg(reg), OpCapture(pc.cap_index))
+            return Val(reg: reg, temp: true)
         }
     }
     fail GenInternal(pos: pos)
@@ -373,7 +399,7 @@ FnGen.PrivateCapture(&self, atom: u32, pos: u32): GenError!u32 {
 FnGen.ClassDecl(mut self, node: u32, n: prism.AstNode): GenError!void {
     ex_i := int(n.a)
     name_atom := self.br.extra[ex_i]
-    cls := try self.EmitClass(node, n, none)
+    cls := try self.EmitClass(node, n, none, NoReg)
     d := self.DeclIn(self.cur_scope, name_atom) else {
         self.Release(cls)
         fail GenInternal(pos: n.pos)
@@ -385,7 +411,7 @@ FnGen.ClassDecl(mut self, node: u32, n: prism.AstNode): GenError!void {
 
 // `class [Name] [extends Super] { ... }` expression (ECMA-262 15.7.16).
 FnGen.ClassExpr(mut self, node: u32, n: prism.AstNode, dst: ?u32): GenError!Val {
-    return try self.EmitClass(node, n, dst)
+    return try self.EmitClass(node, n, dst, NoReg)
 }
 
 // One evaluated computed key for a class element, kept alive across method/field setup.
@@ -395,7 +421,7 @@ struct SavedClassKey {
 }
 
 // Emits ClassDefinitionEvaluation (ECMA-262 15.7.14) for both ClassDecl and ClassExpr.
-FnGen.EmitClass(mut self, node: u32, n: prism.AstNode, dst: ?u32): GenError!Val {
+FnGen.EmitClass(mut self, node: u32, n: prism.AstNode, dst: ?u32, name_reg: u32): GenError!Val {
     ex_i := int(n.a)
     name_atom := self.br.extra[ex_i]
     super_expr := self.br.extra[ex_i + 1]
@@ -411,23 +437,24 @@ FnGen.EmitClass(mut self, node: u32, n: prism.AstNode, dst: ?u32): GenError!Val 
     // Allocate result register FIRST to maintain strict TEMP-LIFO stack discipline.
     cls_val := try self.Dest(dst)
 
-    // Step 6: Evaluate ClassHeritage in the enclosing scope (before opening class scope).
+    // Steps 3-5: Enter the class's own lexical scope with its name in TDZ.
     parent_reg := try self.Temp()
+    outer_scope := self.cur_scope
+    cls_scope := try self.OpenScope(prism.ScopeOpener(node, false), prism.ScopeKind.Class, outer_scope)
+    save_dyn := try self.InitScope(cls_scope)
+    // Step 6: ClassHeritage can close over the uninitialized inner binding.
     if super_expr != 0 {
         _ = try self.Expr(super_expr, some(parent_reg))
     } else {
         try self.E1(ops.Op.LdNull, OpReg(parent_reg))
     }
 
-    // Steps 3-5: Enter the class's own lexical scope (inner binding starts in TDZ).
-    outer_scope := self.cur_scope
-    cls_scope := try self.OpenScope(prism.ScopeOpener(node, false), prism.ScopeKind.Class, outer_scope)
-    save_dyn := try self.InitScope(cls_scope)
-
-    // Initialize private name registers in this body before CreateClass populates them.
+    // Create private identities before a computed key can use or capture one.
+    outer_private := self.active_private_class
+    self.active_private_class = Trunc[i32](cls_id)
     for pr in cp.privates {
         if pr.owner_reg != NoReg {
-            try self.E1(ops.Op.LdUndef, OpReg(pr.owner_reg))
+            try self.E2(ops.Op.NewPrivateName, OpReg(pr.owner_reg), try self.AtomK(pr.atom))
         }
     }
 
@@ -450,18 +477,20 @@ FnGen.EmitClass(mut self, node: u32, n: prism.AstNode, dst: ?u32): GenError!Val 
                 kr := try self.KeyValue(key_n)
                 try saved_keys.Push(SavedClassKey(elem_idx: idx, reg: kr))
             }
-        } else if el.kind == prism.NodeKind.ClassField && (el.flags & prism.NodeFlagComputed) != 0 {
+        } else if el.kind == prism.NodeKind.ClassField && self.FieldNeedsKey(el) {
             kr := try self.KeyValue(el.a)
             try saved_keys.Push(SavedClassKey(elem_idx: idx, reg: kr))
         }
     }
+
+    self.active_private_class = outer_private
 
     // Build ClassBlueprint payload:
     // Header: name_atom(u32), has_super(u8), priv_count(u32), field_count(u32)
     // Privates: N * (atom(u32), flags(u8), owner_reg(u16))
     // Instance fields: M * (flags(u8), atom(u32), key_reg(u16), init_fn_idx(u32))
     var bp := List[u8].New(self.a)
-    bp_name := if name_atom != prism.NoAtom { self.map.Of(name_atom) } else { 0 }
+    bp_name := if cp.name_atom != prism.NoAtom { self.map.Of(cp.name_atom) } else { 0 }
     try PushU32LE(mut bp, bp_name)
     try bp.Push(if cp.has_super { 1 } else { 0 })
     try PushU32LE(mut bp, Trunc[u32](cp.privates.Len()))
@@ -485,7 +514,7 @@ FnGen.EmitClass(mut self, node: u32, n: prism.AstNode, dst: ?u32): GenError!Val 
         }
         var fflags: u8 = ClassElemField
         is_priv := (el.flags & prism.NodeFlagPrivate) != 0
-        is_comp := (el.flags & prism.NodeFlagComputed) != 0
+        is_comp := self.FieldNeedsKey(el)
         if is_priv { fflags = fflags | ClassElemPrivate }
         if is_comp { fflags = fflags | ClassElemComputed }
         if el.b != 0 { fflags = fflags | ClassElemHasInit }
@@ -493,14 +522,7 @@ FnGen.EmitClass(mut self, node: u32, n: prism.AstNode, dst: ?u32): GenError!Val 
         var fatom: u32 = 0
         var fkreg: u16 = 0xFFFF
         if is_priv {
-            if el.b != 0 && int(el.b) < self.unit.bodies.Len() {
-                fatom = self.map.Of(self.unit.bodies[int(el.b)].name_atom)
-            } else {
-                pa := FindPrivateFieldAtom(self.unit.classes[cls_id].decls, el.pos, false)
-                if pa != prism.NoAtom {
-                    fatom = self.map.Of(pa)
-                }
-            }
+            fatom = self.map.Of(self.br.nodes[int(el.a)].a)
         } else if is_comp {
             fkreg = Trunc[u16](FindSavedKey(saved_keys.Items(), idx))
         } else if atom := self.StaticKey(self.br.nodes[int(el.a)], false) {
@@ -545,7 +567,7 @@ FnGen.EmitClass(mut self, node: u32, n: prism.AstNode, dst: ?u32): GenError!Val 
                 try bp.Push(mflags)
                 try PushU32LE(mut bp, mfn)
             } else if el.kind == prism.NodeKind.ClassField && (el.flags & prism.NodeFlagPrivate) != 0 && (el.flags & prism.NodeFlagStatic) != 0 && el.b == 0 {
-                patom := FindPrivateFieldAtom(self.unit.classes[cls_id].decls, el.pos, true)
+                patom := self.br.nodes[int(el.a)].a
                 var pidx: u32 = 0xFFFF_FFFF
                 for pi in 0..cp.privates.Len() {
                     if cp.privates[pi].atom == patom {
@@ -567,6 +589,11 @@ FnGen.EmitClass(mut self, node: u32, n: prism.AstNode, dst: ?u32): GenError!Val 
 
     // Step 11-16: Emit CreateClass d, ctor, parent, bp.
     try self.E4(ops.Op.CreateClass, OpReg(cls_val.reg), OpConst(ctor_k), OpReg(parent_reg), OpConst(bp_k))
+    // Step 16. A computed property key names the constructor before static
+    // initializers observe it or a member named "name" replaces it.
+    if name_reg != NoReg {
+        try self.E3(ops.Op.SetFunctionName, OpReg(cls_val.reg), OpReg(name_reg), OpImm(NamePrefixNone))
+    }
     if cp.ctor_body_id >= 0 {
         self.MarkValueCaptured(Trunc[u32](cp.ctor_body_id))
     }
@@ -700,15 +727,21 @@ FnGen.EmitClassMethod(
     }
 }
 
+// Numeric and non-atom keys need ToPropertyKey just as computed keys do.
+FnGen.FieldNeedsKey(&self, el: prism.AstNode): bool {
+    return (el.flags & prism.NodeFlagPrivate) == 0 &&
+        ((el.flags & prism.NodeFlagComputed) != 0 || self.StaticKey(self.br.nodes[int(el.a)], false).IsNone())
+}
+
 // Evaluates and defines one static class field (public or private) on `cls_reg`.
 FnGen.EmitStaticField(mut self, cls_reg: u32, el: prism.AstNode, saved_keys: []SavedClassKey, elem_idx: int): GenError!void {
     is_private := (el.flags & prism.NodeFlagPrivate) != 0
-    is_computed := (el.flags & prism.NodeFlagComputed) != 0
+    is_computed := self.FieldNeedsKey(el)
     val := try self.Temp()
     if el.b != 0 {
         f := try self.Temp()
         try self.Closure(el.b, f)
-        run := OpRegRun(self.temp_base + self.temp_top, 0)
+        run := if is_computed { OpRegRun(FindSavedKey(saved_keys, elem_idx), 1) } else { OpRegRun(self.temp_base + self.temp_top, 0) }
         try self.S4(ops.Op.Call, OpReg(val), OpReg(f), OpReg(cls_reg), run)
         self.Free(f)
     } else {

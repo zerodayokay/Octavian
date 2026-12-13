@@ -1,12 +1,11 @@
 // Why: cluster-wide debugging coordinates per-function DebugCopy patching, quickening
 // exclusion, statement stepping, and clean bytecode export across agents.
 // What: ClusterDebugState (with breakpoint, flood, and flush methods), ExportCleanImage,
-// BuildCleanCacheEntry, and VerifyCacheEntryClean.
+// and ExportCleanRecords.
 // How: keeps a function's DebugCopy active while any agent holds a break, rolls back
 // step-flooding on OOM, and exports verified base bytecode without Break or quickened ops.
 
 import oct_front.lumen
-import oct_front.lumen.cache
 import oct_front.prism
 import oct_front.spectrum.ops
 import oct_heap.trusted
@@ -510,40 +509,17 @@ export ExportCleanImage(a: &Arena, ct: &trusted.CodeTable, fn_index: u32): Debug
     if !VerifyCleanCode(code_sec) {
         fail BadDebugCopy
     }
-    rec := try lumen.ReadImage(a, bytes)
-    return try lumen.WriteImage(a, &rec)
+    copy := try a.Slice[u8](bytes.Len())
+    copy.CopyFrom(bytes)
+    return copy[..]
 }
 
-// RecordSink adapter used to verify loaded `LUMN` cache entries contain zero `Op.Break` / quickened opcodes.
-view struct CleanVerifySink {
-    next_idx: u32
-    saw_dirty: bool
-}
-
-impl lumen.RecordSink for CleanVerifySink {
-    Make(mut self, rec: &lumen.CodeRecord): lumen.LumenError!u32 {
-        if !VerifyCleanCode(rec.code.Items()) {
-            self.saw_dirty = true
-        }
-        idx := self.next_idx
-        self.next_idx += 1
-        return idx
-    }
-}
-
-/// Builds a sealed `LUMN` bytecode-cache entry from the verified base images in `ct` for `fn_indices`
-/// (children before `root_fn_index`, matching `cache.EntryWriter`).
-/// Guarantees no `Op.Break` or quickened opcode is written even while debug/quickened copies are active.
-export BuildCleanCacheEntry(
-    a: &Arena,
-    ct: &trusted.CodeTable,
-    fn_indices: []u32,
-    root_fn_index: u32,
-    key: &cache.Key,
-    build: &cache.BuildId,
-): DebugError![]u8 from a {
-    var sink := CleanVerifySink(next_idx: 0, saw_dirty: false)
-    var writer := try cache.EntryWriter[CleanVerifySink].New(a, sink)
+/// Export verified, unpatched records in child-first order. A cache
+/// writer remaps their atoms into its portable table, just as it does
+/// on a fresh compile. Return the root index assigned by the sink.
+export ExportCleanRecords[S: lumen.RecordSink](
+    a: &Arena, ct: &trusted.CodeTable, fn_indices: []u32, root_fn_index: u32, writer: mut S,
+): DebugError!u32 {
     var idx_to_ord := Map[u32, u32].New(a)
     for fn_index in fn_indices {
         img := ct.States().Verified(fn_index) else {
@@ -566,31 +542,11 @@ export BuildCleanCacheEntry(
                 entries[j].u32_a = *mapped
             }
         }
-        sink_idx := try writer.Make(&rec)
+        sink_idx := try writer.Make(&rec, lumen.NoSourceBody)
         try idx_to_ord.Set(fn_index, sink_idx)
     }
     root_mapped := idx_to_ord.Get(&root_fn_index) else {
         fail BadDebugCopy
     }
-    sealed := writer.Seal(*root_mapped, key, build)
-    if sealed.inner.saw_dirty {
-        fail BadDebugCopy
-    }
-    entry := sealed.entry else {
-        fail BadDebugCopy
-    }
-    return entry
-}
-
-/// Loads and validates a `LUMN` cache entry under `key` and `build`, returning `true` iff the entry
-/// is intact and every contained function's bytecode passes `VerifyCleanCode` (zero `Break`/quickened ops).
-export VerifyCacheEntryClean(a: &Arena, entry: []u8, key: &cache.Key, build: &cache.BuildId): bool {
-    var sink := CleanVerifySink(next_idx: 0, saw_dirty: false)
-    loaded := cache.Load[CleanVerifySink](a, entry, key, build, mut sink) else {
-        return false
-    }
-    if loaded.IsNone() || sink.saw_dirty {
-        return false
-    }
-    return true
+    return *root_mapped
 }

@@ -21,6 +21,9 @@ import oct_platform.vm
 /// The usual stack buffer size. Larger maps seed a larger store so every mapped index exists before installation.
 const ArgsChunk: int = 64
 
+// length, @@iterator and callee in spec creation order.
+const ArgsInlineSlots: int = 3
+
 const NoParamCells: [0]u32 = []
 
 /// The attributes of `length` and of a mapped object's `callee`: writable and configurable, not enumerable
@@ -38,8 +41,8 @@ FrameArg(env: &Env, fp: u64, arity: u16, regs: u16, i: u32): word.Value {
 /// The arguments object of the running Lumen frame at `fp`: mapped when `mapped` (a sloppy function with simple
 /// parameters, 10.2.11 step 22), `param_cells` then naming the parameter cell each index maps (0 for none, at most
 /// min(argc, A) entries); unmapped otherwise, `param_cells` empty. Returns the object, or a sentinel.
-/// OCT: @@iterator (%Array.prototype.values%, step 7 and 20) and the unmapped `callee` accessor
-/// (%ThrowTypeError%, step 8) require installed realm intrinsics and well-known symbol keys.
+/// Install @@iterator and the restricted callee accessor from the frame realm;
+/// neither is read from a user-modifiable prototype.
 export CreateArgumentsObject(env: mut Env, fp: u64, mapped: bool, param_cells: []u32): word.Value {
     var buf: [ArgsChunk]word.Value = [word.Undefined; ArgsChunk]
     return ArgsIn(env, fp, mapped, param_cells, mut buf) else err {
@@ -49,7 +52,7 @@ export CreateArgumentsObject(env: mut Env, fp: u64, mapped: bool, param_cells: [
 
 // ECMA-262 10.2.11 FunctionDeclarationInstantiation (sec-functiondeclarationinstantiation), step 22.
 CreateArgsAt(env: mut Env, fp: u64, x: &Exited): word.Value {
-    mode := x.ins.operands[1].val
+    mode := i64(x.ins.operands[1].val)
     run := x.ins.operands[2]
     if mode == i64(lumen.ArgsUnmapped) && run.count == 0 {
         return CreateArgumentsObject(env, fp, false, &NoParamCells)
@@ -57,10 +60,10 @@ CreateArgsAt(env: mut Env, fp: u64, x: &Exited): word.Value {
     e := env.code.GetFunction(stack.DecodeFrameFnIndex(env.vs.ReadFrameCell(fp, stack.CellCodeRecord))) else {
         return InternalIn(env)
     }
-    end := run.val + i64(run.count)
+    end := i64(run.val) + i64(run.count)
     d := x.ins.operands[0].val
     if mode != i64(lumen.ArgsMapped) || x.strict || run.count != u32(e.Arity()) || end > 1 + i64(e.Arity()) + i64(e.Regs()) ||
-        (run.count > 0 && (run.val <= i64(e.Arity()) || (d >= run.val && d < end))) {
+        (run.count > 0 && (run.val <= u32(e.Arity()) || (d >= run.val && i64(d) < end))) {
         return InternalIn(env)
     }
     // 10.4.4.7 step 19.b.ii: an omitted argument has no element or mapping.
@@ -139,67 +142,72 @@ ParameterCell(s: &string.StrHeap, capture: word.Value): ?u32 {
 }
 
 ArgsIn(env: mut Env, fp: u64, mapped: bool, param_cells: []u32, buf: mut []word.Value): vm.Error!word.Value {
+    argc := Trunc[u32](env.vs.ReadFrameCell(fp, stack.CellArgc))
+    if Cast[u64](param_cells.Len()) > u64(argc) {
+        fail vm.RangeError
+    }
+    // Size the dense store once. Appending each overflow argument through
+    // DefineOwnProperty repeatedly allocates and copies the same prefix.
+    n := Cast[int](argc)
+    if n <= buf.Len() {
+        return try ArgsFromFrame(env, fp, mapped, param_cells, mut buf[..n])
+    }
+    var sc := env.scratch.Sub() else { fail OutOfMemory }
+    defer sc.Free()
+    all_args := sc.Slice[word.Value](n) else { fail OutOfMemory }
+    return try ArgsFromFrame(env, fp, mapped, param_cells, mut all_args[..])
+}
+
+// Shape selection needs only presence. Read each intrinsic again at the
+// point of installation, after allocation of the arguments accessor pair.
+ArgumentsHasIntrinsic(env: &Env, id: realm.IntrinsicId): bool {
+    return word.IsObject(env.realm.GetIntrinsic(id))
+}
+
+ArgsFromFrame(env: mut Env, fp: u64, mapped: bool, param_cells: []u32, buf: mut []word.Value): vm.Error!word.Value {
     e := env.code.GetFunction(stack.DecodeFrameFnIndex(env.vs.ReadFrameCell(fp, stack.CellCodeRecord))) else {
         fail vm.RangeError
     }
-    // 1. Let len be the number of elements in argumentsList.
-    argc := Trunc[u32](env.vs.ReadFrameCell(fp, stack.CellArgc))
-    if param_cells.Len() > buf.Len() || Cast[u64](param_cells.Len()) > u64(argc) {
-        fail vm.RangeError
-    }
-    capacity := Trunc[u32](buf.Len())
-    first := if argc < capacity { argc } else { capacity }
-    // 2-4 (unmapped) and 3-11 (mapped): the object with its prototype %Object.prototype% and, step 4 (unmapped) or 16
-    // (mapped), `length` = len; step 20, `callee` = func, for a mapped one.
+    // 1-4 (unmapped) and 1-11, 16 (mapped). Both shapes have an own length.
     t := if mapped { cell.InstanceMappedArguments } else { cell.InstanceUnmappedArguments }
     words := if mapped { exotic.MappedInternalWords } else { exotic.UnmappedInternalWords }
-    root := try env.ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(t, realm.EncodeIntrinsicProto(realm.IntrinsicId.ObjectProto), 2, Trunc[u8](words), env.realm.Subspace(), 0))
+    root := try env.ss.GetOrCreateRootShape(none, shape.MakeRootShapeKey(t, realm.EncodeIntrinsicProto(realm.IntrinsicId.ObjectProto), Cast[u8](ArgsInlineSlots), Trunc[u8](words), env.realm.Subspace(), 0))
     var sid := try env.ss.AddDataProperty(root, env.names.length, ArgsPropAttrs)
+    // 7 / 20. Use the original intrinsic even if Array.prototype.values changed.
+    has_iterator := env.names.iterator != 0 && ArgumentsHasIntrinsic(&*env, realm.IntrinsicId.ArrayProtoValues)
+    if has_iterator {
+        sid = try env.ss.AddDataProperty(sid, env.names.iterator, ArgsPropAttrs)
+    }
+    // 8 / 21. The unmapped callee is a non-configurable accessor pair. In a
+    // bootstrap realm with no installed builtins the thrower does not yet exist.
+    has_thrower := !mapped && ArgumentsHasIntrinsic(&*env, realm.IntrinsicId.ThrowTypeError)
     if mapped {
         sid = try env.ss.AddDataProperty(sid, env.names.callee, ArgsPropAttrs)
+    } else if has_thrower {
+        sid = try env.ss.AddAccessorProperty(sid, env.names.callee, 0)
     }
     rec := env.ss.GetShape(sid)
-    for i in 0..first {
-        buf[Cast[int](i)] = FrameArg(&*env, fp, e.Arity(), e.Regs(), i)
+    // 5-6 / 15. Read the live frame once, after all shape setup.
+    for i in 0..buf.Len() {
+        buf[i] = FrameArg(&*env, fp, e.Arity(), e.Regs(), Trunc[u32](Cast[u64](i)))
     }
     var h := HeapOf(mut *env.s)
-    // 5-6 (unmapped) and 15 (mapped): CreateDataPropertyOrThrow(obj, ! ToString(index), argumentsList[index]) for each
-    // index: the Any store. 12-19 (mapped): the parameter map from the cell run.
+    var slots: [ArgsInlineSlots]word.Value = [word.Undefined; ArgsInlineSlots]
+    used := Cast[int](rec.prop_count)
+    if has_thrower {
+        thrower := env.realm.GetIntrinsic(realm.IntrinsicId.ThrowTypeError)
+        slots[used - 1] = try prop.NewAccessorPair(mut h, thrower, thrower)
+    }
+    slots[0] = word.BoxInt32(Cast[i32](buf.Len()))
+    if has_iterator {
+        slots[1] = env.realm.GetIntrinsic(realm.IntrinsicId.ArrayProtoValues)
+    }
     var obj: u32 = 0
     if mapped {
-        m_slots := [word.BoxInt32(Cast[i32](argc)), env.vs.ReadFrameCell(fp, stack.CellCallee)]
-        obj = try exotic.CreateMappedArguments(mut h, sid, &rec, buf[..Cast[int](first)], param_cells, &m_slots)
+        slots[used - 1] = env.vs.ReadFrameCell(fp, stack.CellCallee)
+        obj = try exotic.CreateMappedArguments(mut h, sid, &rec, buf[..], param_cells, slots[..used])
     } else {
-        u_slots := [word.BoxInt32(Cast[i32](argc))]
-        obj = try exotic.CreateUnmappedArguments(mut h, sid, &rec, buf[..Cast[int](first)], &u_slots)
+        obj = try exotic.CreateUnmappedArguments(mut h, sid, &rec, buf[..], slots[..used])
     }
-    o := word.EncodeObject(obj) else {
-        fail vm.RangeError
-    }
-    if first == argc {
-        // 9 (unmapped) and 22 (mapped). Return obj.
-        return o
-    }
-    // The arguments past the buffer, each an own data property in order, the object in a temporary across each
-    // define's allocation); `argc` was read before the reservation, which raises a native frame's cell 3.
-    held := ReserveTopWith(env, &[o]) else {
-        return word.Exc
-    }
-    defer Release(env, held)
-    return DefineRestArgs(env, &held, fp, e.Arity(), e.Regs(), first, argc) else err {
-        Fault(env, err)
-    }
-}
-
-// Defines arguments `first` to `argc - 1` of the frame at `fp` on the arguments object in temporary 0 of `t`, each read
-// from its frame cell just before its define: the object, or a sentinel.
-DefineRestArgs(env: mut Env, t: &Temps, fp: u64, arity: u16, regs: u16, first: u32, argc: u32): vm.Error!word.Value {
-    for i in first..argc {
-        r := try DefineIn(env, t.Load(&*env.vs, 0), prop.PropertyKey.Index(i: i), FrameArg(&*env, fp, arity, regs, i))
-        if word.IsSentinel(r) {
-            return r
-        }
-    }
-    // 9 (unmapped) and 22 (mapped). Return obj.
-    return t.Load(&*env.vs, 0)
+    return word.EncodeObject(obj) else { fail vm.RangeError }
 }

@@ -1,7 +1,12 @@
+// Why: A heap cannot be copied across agents with its original addresses.
+// What: Boot image fingerprints, heap traversal and initialization.
+// How: Assign stable indices while walking cells, symbols, shapes and atoms.
+
 import oct_base.bits
 import oct_exec.agents
 import oct_exec.builtins.collections
 import oct_exec.builtins.install
+import oct_exec.builtins.table
 import oct_exec.builtins.json
 import oct_exec.builtins.proxy
 import oct_exec.ray
@@ -38,6 +43,10 @@ export BootSnapshotFingerprint(opts: ClusterOptions): u64 {
 
 BootSnapshotFingerprintFlags(shared_memory: bool, experimental_structs: bool, proposals: u32): u64 {
     var fp := image.BaseAbiFingerprint()
+    // Map and Set iterators have their own shapes and keep a traced
+    // owner in the cell. Images with the old layouts cannot be restored.
+    fp = image.MixFingerprint(fp, u64(cell.CollectionWords))
+    fp = image.MixFingerprint(fp, u64(cell.CollectionIteratorWords))
     fp = image.MixFingerprint(fp, u64(realm.IntrinsicCount))
     fp = image.MixFingerprint(fp, Cast[u64](install.Natives.Len()))
     fp = image.MixFingerprint(fp, Cast[u64](HostNatives.Len()))
@@ -584,29 +593,7 @@ Cluster.CaptureBootSnapshotIn(mut self, e: &Engine, a: &Arena, opts: ClusterOpti
     defer {
         _ = blk.Free()
     }
-    cfg := EnterClusterCfg(
-        c_id: self.c_id,
-        backstop: self.backstop,
-        shared_memory: self.shared_memory,
-        experimental_structs: self.experimental_structs,
-        proposals: self.proposals,
-        mutex_policy: self.mutex_policy,
-        atomics_hooks: self.atomics_hooks,
-        hooks_block: self.hooks_block,
-        agents_module: self.agents_module,
-        frame_loop: self.frame_loop,
-        use_env_ray: self.use_env_ray,
-        lockdown: self.lockdown,
-        tier_mode: self.tier_mode,
-        features: self.features,
-        spectre_index_mask: self.spectre_index_mask,
-        jsx: self.jsx,
-        velox_schema_lowering: self.velox_schema_lowering,
-        nursery_blocks: self.nursery_blocks,
-        regex_limit: self.regex_limit,
-        freeze_intrinsics: self.freeze_intrinsics,
-        replay_hooks: self.replay_hooks,
-    )
+    cfg := self.EntryConfig()
     fp := BootSnapshotFingerprint(opts)
     if src := pre_eval {
         var pe := SnapPreEvalCtx(src: src, err: false)
@@ -811,7 +798,7 @@ CaptureAppInSpace[C](
         hi = hi +% 1
     }
     native_count := Trunc[u32](Cast[u64](fns.Len()))
-    natives := try runtime.RegisterNatives(mut *code_table, fns.Items())
+    natives := try table.RegisterNatives(mut *code_table, fns.Items())
     var ih := InstallHeap(s: mut s, ss: &ss, atoms: &atoms, names: &names, well_known: &wk, natives: natives, types: &types, subspace: r1.Subspace())
     try install.Install(mut ih, &ss, &types, mut r1)
     var out := List[u8].New(&scratch)
@@ -878,6 +865,7 @@ CaptureAppInSpace[C](
         ),
         code: code,
         a: &scratch,
+        snapshot: some(SnapshotSource(wk: &wk, native_count: native_count, fingerprint: fp)),
         hv: VerifyView(c: c, types: &types, sums: &sums),
         classes: NativeClassRegistry.New(&scratch),
         ext_buffers: ExternalBufferTable.NewWithHostAndAlloc(&scratch, hooks.buffer_host, &ext_alloc, &ext_alloc_backing),
@@ -897,136 +885,12 @@ CaptureAppInSpace[C](
     }
     RunWithLiveTier(mut w, pk, cfg.lockdown, cfg.tier_mode, cfg.features, cfg.c_id, secret.k0, cfg.spectre_index_mask, some(&e.reg_host.jit_code), ctx, init)
     w.FinalizeExternalBuffers()
-    encoded := EncodeBootHeapSnapshot(a, &scratch, c, mut w.env, &w.classes, &ss, &types, &wk, natives.Index(0), native_count, fp) else err {
+    encoded := w.CaptureSnapshot(a) else err {
         _ = w.env.code.FreeImages(&cta)
         fail err
     }
     _ = w.env.code.FreeImages(&cta)
     return encoded
-}
-
-EncodeBootHeapSnapshot(
-    out_a: &Arena,
-    parent_scratch: &Arena,
-    c: &cage.Cage,
-    env: mut runtime.Env,
-    classes: &NativeClassRegistry,
-    ss: &shape.ShapeSpace,
-    types: &trusted.InstanceTypeTable,
-    wk: &symbol.WellKnownSymbols,
-    native_base: u32,
-    native_count: u32,
-    fp: u64,
-): SnapshotError![]u8 from out_a {
-    var cap := try parent_scratch.Sub()
-    defer cap.Free()
-    var cs := CaptureState(
-        a: &cap,
-        c: c,
-        ss: ss,
-        types: types,
-        wk: wk,
-        native_base: native_base,
-        native_count: native_count,
-        node_map: try IdMap.New(&cap, 4096),
-        shape_map: try IdMap.New(&cap, 1024),
-        blob: List[u8].New(&cap),
-        atoms: List[image.AtomEntry].New(&cap),
-        symbols: List[image.SymbolEntry].New(&cap),
-        shapes: List[image.ShapeEntry].New(&cap),
-        cells: List[image.CellEntry].New(&cap),
-        relocs: List[image.FieldReloc].New(&cap),
-        cell_src: List[u32].New(&cap),
-        sym_src: List[u32].New(&cap),
-        work_cells: List[u32].New(&cap),
-    )
-    var app_cap := AppCodeCapture.New(&cap)
-
-    for wki in 0..symbol.WellKnownCount {
-        id := WellKnownIdFromByte(Trunc[u8](Cast[u64](wki))) else { fail image.CorruptPayload }
-        _ = try cs.InternNode(mut *env.s, wk.Get(id))
-    }
-
-    intrinsics := try cap.Slice[image.EncodedValue](Cast[int](realm.IntrinsicCount))
-    for i in 0..Cast[int](realm.IntrinsicCount) {
-        id := realm.IntrinsicFromIndex(Cast[u32](i)) else { fail image.CorruptPayload }
-        val := env.realm.GetIntrinsic(id)
-        intrinsics[i] = try cs.EncodeVal(mut *env.s, val)
-    }
-
-    var globals := List[image.GlobalEntry].New(&cap)
-    dict_len := env.realm.GlobalObject().Dict().Len()
-    for slot in 0..Cast[int](dict_len) {
-        if gcell := env.realm.GlobalObject().ReadGlobalCellAt(Cast[u32](slot)) {
-            if !gcell.deleted && gcell.key != 0 {
-                kref := try cs.InternNode(mut *env.s, gcell.key)
-                eval := try cs.EncodeVal(mut *env.s, gcell.val)
-                try globals.Push(image.GlobalEntry(key: kref, attrs: gcell.attrs, val: eval))
-            }
-        }
-    }
-
-    // Capture registered NativeClasses.
-    for cls in classes.classes.Items() {
-        s_canon := try cs.InternShape(mut *env.s, cls.shape_id)
-        proto_w := runtime.GetPinnedJobRoot(&*env, cls.proto_pin)
-        if !word.IsObject(proto_w) {
-            continue
-        }
-        p_ref := try cs.InternNode(mut *env.s, word.RefIndex(proto_w))
-        ctor_w := runtime.GetPinnedJobRoot(&*env, cls.ctor_pin)
-        if !word.IsObject(ctor_w) {
-            continue
-        }
-        c_ref := try cs.InternNode(mut *env.s, word.RefIndex(ctor_w))
-        try app_cap.native_classes.Push(CapturedNativeClass(
-            class_id: cls.class_id,
-            parent_idx: Trunc[i32](Cast[i64](cls.parent_idx)),
-            brand_min: cls.brand.min,
-            brand_max: cls.brand.max,
-            member_count: cls.member_count,
-            weak_slot_mask: cls.weak_slot_mask,
-            shape_canon: s_canon,
-            cell_size: cls.cell_size,
-            proto_ref: p_ref,
-            ctor_ref: c_ref,
-            sealed_children: cls.sealed_children,
-            name_bytes: cls.name_bytes,
-            name_len: cls.name_len,
-        ))
-    }
-
-    var gpk := image.ShapeProtoKind.Raw
-    var gproto_raw := env.realm.GlobalObject().Prototype()
-    var gproto_ref := image.NullNodeRef
-    if realm.IsObjectProto(gproto_raw) {
-        gpk = image.ShapeProtoKind.ObjectCell
-        gproto_ref = try cs.InternNode(mut *env.s, word.RefIndex(gproto_raw))
-        gproto_raw = 0
-    }
-    gext := env.realm.GlobalObject().IsExtensible()
-
-    try cs.DrainWorklist(env, mut app_cap)
-
-    cb := try EncodeAppCodeBundle(&cap, &app_cap)
-
-    snap := image.SnapshotData(
-        abi_fingerprint: fp,
-        global_proto_kind: gpk,
-        global_proto_raw: gproto_raw,
-        global_proto_ref: gproto_ref,
-        global_extensible: gext,
-        blob: cs.blob.Items(),
-        atoms: cs.atoms.Items(),
-        symbols: cs.symbols.Items(),
-        shapes: cs.shapes.Items(),
-        cells: cs.cells.Items(),
-        relocs: cs.relocs.Items(),
-        intrinsics: intrinsics[..],
-        globals: globals.Items(),
-        code_bundle: cb,
-    )
-    return try image.EncodeSnapshot(out_a, &snap)
 }
 
 WireWellKnownNames(names: mut runtime.Names, wk: &symbol.WellKnownSymbols) {

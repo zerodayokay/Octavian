@@ -5,7 +5,6 @@
 // How: Stores ISODate, TimeRecord, and sub-second nanoseconds in GC-safe Temporal cells and executes calendar/time arithmetic in exact I128.
 
 import builtins.string
-import oct_base.num
 import oct_heap.word
 import runtime
 
@@ -80,9 +79,8 @@ export TemporalPlainDateTimeFrom(env: mut runtime.Env, fp: u64): word.Value {
 
 PlainDateTimeFromIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     t.Store(mut *env.vs, PdtArgSlot, runtime.Arg(&*env, fp, 0))
-    if !GetOptionsObject(env, t, runtime.Arg(&*env, fp, 1), PdtOptsSlot) {
-        return word.Exc
-    }
+    // Coerce the input before inspecting options, including their type.
+    t.Store(mut *env.vs, PdtOptsSlot, runtime.Arg(&*env, fp, 1))
     res := ToTemporalDateTime(env, t, PdtArgSlot, PdtOptsSlot, true) else { return word.Exc }
     return CreateTemporalPlainDateTime(env, t, res.dt, res.calendar, word.Undefined, PdtProtoSlot, PdtAuxSlot)
 }
@@ -258,15 +256,15 @@ PlainDateTimeWithIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Valu
     if month_def && month_raw <= 0 {
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Temporal 'month' must be > 0")
     }
+    if !GetOptionsObject(env, t, runtime.Arg(&*env, fp, 1), PdtOptsSlot) {
+        return word.Exc
+    }
+    overflow := GetTemporalOverflowOption(env, t, PdtOptsSlot) else { return word.Exc }
     var month := Cast[i64](pdt.dt.date.month)
     if month_def || mc_opt.IsSome() {
         month_opt: ?i64 = if month_def { some(month_raw) } else { none }
         month = ResolveMonthAndMonthCode(env, month_opt, mc_opt) else { return word.Exc }
     }
-    if !GetOptionsObject(env, t, runtime.Arg(&*env, fp, 1), PdtOptsSlot) {
-        return word.Exc
-    }
-    overflow := GetTemporalOverflowOption(env, t, PdtOptsSlot) else { return word.Exc }
     iso_d := RegulateISODate(year, month, day, overflow) else {
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Temporal.PlainDateTime date field out of range")
     }
@@ -345,47 +343,18 @@ DifferencePlainDateTimeIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps, is_s
     if !GetOptionsObject(env, t, runtime.Arg(&*env, fp, 1), PdtOptsSlot) {
         return word.Exc
     }
-    // Alphabetical: largestUnit, roundingIncrement, roundingMode, smallestUnit.
-    var largest := GetTemporalUnitOption(env, t, PdtOptsSlot, "largestUnit", true, true, true, false) else { return word.Exc }
-    inc := GetRoundingIncrementOption(env, t, PdtOptsSlot) else { return word.Exc }
-    mode := GetRoundingModeOption(env, t, PdtOptsSlot, RoundingMode.Trunc) else { return word.Exc }
-    var smallest := GetTemporalUnitOption(env, t, PdtOptsSlot, "smallestUnit", true, true, false, false) else { return word.Exc }
-    if smallest == TemporalUnit.Unset {
-        smallest = TemporalUnit.Nanosecond
-    }
-    if largest == TemporalUnit.Unset || largest == TemporalUnit.Auto {
-        largest = LargerOfTwoTemporalUnits(TemporalUnit.Day, smallest)
-    }
-    if u8(largest) > u8(smallest) {
-        return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "smallestUnit cannot be larger than largestUnit")
-    }
-    if IsTimeUnit(smallest) {
-        if !ValidateTemporalRoundingIncrement(env, inc, TimeUnitDividend(smallest), false) {
-            return word.Exc
-        }
-    }
-    diff := DifferenceISODateTime(dt1.dt, dt2.dt, largest) else {
+    settings := GetDifferenceSettings(env, t, PdtOptsSlot,
+        TemporalUnit.Year, TemporalUnit.Nanosecond, TemporalUnit.Day) else { return word.Exc }
+    diff := DifferenceISODateTime(dt1.dt, dt2.dt, settings.largest) else {
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "PlainDateTime difference overflow")
     }
-    bal_unit := if IsTimeUnit(largest) { largest } else { TemporalUnit.Hour }
-    bal := BalanceTimeDuration(diff.time_ns, bal_unit) else {
+    bal_unit := if IsTimeUnit(settings.largest) { settings.largest } else { TemporalUnit.Hour }
+    var dur := DurationFromInternal(&diff, bal_unit) else {
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "PlainDateTime difference balance overflow")
     }
-    var dur := DurationRecord(
-        years: num.I128.FromI64(diff.years),
-        months: num.I128.FromI64(diff.months),
-        weeks: num.I128.FromI64(diff.weeks),
-        days: num.I128.FromI64(diff.days).Add(bal.days) else { return runtime.InternalIn(env) },
-        hours: bal.hours,
-        minutes: bal.minutes,
-        seconds: bal.seconds,
-        milliseconds: bal.milliseconds,
-        microseconds: bal.microseconds,
-        nanoseconds: bal.nanoseconds,
-    )
-    if smallest != TemporalUnit.Nanosecond || inc != 1 {
-        eff_mode := if is_since { NegateRoundingMode(mode) } else { mode }
-        dur = RoundRelativeDuration(&dur, some(dt1.dt), largest, smallest, inc, eff_mode) else {
+    if settings.smallest != TemporalUnit.Nanosecond || settings.inc != 1 {
+        eff_mode := if is_since { NegateRoundingMode(settings.mode) } else { settings.mode }
+        dur = RoundRelativeDuration(&dur, some(dt1.dt), settings.largest, settings.smallest, settings.inc, eff_mode) else {
             return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "PlainDateTime difference rounding out of range")
         }
     }
@@ -454,7 +423,7 @@ PlainDateTimeRoundIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Val
         // Alphabetical: roundingIncrement, roundingMode, smallestUnit.
         inc = GetRoundingIncrementOption(env, t, PdtOptsSlot) else { return word.Exc }
         mode = GetRoundingModeOption(env, t, PdtOptsSlot, RoundingMode.HalfExpand) else { return word.Exc }
-        smallest = GetTemporalUnitOption(env, t, PdtOptsSlot, "smallestUnit", true, true, false, true) else { return word.Exc }
+        smallest = GetTemporalUnitOption(env, t, PdtOptsSlot, "smallestUnit", true) else { return word.Exc }
         if smallest != TemporalUnit.Day && !IsTimeUnit(smallest) {
             return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Unit is not valid for PlainDateTime.prototype.round")
         }
@@ -504,9 +473,9 @@ PlainDateTimeToStringIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.
     cal_mode := GetTemporalCalendarNameOption(env, t, PdtOptsSlot) else { return word.Exc }
     frac := GetFractionalSecondDigitsOption(env, t, PdtOptsSlot) else { return word.Exc }
     mode := GetRoundingModeOption(env, t, PdtOptsSlot, RoundingMode.Trunc) else { return word.Exc }
-    smallest := GetTimeUnitOption(env, t, PdtOptsSlot, "smallestUnit", false, false) else { return word.Exc }
-    if smallest == TemporalUnit.Hour {
-        return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "smallestUnit 'hour' is invalid in PlainDateTime.prototype.toString")
+    smallest := GetTemporalUnitOption(env, t, PdtOptsSlot, "smallestUnit", false) else { return word.Exc }
+    if smallest != TemporalUnit.Unset && u8(smallest) < u8(TemporalUnit.Minute) {
+        return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Invalid smallestUnit for Temporal string precision")
     }
     sp := ResolveSecondsStringPrecision(smallest, frac)
     rounded := RoundISODateTimeRecord(pdt.dt, sp.increment, sp.unit, mode) else {

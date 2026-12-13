@@ -551,7 +551,7 @@ DoWaitIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps, is_async: bool): word
         n := object.ToNumber(env, runtime.Arg(&*env, fp, 2)) else {
             return word.Exc
         }
-        expected = i64(object.Int32Of(n))
+        expected = i64(bits.ToInt32(n))
     }
     // 7. Coerce timeout to finite non-negative nanoseconds or infinite (no timeout).
     q := object.ToNumber(env, runtime.Arg(&*env, fp, 3)) else {

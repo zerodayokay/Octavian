@@ -147,6 +147,9 @@ FnGen.FinallyBlock(mut self, fin_n: u32): GenError!void {
     }
     save := try self.Temp()
     try self.Move(save, c)
+    // ECMA-262 14.15.3 UpdateEmpty applies to an abrupt finally as
+    // well. Only a normally completed finally restores the try value.
+    try self.E1(ops.Op.LdUndef, OpReg(c))
     try self.Stmt(fin_n)
     try self.Move(c, save)
     self.Free(save)

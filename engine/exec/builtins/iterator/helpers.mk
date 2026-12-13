@@ -22,6 +22,7 @@ const HCells: u64 = 9
 /// Result of advancing one step of an iterator helper generator body.
 enum HelperStep {
     Yield
+    LastYield
     Done
     Abrupt(sentinel: word.Value)
 }
@@ -44,31 +45,37 @@ HelperNextIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     }
     if state == GenCompleted {
         t.Store(mut *env.vs, HVal, word.Undefined)
-        return CreateIteratorResultObject(env, t, HVal, HScratch, true)
+        return runtime.CreateIterResultIn(env, t, HVal, HScratch, true)
     }
     kind := TagKind(tag)
     inner_alive := TagInnerAlive(tag)
     // Enter executing state before running user callbacks or underlying iterator methods.
     StoreTag(env, t, HSelf, EncodeHelperTag(kind, GenExecuting, inner_alive))
-    t.Store(mut *env.vs, HIter, LoadStateSlot(env, t, HSelf, SlotIter, 5))
-    t.Store(mut *env.vs, HNext, LoadStateSlot(env, t, HSelf, SlotNext, 5))
-    t.Store(mut *env.vs, HCb, LoadStateSlot(env, t, HSelf, SlotCallback, 5))
+    t.Store(mut *env.vs, HIter, LoadStateSlot(env, t, HSelf, SlotIter, HelperStateSlots))
+    t.Store(mut *env.vs, HNext, LoadStateSlot(env, t, HSelf, SlotNext, HelperStateSlots))
+    t.Store(mut *env.vs, HCb, LoadStateSlot(env, t, HSelf, SlotCallback, HelperStateSlots))
     if inner_alive {
-        t.Store(mut *env.vs, HInnerIter, LoadStateSlot(env, t, HSelf, SlotInnerIter, 5))
-        t.Store(mut *env.vs, HInnerNext, LoadStateSlot(env, t, HSelf, SlotInnerNext, 5))
+        t.Store(mut *env.vs, HInnerIter, LoadStateSlot(env, t, HSelf, SlotInnerIter, HelperStateSlots))
+        t.Store(mut *env.vs, HInnerNext, LoadStateSlot(env, t, HSelf, SlotInnerNext, HelperStateSlots))
     }
     outcome := AdvanceHelper(env, t, kind, inner_alive)
     match outcome {
         HelperStep.Yield {
             cur_tag := LoadTag(env, t, HSelf)
             StoreTag(env, t, HSelf, EncodeHelperTag(kind, GenSuspendedYield, TagInnerAlive(cur_tag)))
-            return CreateIteratorResultObject(env, t, HVal, HScratch, false)
+            return runtime.CreateIterResultIn(env, t, HVal, HScratch, false)
+        }
+        HelperStep.LastYield {
+            // A final partial group has already consumed the done result.
+            StoreTag(env, t, HSelf, EncodeHelperTag(kind, GenCompleted, false))
+            ClearHelperState(env, t, HSelf)
+            return runtime.CreateIterResultIn(env, t, HVal, HScratch, false)
         }
         HelperStep.Done {
             StoreTag(env, t, HSelf, EncodeHelperTag(kind, GenCompleted, false))
             ClearHelperState(env, t, HSelf)
             t.Store(mut *env.vs, HVal, word.Undefined)
-            return CreateIteratorResultObject(env, t, HVal, HScratch, true)
+            return runtime.CreateIterResultIn(env, t, HVal, HScratch, true)
         }
         HelperStep.Abrupt(sentinel) {
             StoreTag(env, t, HSelf, EncodeHelperTag(kind, GenCompleted, false))
@@ -95,14 +102,23 @@ AdvanceHelper(env: mut runtime.Env, t: &runtime.Temps, kind: u8, inner_alive: bo
     if kind == HelperFlatMap {
         return StepFlatMap(env, t, inner_alive)
     }
+    if kind == HelperChunks || kind == HelperWindows || kind == HelperPartialWindows {
+        return StepGroup(env, t, kind)
+    }
+    if kind == HelperConcat {
+        return StepConcat(env, t, inner_alive)
+    }
+    if IsZip(kind) {
+        return StepZip(env, t, kind)
+    }
     return HelperStep.Abrupt(sentinel: runtime.InternalIn(env))
 }
 
 /// Converts `IterStep` non-Value outcome to `HelperStep`.
-FromIterStep(step: IterStep): HelperStep {
+FromIterStep(step: runtime.IterStep): HelperStep {
     return match step {
-        IterStep.Done { HelperStep.Done }
-        IterStep.Term { HelperStep.Abrupt(sentinel: word.Term) }
+        runtime.IterStep.Done { HelperStep.Done }
+        runtime.IterStep.Term { HelperStep.Abrupt(sentinel: word.Term) }
         _ { HelperStep.Abrupt(sentinel: word.Exc) }
     }
 }
@@ -110,8 +126,8 @@ FromIterStep(step: IterStep): HelperStep {
 /// Lazy generator body for `Iterator.prototype.map` (27.1.3.3.11 step 6).
 StepMap(env: mut runtime.Env, t: &runtime.Temps): HelperStep {
     // 6.b.i. Let value be ? IteratorStepValue(iterated). ii. If value is done, return ReturnCompletion(undefined).
-    step := IteratorStepValue(env, t, HIter, HNext, HVal, HScratch)
-    if step != IterStep.Value {
+    step := runtime.IteratorStepValue(env, t, HIter, HNext, HVal, HScratch)
+    if step != runtime.IterStep.Value {
         return FromIterStep(step)
     }
     // 6.b.iii. Let mapped be Completion(Call(mapper, undefined, « value, F(counter) »)).
@@ -119,7 +135,7 @@ StepMap(env: mut runtime.Env, t: &runtime.Temps): HelperStep {
     t.Store(mut *env.vs, HVal, runtime.Call(env, t.Load(&*env.vs, HCb), word.Undefined, &args))
     // 6.b.iv. IfAbruptCloseIterator(mapped, iterated).
     if word.IsSentinel(t.Load(&*env.vs, HVal)) {
-        return HelperStep.Abrupt(sentinel: IfAbruptCloseIterator(env, t, HIter, HErr, HScratch, t.Load(&*env.vs, HVal)))
+        return HelperStep.Abrupt(sentinel: runtime.IfAbruptCloseIterator(env, t, HIter, HErr, HScratch, t.Load(&*env.vs, HVal)))
     }
     // 6.b.vi. Set counter to counter + 1.
     next_count: f64 = value.NumberValue(LoadAux(env, t, HSelf)) + 1.0
@@ -138,8 +154,8 @@ StepFilter(env: mut runtime.Env, t: &runtime.Temps): HelperStep {
         }
         poll_i = poll_i +% 1
         // 6.b.i. Let value be ? IteratorStepValue(iterated).
-        step := IteratorStepValue(env, t, HIter, HNext, HVal, HScratch)
-        if step != IterStep.Value {
+        step := runtime.IteratorStepValue(env, t, HIter, HNext, HVal, HScratch)
+        if step != runtime.IterStep.Value {
             return FromIterStep(step)
         }
         // 6.b.iii. Let selected be Completion(Call(predicate, undefined, « value, F(counter) »)).
@@ -147,7 +163,7 @@ StepFilter(env: mut runtime.Env, t: &runtime.Temps): HelperStep {
         t.Store(mut *env.vs, HScratch, runtime.Call(env, t.Load(&*env.vs, HCb), word.Undefined, &args))
         // 6.b.iv. IfAbruptCloseIterator(selected, iterated).
         if word.IsSentinel(t.Load(&*env.vs, HScratch)) {
-            return HelperStep.Abrupt(sentinel: IfAbruptCloseIterator(env, t, HIter, HErr, HScratch, t.Load(&*env.vs, HScratch)))
+            return HelperStep.Abrupt(sentinel: runtime.IfAbruptCloseIterator(env, t, HIter, HErr, HScratch, t.Load(&*env.vs, HScratch)))
         }
         // 6.b.vi. Set counter to counter + 1.
         next_count: f64 = value.NumberValue(LoadAux(env, t, HSelf)) + 1.0
@@ -164,7 +180,7 @@ StepTake(env: mut runtime.Env, t: &runtime.Temps): HelperStep {
     rem: f64 = value.NumberValue(LoadAux(env, t, HSelf))
     // 10.b.i. If remaining = 0, return ? IteratorClose(iterated, ReturnCompletion(undefined)).
     if rem == 0.0 {
-        closed := IteratorClose(env, t, HIter, HErr, HScratch, false, word.Undefined)
+        closed := runtime.IteratorClose(env, t, HIter, HErr, HScratch, false, word.Undefined)
         if word.IsSentinel(closed) {
             return HelperStep.Abrupt(sentinel: closed)
         }
@@ -175,8 +191,8 @@ StepTake(env: mut runtime.Env, t: &runtime.Temps): HelperStep {
         StoreAux(env, t, HSelf, rem - 1.0)
     }
     // 10.b.iii. Let value be ? IteratorStepValue(iterated).
-    step := IteratorStepValue(env, t, HIter, HNext, HVal, HScratch)
-    if step != IterStep.Value {
+    step := runtime.IteratorStepValue(env, t, HIter, HNext, HVal, HScratch)
+    if step != runtime.IterStep.Value {
         return FromIterStep(step)
     }
     // 10.b.v. Yield value.
@@ -199,14 +215,14 @@ StepDrop(env: mut runtime.Env, t: &runtime.Temps): HelperStep {
             StoreAux(env, t, HSelf, rem - 1.0)
         }
         // 10.b.ii. Let next be ? IteratorStep(iterated) (does not read .value).
-        step := IteratorStep(env, t, HIter, HNext, HScratch)
-        if step != IterStep.Value {
+        step := runtime.IteratorStep(env, t, HIter, HNext, HScratch)
+        if step != runtime.IterStep.Value {
             return FromIterStep(step)
         }
     }
     // 10.c. Repeat: i. Let value be ? IteratorStepValue(iterated). iii. Yield value.
-    step := IteratorStepValue(env, t, HIter, HNext, HVal, HScratch)
-    if step != IterStep.Value {
+    step := runtime.IteratorStepValue(env, t, HIter, HNext, HVal, HScratch)
+    if step != runtime.IterStep.Value {
         return FromIterStep(step)
     }
     return HelperStep.Yield
@@ -224,24 +240,24 @@ StepFlatMap(env: mut runtime.Env, t: &runtime.Temps, inner_alive: bool): HelperS
         poll_i = poll_i +% 1
         if alive {
             // 5.b.vii.1-2. Let innerValue be Completion(IteratorStepValue(innerIterator)).
-            inner_step := IteratorStepValue(env, t, HInnerIter, HInnerNext, HVal, HScratch)
-            if inner_step == IterStep.Value {
+            inner_step := runtime.IteratorStepValue(env, t, HInnerIter, HInnerNext, HVal, HScratch)
+            if inner_step == runtime.IterStep.Value {
                 return HelperStep.Yield
             }
             alive = false
             StoreTag(env, t, HSelf, EncodeHelperTag(HelperFlatMap, GenExecuting, false))
             ClearInnerState(env, t, HSelf)
-            if inner_step == IterStep.Term {
+            if inner_step == runtime.IterStep.Term {
                 return HelperStep.Abrupt(sentinel: word.Term)
             }
-            if inner_step == IterStep.Throw {
+            if inner_step == runtime.IterStep.Throw {
                 // 5.b.vii.2.b. If innerValue is abrupt, return ? IteratorClose(iterated, innerValue).
-                return HelperStep.Abrupt(sentinel: IteratorClose(env, t, HIter, HErr, HScratch, true, word.Undefined))
+                return HelperStep.Abrupt(sentinel: runtime.IteratorClose(env, t, HIter, HErr, HScratch, true, word.Undefined))
             }
         }
         // 5.b.i. Let value be ? IteratorStepValue(iterated).
-        outer_step := IteratorStepValue(env, t, HIter, HNext, HVal, HScratch)
-        if outer_step != IterStep.Value {
+        outer_step := runtime.IteratorStepValue(env, t, HIter, HNext, HVal, HScratch)
+        if outer_step != runtime.IterStep.Value {
             return FromIterStep(outer_step)
         }
         // 5.b.iii. Let mapped be Completion(Call(mapper, undefined, « value, F(counter) »)).
@@ -249,7 +265,7 @@ StepFlatMap(env: mut runtime.Env, t: &runtime.Temps, inner_alive: bool): HelperS
         t.Store(mut *env.vs, HVal, runtime.Call(env, t.Load(&*env.vs, HCb), word.Undefined, &args))
         // 5.b.iv. IfAbruptCloseIterator(mapped, iterated).
         if word.IsSentinel(t.Load(&*env.vs, HVal)) {
-            return HelperStep.Abrupt(sentinel: IfAbruptCloseIterator(env, t, HIter, HErr, HScratch, t.Load(&*env.vs, HVal)))
+            return HelperStep.Abrupt(sentinel: runtime.IfAbruptCloseIterator(env, t, HIter, HErr, HScratch, t.Load(&*env.vs, HVal)))
         }
         next_count: f64 = value.NumberValue(LoadAux(env, t, HSelf)) + 1.0
         StoreAux(env, t, HSelf, next_count)
@@ -257,7 +273,7 @@ StepFlatMap(env: mut runtime.Env, t: &runtime.Temps, inner_alive: bool): HelperS
         fl := GetIteratorFlattenable(env, t, HVal, false, HInnerIter, HInnerNext, HScratch)
         // 5.b.vi. IfAbruptCloseIterator(innerIterator, iterated).
         if word.IsSentinel(fl) {
-            return HelperStep.Abrupt(sentinel: IfAbruptCloseIterator(env, t, HIter, HErr, HScratch, fl))
+            return HelperStep.Abrupt(sentinel: runtime.IfAbruptCloseIterator(env, t, HIter, HErr, HScratch, fl))
         }
         alive = true
         StoreTag(env, t, HSelf, EncodeHelperTag(HelperFlatMap, GenExecuting, true))
@@ -284,44 +300,50 @@ HelperReturnIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     }
     if state == GenCompleted {
         t.Store(mut *env.vs, HVal, word.Undefined)
-        return CreateIteratorResultObject(env, t, HVal, HScratch, true)
+        return runtime.CreateIterResultIn(env, t, HVal, HScratch, true)
     }
     kind := TagKind(tag)
     inner_alive := TagInnerAlive(tag)
-    t.Store(mut *env.vs, HIter, LoadStateSlot(env, t, HSelf, SlotIter, 5))
+    t.Store(mut *env.vs, HIter, LoadStateSlot(env, t, HSelf, SlotIter, HelperStateSlots))
     if inner_alive {
-        t.Store(mut *env.vs, HInnerIter, LoadStateSlot(env, t, HSelf, SlotInnerIter, 5))
+        t.Store(mut *env.vs, HInnerIter, LoadStateSlot(env, t, HSelf, SlotInnerIter, HelperStateSlots))
+    }
+    if kind == HelperConcat {
+        return ReturnConcat(env, t, inner_alive)
+    }
+    if IsZip(kind) {
+        return ReturnZip(env, t, kind, state)
     }
     // 4. If O.[[GeneratorState]] is suspendedStart: set completed, IteratorCloseAll(underlying), return done.
     if state == GenSuspendedStart {
         StoreTag(env, t, HSelf, EncodeHelperTag(kind, GenCompleted, false))
         ClearHelperState(env, t, HSelf)
-        closed := IteratorClose(env, t, HIter, HErr, HScratch, false, word.Undefined)
+        closed := runtime.IteratorClose(env, t, HIter, HErr, HScratch, false, word.Undefined)
         if word.IsSentinel(closed) {
             return closed
         }
         t.Store(mut *env.vs, HVal, word.Undefined)
-        return CreateIteratorResultObject(env, t, HVal, HScratch, true)
+        return runtime.CreateIterResultIn(env, t, HVal, HScratch, true)
     }
     // 5-6. GeneratorResumeAbrupt(O, ReturnCompletion(undefined)): mark executing while closing inner then outer.
     StoreTag(env, t, HSelf, EncodeHelperTag(kind, GenExecuting, false))
     if kind == HelperFlatMap && inner_alive {
         // 27.1.3.3.7 5.b.vii.3.b: backupCompletion = IteratorClose(innerIterator, completion);
         // IfAbruptCloseIterator(backupCompletion, iterated).
-        backup := IteratorClose(env, t, HInnerIter, HErr, HScratch, false, word.Undefined)
+        backup := runtime.IteratorClose(env, t, HInnerIter, HErr, HScratch, false, word.Undefined)
         if word.IsSentinel(backup) {
-            t.Store(mut *env.vs, HVal, IfAbruptCloseIterator(env, t, HIter, HErr, HScratch, backup))
+            t.Store(mut *env.vs, HVal, runtime.IfAbruptCloseIterator(env, t, HIter, HErr, HScratch, backup))
             StoreTag(env, t, HSelf, EncodeHelperTag(kind, GenCompleted, false))
             ClearHelperState(env, t, HSelf)
             return t.Load(&*env.vs, HVal)
         }
     }
-    t.Store(mut *env.vs, HVal, IteratorClose(env, t, HIter, HErr, HScratch, false, word.Undefined))
+    t.Store(mut *env.vs, HVal, runtime.IteratorClose(env, t, HIter, HErr, HScratch, false, word.Undefined))
     StoreTag(env, t, HSelf, EncodeHelperTag(kind, GenCompleted, false))
     ClearHelperState(env, t, HSelf)
     if word.IsSentinel(t.Load(&*env.vs, HVal)) {
         return t.Load(&*env.vs, HVal)
     }
     t.Store(mut *env.vs, HVal, word.Undefined)
-    return CreateIteratorResultObject(env, t, HVal, HScratch, true)
+    return runtime.CreateIterResultIn(env, t, HVal, HScratch, true)
 }

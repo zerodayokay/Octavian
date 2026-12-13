@@ -211,7 +211,7 @@ export ShadowRealmEvaluateNative(env: mut runtime.Env, fp: u64): word.Value {
     }
     defer sc.Free()
     src_w := runtime.Arg(&*env, fp, 0)
-    text := CopyStringText(env, &sc, src_w) else {
+    text := runtime.CopyJsSource(env, src_w, &sc) else {
         return ThrowErrorInRealm(env, caller_realm_id, runtime.ErrorKind.RangeError, "Failed to read ShadowRealm sourceText")
     }
 
@@ -232,7 +232,7 @@ export ShadowRealmEvaluateNative(env: mut runtime.Env, fp: u64): word.Value {
 
     // PerformShadowRealmEval steps 7-17: parse as classic Script with fresh per-eval lexical scope,
     // evaluate in evalRealm, restore callerRealm, and map SyntaxError/TypeError.
-    eval_res := runtime.ShadowRealmEvalSource(env, &hs.code, hs.a, "shadowrealm", text) else err {
+    eval_res := runtime.ShadowRealmEvalBytes(env, &hs.code, &sc, "shadowrealm", text) else err {
         RestoreEnvRealm(env, prev_realm_id)
         return match err {
             runtime.ScriptThrow(phase) {

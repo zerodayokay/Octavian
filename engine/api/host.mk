@@ -4,6 +4,7 @@
 
 import oct_exec.builtins.atomics
 import oct_exec.builtins.install
+import oct_exec.builtins.table
 import oct_exec.runtime
 import oct_heap.halo
 import oct_heap.roots
@@ -13,6 +14,7 @@ import oct_object.closure
 import oct_object.realm
 import oct_object.shape
 import oct_object.string
+import oct_sym = oct_object.symbol
 import oct_platform.vm
 import std.simd
 
@@ -20,7 +22,7 @@ import std.simd
 
 /// The host's native functions, registered after the builtins' (enter.mk): function entry
 /// `natives.Index(HostNative(i))` calls HostNatives[i].
-export const HostNatives: [51]runtime.NativeFn = [
+export const HostNatives: [56]runtime.NativeFn = [
     HostPrint,
     HostEvalScript,
     HostGc,
@@ -72,6 +74,11 @@ export const HostNatives: [51]runtime.NativeFn = [
     HostTest262AgentLeaving,
     HostTest262AgentSleep,
     HostTest262AgentMonotonicNow,
+    HostTest262SetTimeout,
+    HostTest262ClearTimeout,
+    HostConsoleLog,
+    HostConsoleError,
+    HostConsoleAssert,
 ]
 
 // HostNatives' indexes, offset in the cluster's native table by HostNative.
@@ -86,23 +93,7 @@ const NativeBrandSlotSet: u32 = 38
 // `print(...args)`: the String of each argument (ToString), separated by spaces, then a newline, appended to
 // the agent's output (`Env.out`), which `octavian` writes to standard output after each evaluation.
 HostPrint(env: mut runtime.Env, fp: u64): word.Value {
-    n := runtime.ArgCount(&*env, fp)
-    for i in 0..n {
-        if i > 0 && !Put(env, 0x20) {
-            return runtime.InternalIn(env)
-        }
-        s := runtime.ToString(env, runtime.Arg(&*env, fp, i))
-        if word.IsSentinel(s) {
-            return s
-        }
-        if !PutString(env, s) {
-            return runtime.InternalIn(env)
-        }
-    }
-    if !Put(env, 0x0A) {
-        return runtime.InternalIn(env)
-    }
-    return word.Undefined
+    return WriteLine(env, fp, Stream.Print)
 }
 
 const Test262Success: u8 = 1
@@ -121,8 +112,7 @@ export Inside.Test262Completion(&self, a: &Arena): OutOfMemory!(done: bool, fail
         return (done: false, failure: none)
     }
     if out[0] == Test262Failure {
-        message := str.From(out[1..]) else { "invalid UTF-8 in $DONE failure" }
-        return (done: true, failure: some(try a.Dup(message)))
+        return (done: true, failure: some(try CopyOutputText(a, out[1..])))
     }
     return (done: out[0] == Test262Success, failure: none)
 }
@@ -181,37 +171,8 @@ StoreTest262Failure(env: mut runtime.Env, flat: u32): vm.Error!void {
     }
 }
 
-// Appends byte `b` to the agent's output; false when memory ran out.
-Put(env: mut runtime.Env, b: u8): bool {
-    env.out.Push(b) else {
-        return false
-    }
-    return true
-}
-
-// Appends String `s`'s WTF-8 bytes to the agent's output; false when memory ran out.
-PutString(env: mut runtime.Env, s: word.Value): bool {
-    flat := env.s.Flatten(word.RefIndex(s)) else {
-        return false
-    }
-    cl := env.s.Cells()
-    span := cl.SpanOf(flat) else {
-        return false
-    }
-    bytes := cl.SpanBytes(span) else {
-        return false
-    }
-    for b in bytes {
-        env.out.Push(b) else {
-            return false
-        }
-    }
-    return true
-}
-
 // `$262.evalScript(source)` (INTERPRETING.md): evaluates `source` as a classic script in the current realm,
-// its completion value or its throw. The source's text is copied into the cluster's arena, where its parse lives.
-// OCT: a source holding a lone surrogate, which no `str` holds, is a SyntaxError here.
+// returning the completion value or propagating the throw.
 HostEvalScript(env: mut runtime.Env, fp: u64): word.Value {
     sc := env.script else {
         return runtime.InternalIn(env)
@@ -220,17 +181,7 @@ HostEvalScript(env: mut runtime.Env, fp: u64): word.Value {
     if !word.IsString(v) {
         return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "evalScript expects a string")
     }
-    text := CopyText(env, sc.a, v) else {
-        return runtime.ThrowIn(env, runtime.ErrorKind.SyntaxError, "Invalid or unexpected token")
-    }
-    return runtime.ScriptEvaluation(env, &sc.code, sc.a, "evalScript", text) else err {
-        match err {
-            OutOfMemory { runtime.InternalIn(env) }
-            runtime.ScriptTerminated { word.Term }
-            runtime.ScriptRefused(why: _) { runtime.InternalIn(env) }
-            _ { word.Exc }
-        }
-    }
+    return runtime.EvalScriptString(env, &sc.code, v)
 }
 
 // String `v`'s text as UTF-8 in `a`; none when it holds a lone surrogate or memory ran out.
@@ -446,8 +397,27 @@ export HostFnTable.Get(&self, idx: u32): ?HostFnBinding {
     return none
 }
 
+// The installer and fast path share the same generated native numbering.
+// A missing intrinsic must fail the build rather than bind a different function.
+const PromiseSpeciesOrdinal = table.NativeOrdinalOfSymbolGetter(realm.IntrinsicId.Promise, oct_sym.WellKnownId.Species).Must() fuel 4_000_000
+const ViewLengthOrdinal = table.NativeOrdinalOfGetter(realm.IntrinsicId.TypedArrayProto, "length").Must() fuel 4_000_000
+const ViewByteLengthOrdinal = table.NativeOrdinalOfGetter(realm.IntrinsicId.TypedArrayProto, "byteLength").Must() fuel 4_000_000
+const ViewByteOffsetOrdinal = table.NativeOrdinalOfGetter(realm.IntrinsicId.TypedArrayProto, "byteOffset").Must() fuel 4_000_000
+const ViewBufferOrdinal = table.NativeOrdinalOfGetter(realm.IntrinsicId.TypedArrayProto, "buffer").Must() fuel 4_000_000
+
 /// Registers cluster `BrandSlot` native indices and `fast_ok` host metadata onto `jobs`.
 RegisterHostJobMeta(jobs: mut runtime.JobQueue, natives: runtime.NativeTable, host_fns: &HostFnTable) {
+    jobs.promise_species_getter = some(natives.Index(PromiseSpeciesOrdinal))
+    jobs.size_getters = some(runtime.SizeGetters(
+        map_get: natives.Index(table.MapSizeOrdinal),
+        set_get: natives.Index(table.SetSizeOrdinal),
+    ))
+    jobs.view_getters = some(runtime.ViewGetters(
+        length: natives.Index(ViewLengthOrdinal),
+        byte_length: natives.Index(ViewByteLengthOrdinal),
+        byte_offset: natives.Index(ViewByteOffsetOrdinal),
+        buffer: natives.Index(ViewBufferOrdinal),
+    ))
     jobs.SetBrandSlotNatives(
         natives.Index(HostNative(NativeBrandSlotGet)),
         natives.Index(HostNative(NativeBrandSlotSet)),

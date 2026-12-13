@@ -139,7 +139,7 @@ InlinePropSiteLowersDirect(env: &runtime.Env, ledger: &tier.ClusterLedger, calle
     if sites.Len() == 0 {
         return false
     }
-    slot := ic.SiteSlot(callee_fn, pc, Trunc[u32](sites.Len() - 1))
+    slot := ic.LookupPropSlot(sites, callee_fn, pc, env.realm.Id(), 0)
     if slot < 0 || slot >= sites.Len() {
         return false
     }
@@ -158,7 +158,7 @@ InlinePropSiteLowersDirect(env: &runtime.Env, ledger: &tier.ClusterLedger, calle
     if (led & (ic_miss_bit | case_miss_bit)) != 0 {
         return false
     }
-    if !is_set && n == 1 && site.entries[0].kind == ic.PropKindStringLength {
+    if !is_set && n == 1 && (site.entries[0].kind == ic.PropKindStringLength || site.entries[0].kind == ic.PropKindStringProto) {
         return (led & helios.BuildLedgerBit(helios_ir.CheckKind.String)) == 0
     }
     pver := env.realm.ProtoVersion()
@@ -174,6 +174,20 @@ InlinePropSiteLowersDirect(env: &runtime.Env, ledger: &tier.ClusterLedger, calle
         }
         arm_ok := match ent.kind {
             ic.PropKindOwnInline | ic.PropKindOwnOverflow { !is_set || ent.writable }
+            ic.PropKindProtoInline | ic.PropKindProtoOverflow {
+                // LowReadObjectPrototype emits two shape checks and a slot
+                // read. Never admit a site needing a generic outer frame.
+                blocked := helios.BuildLedgerBit(helios_ir.CheckKind.Shape) | helios.BuildLedgerBit(helios_ir.CheckKind.Object)
+                reject := shape.ShapeFlagDictionary | shape.ShapeFlagExoticGet | shape.ShapeFlagIntegerIndexed
+                if is_set || n != 1 || (led & blocked) != 0 || !helios.IsImmediatePrototypeSlot(&ent) ||
+                    srec.instance_type != shape.InstanceOrdinary || (srec.flags & reject) != 0 ||
+                    !realm.IsObjectProto(srec.prototype) {
+                    false
+                } else {
+                    holder := env.ss.GetShape(ent.proto_shapes[0])
+                    holder.IsValid() && holder.instance_type == shape.InstanceOrdinary && (holder.flags & reject) == 0
+                }
+            }
             ic.PropKindAbsent {
                 !is_set && (ent.chain_len == 0 || (ent.chain_len == 1 && ent.proto_intrinsic > 0 && ent.proto_shapes[0] != 0))
             }

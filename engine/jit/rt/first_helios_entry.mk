@@ -173,7 +173,7 @@ FirstHeliosDispatchScope(env: mut runtime.Env, run: mut FirstHeliosScope, cx_add
                     return EntInternal(env)
                 }
                 if check := env.after_collect {
-                    check(env)
+                    check(env, true)
                 }
                 after_word := runtime.CalleeArg(&*env, env.s.agent_cx.lumen_fp)
                 after := word.RefIndex(after_word)

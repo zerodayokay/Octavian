@@ -138,24 +138,7 @@ ScopeWalkExpr(
                 create_path: cpath,
             ))
         }
-        .ClassExpr {
-            ex_i := int(n.a)
-            name_atom := br.extra[ex_i]
-            super_expr := br.extra[ex_i + 1]
-            elem_cnt := int(br.extra[ex_i + 2])
-            if super_expr != 0 {
-                try ScopeWalkExpr(a, sb, br, super_expr, scope_id)
-            }
-            cls_scope := try sb.PushScope(a, scope_id, ScopeKind.Class, false, ScopeOpener(idx, false))
-            if name_atom != NoAtom {
-                ep := try sb.SnapshotPath(a)
-                _ = try sb.AddDecl(a, cls_scope, name_atom, DeclKind.Class, true, false, false, n.pos, cls_scope, ep)
-            }
-            for k in 0..elem_cnt {
-                el := br.extra[ex_i + 3 + k]
-                try ScopeWalkClassElem(a, sb, br, el, cls_scope)
-            }
-        }
+        .ClassExpr { try ScopeWalkClassDefinition(a, sb, br, idx, scope_id) }
         .ParenExpr | .SpreadExpr | .AwaitExpr | .YieldExpr | .OptChainExpr {
             try ScopeWalkExpr(a, sb, br, n.a, scope_id)
         }

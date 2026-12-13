@@ -9,7 +9,6 @@ import oct_object.realm
 import oct_platform.cpu
 import oct_platform.vm
 import masm
-import rx
 import std.atomic
 import std.raw
 import tier
@@ -83,6 +82,7 @@ struct LiveHeliosFn {
     dep_cells: []u32
     is_osr: bool
     exit_count: u32
+    learned_guard: bool
     exit_save_offset: int
     image: trusted.ImageRef
     exit_bytes: []u8
@@ -107,12 +107,19 @@ struct LiveGlintFn {
     freed: bool
 }
 
+// Native code is published in the code space. Execution needs only the
+// two register counts, never the compiler's bytes or relocation tables.
+struct LiveRxRegisters {
+    nslots: u32
+    nregs: u32
+}
+
 struct LiveRxPatternCache {
     hash: u64
     flags_mask: u32
     pat_bytes: []u8
     unsupported: bool
-    compiled: ?rx.CompiledRegex
+    registers: ?LiveRxRegisters
     range: ?vm.CodeRange
     code_index: u32
 }
@@ -136,6 +143,9 @@ struct LiveHotEntry {
     ticks: u32
     glint_refills: u32
     failures: u8
+    /// The compiled Glint body and unwind data cannot fit in a code chunk.
+    glint_oversize: bool
+    direct_retires: u8
     helios_failures: u8
     /// Helios retirements taken for a `SlackTracker` settle exit (`V2`), bounded by `LiveMaxSlackRetires`.
     slack_retires: u8
@@ -173,7 +183,7 @@ struct LiveResumeEntry {
 struct LiveRxEntry {
     pat_id: u32
     prog: ?regex.Program
-    compiled: ?rx.CompiledRegex
+    registers: ?LiveRxRegisters
     range: ?vm.CodeRange
     code_index: u32
     step_limit: u64
@@ -560,10 +570,10 @@ export LiveTierRuntime.Hooks(mut self): runtime.TierHooks {
         LiveTierWriteBackNativeRoots,
     )
     hooks.sample_call_fn = some(LiveSampleCall)
-    // Ray samples the call sites of the builtins Helios O2 lowers by name (helios/low_builtin.mk), so a
-    // loop that tiers up from Ray directly (OSR) gets them too, not only code Glint profiled.
+    // Ray samples call targets that Glint or Helios can specialize before
+    // the function has run any native code of its own.
     ords := helios.LowBuiltinOrdinals()
-    hooks.sampled_natives = [ords.floor, ords.push, ords.string]
+    hooks.sampled_natives = [ords.floor, ords.push, ords.string, ords.imul, ords.is_nan, ObjectHasOwnOrdinal, HasOwnPropertyOrdinal, ords.call]
     return hooks
 }
 
@@ -703,13 +713,13 @@ LiveTierState.Stats(&self): LiveTierStats {
     var rx_ok := 0
     for i in 0..self.rx_entries.Len() {
         e := &self.rx_entries[i]
-        if e.compiled.IsSome() && e.range.IsSome() {
+        if e.registers.IsSome() && e.range.IsSome() {
             rx_ok += 1
         }
     }
     for i in 0..self.rx_cache.Len() {
         e := &self.rx_cache[i]
-        if !e.unsupported && e.compiled.IsSome() && e.range.IsSome() {
+        if !e.unsupported && e.registers.IsSome() && e.range.IsSome() {
             rx_ok += 1
         }
     }
@@ -786,7 +796,7 @@ export LiveTierRuntime.RegisterRegex(mut self, pat_id: u32, prog: regex.Program 
     s.rx_entries.Push(LiveRxEntry(
         pat_id: pat_id,
         prog: some(prog),
-        compiled: none,
+        registers: none,
         range: none,
         code_index: 0,
         step_limit: step_limit,

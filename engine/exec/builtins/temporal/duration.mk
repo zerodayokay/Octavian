@@ -90,41 +90,66 @@ DurationCompareIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value 
     if !GetOptionsObject(env, t, runtime.Arg(&*env, fp, 2), DurOptsSlot) {
         return word.Exc
     }
-    rel := ToRelativeTemporalObject(env, t, DurOptsSlot, DurRelSlot) else {
+    rel := GetTemporalRelativeToOption(env, t, DurOptsSlot, DurRelSlot) else {
         return word.Exc
     }
     if d1.years.Eq(&d2.years) && d1.months.Eq(&d2.months) && d1.weeks.Eq(&d2.weeks) && d1.days.Eq(&d2.days) && d1.hours.Eq(&d2.hours) && d1.minutes.Eq(&d2.minutes) && d1.seconds.Eq(&d2.seconds) && d1.milliseconds.Eq(&d2.milliseconds) && d1.microseconds.Eq(&d2.microseconds) && d1.nanoseconds.Eq(&d2.nanoseconds) {
         return word.BoxInt32(0)
     }
-    if rel.kind == RelativeToKind.Zoned {
-        end1_ns := AddZonedDateTime(rel.epoch_ns, &rel.tz, &d1, TemporalOverflow.Constrain, false) else {
-            return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Duration comparison out of range")
-        }
-        end2_ns := AddZonedDateTime(rel.epoch_ns, &rel.tz, &d2, TemporalOverflow.Constrain, false) else {
-            return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Duration comparison out of range")
-        }
-        return word.BoxInt32(Cast[i32](end1_ns.Cmp(end2_ns)))
+    cmp := CompareDurationRelative(&d1, &d2, rel) else {
+        return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Duration comparison requires a valid reference date for calendar units")
     }
-    if rel.kind == RelativeToKind.None {
-        if !d1.years.IsZero() || !d1.months.IsZero() || !d1.weeks.IsZero() || !d2.years.IsZero() || !d2.months.IsZero() || !d2.weeks.IsZero() {
-            return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Cannot compare calendar durations without relativeTo")
+    return word.BoxInt32(Cast[i32](cmp))
+}
+
+// Temporal 7.2.3 Temporal.Duration.compare, steps 8-16.
+// Time-only values can be compared even when adding one to the reference
+// instant would exceed the epoch limits. Days depend on a zone only.
+CompareDurationRelative(one: &DurationRecord, two: &DurationRecord, rel: RelativeTo): ?int {
+    largest := LargerOfTwoTemporalUnits(DefaultTemporalLargestUnit(one), DefaultTemporalLargestUnit(two))
+    if IsDateUnit(largest) {
+        match rel {
+            .Zoned(epoch, zone) {
+                after1 := AddZonedDateTime(epoch, &zone, one, TemporalOverflow.Constrain, false) else { return none }
+                after2 := AddZonedDateTime(epoch, &zone, two, TemporalOverflow.Constrain, false) else { return none }
+                return some(after1.Cmp(after2))
+            }
+            .Plain(date) {
+                if largest != TemporalUnit.Day {
+                    total1 := DateDurationToTime(one, date) else { return none }
+                    total2 := DateDurationToTime(two, date) else { return none }
+                    return some(total1.Cmp(total2))
+                }
+            }
+            .None {
+                if largest != TemporalUnit.Day {
+                    return none
+                }
+            }
         }
-        t1 := DurationToTotalTimeNs(&d1) else {
-            return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Duration out of range")
-        }
-        t2 := DurationToTotalTimeNs(&d2) else {
-            return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Duration out of range")
-        }
-        return word.BoxInt32(Cast[i32](t1.Cmp(t2)))
     }
-    end1 := AddISODateTimeAndDuration(rel.dt, &d1) else {
-        return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Duration comparison out of range")
+    total1 := DurationToTotalTimeNs(one) else { return none }
+    total2 := DurationToTotalTimeNs(two) else { return none }
+    return some(total1.Cmp(total2))
+}
+
+// Temporal 7.5.29 DateDurationDays (sec-temporal-datedurationdays)
+DateDurationToTime(d: &DurationRecord, date: ISODate): ?num.I128 {
+    time := DurationToTotalTimeNs(d) else { return none }
+    years := d.years.ToI64() else { return none }
+    months := d.months.ToI64() else { return none }
+    weeks := d.weeks.ToI64() else { return none }
+    if years == 0 && months == 0 && weeks == 0 {
+        return some(time)
     }
-    end2 := AddISODateTimeAndDuration(rel.dt, &d2) else {
-        return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Duration comparison out of range")
+    later := ISODateAdd(date, years, months, weeks, 0, TemporalOverflow.Constrain) else { return none }
+    days := EpochDaysFromISODate(later) - EpochDaysFromISODate(date)
+    extra := num.I128.FromI64(days).MulI64(NsPerDay) else { return none }
+    total := time.Add(extra) else { return none }
+    if !IsValidTimeDuration(total) {
+        return none
     }
-    cmp_res := CompareISODateTimeNs(end1, end2) else { return runtime.InternalIn(env) }
-    return word.BoxInt32(cmp_res)
+    return some(total)
 }
 
 DurationGetField(env: mut runtime.Env, fp: u64, idx: int): word.Value {
@@ -361,10 +386,7 @@ DurationRoundIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     var smallest := TemporalUnit.Unset
     var inc: u64 = 1
     var mode := RoundingMode.HalfExpand
-    var rel_kind := RelativeToKind.None
-    var rel_dt := ISODateTime(date: ISODate(year: 1970, month: 1, day: 1), time: MidnightTimeRecord())
-    var rel_ep := num.I128Zero
-    var rel_tz := MakeUtcTimeZoneInfo()
+    var rel := RelativeTo.None
 
     if word.IsString(arg) {
         b := StringWordBytes(env, arg) else { return runtime.InternalIn(env) }
@@ -380,17 +402,16 @@ DurationRoundIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
             return word.Exc
         }
         // Alphabetical: largestUnit, relativeTo, roundingIncrement, roundingMode, smallestUnit.
-        largest = GetTemporalUnitOption(env, t, DurOptsSlot, "largestUnit", true, true, true, false) else { return word.Exc }
-        rel := ToRelativeTemporalObject(env, t, DurOptsSlot, DurRelSlot) else { return word.Exc }
-        rel_kind = rel.kind
-        rel_dt = rel.dt
-        rel_ep = rel.epoch_ns
-        rel_tz = rel.tz
+        largest = GetTemporalUnitOption(env, t, DurOptsSlot, "largestUnit", false) else { return word.Exc }
+        rel = GetTemporalRelativeToOption(env, t, DurOptsSlot, DurRelSlot) else { return word.Exc }
         inc = GetRoundingIncrementOption(env, t, DurOptsSlot) else { return word.Exc }
         mode = GetRoundingModeOption(env, t, DurOptsSlot, RoundingMode.HalfExpand) else { return word.Exc }
-        smallest = GetTemporalUnitOption(env, t, DurOptsSlot, "smallestUnit", true, true, false, false) else { return word.Exc }
+        smallest = GetTemporalUnitOption(env, t, DurOptsSlot, "smallestUnit", false) else { return word.Exc }
     }
 
+    if smallest == TemporalUnit.Auto {
+        return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Invalid smallestUnit for Duration.prototype.round")
+    }
     if smallest == TemporalUnit.Unset && largest == TemporalUnit.Unset {
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "At least one of largestUnit or smallestUnit is required")
     }
@@ -404,19 +425,21 @@ DurationRoundIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     if u8(largest) > u8(smallest) {
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "smallestUnit cannot be larger than largestUnit")
     }
-    if IsTimeUnit(smallest) {
-        if !ValidateTemporalRoundingIncrement(env, inc, TimeUnitDividend(smallest), false) {
-            return word.Exc
-        }
+    if IsDateUnit(smallest) && inc > 1 && largest != smallest {
+        return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "A calendar rounding increment cannot be balanced to a larger unit")
     }
-    if rel_kind == RelativeToKind.Zoned {
-        rounded_z := RoundZonedRelativeDuration(&d, rel_ep, &rel_tz, largest, smallest, inc, mode) else {
-            return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Duration rounding invalid or out of range")
-        }
-        return CreateTemporalDuration(env, t, &rounded_z, word.Undefined, DurProtoSlot)
+    if !ValidateTemporalRoundingIncrement(env, inc, TimeUnitDividend(smallest), false) {
+        return word.Exc
     }
-    rel_opt: ?ISODateTime = if rel_kind == RelativeToKind.Plain { some(rel_dt) } else { none }
-    rounded := RoundRelativeDuration(&d, rel_opt, largest, smallest, inc, mode) else {
+    result := match rel {
+        .Zoned(epoch, zone) { RoundZonedRelativeDuration(&d, epoch, &zone, largest, smallest, inc, mode) }
+        .Plain(date) {
+            dt := ISODateTime(date: date, time: MidnightTimeRecord())
+            RoundRelativeDuration(&d, some(dt), largest, smallest, inc, mode)
+        }
+        .None { RoundRelativeDuration(&d, none, largest, smallest, inc, mode) }
+    }
+    rounded := result else {
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Duration rounding invalid or out of range")
     }
     return CreateTemporalDuration(env, t, &rounded, word.Undefined, DurProtoSlot)
@@ -437,10 +460,7 @@ DurationTotalIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     }
     t.Store(mut *env.vs, DurArgSlot, arg)
     var unit := TemporalUnit.Unset
-    var rel_kind := RelativeToKind.None
-    var rel_dt := ISODateTime(date: ISODate(year: 1970, month: 1, day: 1), time: MidnightTimeRecord())
-    var rel_ep := num.I128Zero
-    var rel_tz := MakeUtcTimeZoneInfo()
+    var rel := RelativeTo.None
 
     if word.IsString(arg) {
         b := StringWordBytes(env, arg) else { return runtime.InternalIn(env) }
@@ -456,21 +476,21 @@ DurationTotalIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
             return word.Exc
         }
         // Alphabetical: relativeTo, unit.
-        rel := ToRelativeTemporalObject(env, t, DurOptsSlot, DurRelSlot) else { return word.Exc }
-        rel_kind = rel.kind
-        rel_dt = rel.dt
-        rel_ep = rel.epoch_ns
-        rel_tz = rel.tz
-        unit = GetTemporalUnitOption(env, t, DurOptsSlot, "unit", true, true, false, true) else { return word.Exc }
-    }
-    if rel_kind == RelativeToKind.Zoned {
-        res_z := TotalZonedRelativeDuration(&d, rel_ep, &rel_tz, unit) else {
-            return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Duration total invalid or out of range")
+        rel = GetTemporalRelativeToOption(env, t, DurOptsSlot, DurRelSlot) else { return word.Exc }
+        unit = GetTemporalUnitOption(env, t, DurOptsSlot, "unit", true) else { return word.Exc }
+        if unit == TemporalUnit.Auto {
+            return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Invalid unit for Duration.prototype.total")
         }
-        return value.FromNumber(res_z)
     }
-    rel_opt: ?ISODateTime = if rel_kind == RelativeToKind.Plain { some(rel_dt) } else { none }
-    res := TotalRelativeDuration(&d, rel_opt, unit) else {
+    result := match rel {
+        .Zoned(epoch, zone) { TotalZonedRelativeDuration(&d, epoch, &zone, unit) }
+        .Plain(date) {
+            dt := ISODateTime(date: date, time: MidnightTimeRecord())
+            TotalRelativeDuration(&d, some(dt), unit)
+        }
+        .None { TotalRelativeDuration(&d, none, unit) }
+    }
+    res := result else {
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Duration total invalid or out of range")
     }
     return value.FromNumber(res)
@@ -491,9 +511,9 @@ DurationToStringIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value
     // Alphabetical: fractionalSecondDigits, roundingMode, smallestUnit.
     frac := GetFractionalSecondDigitsOption(env, t, DurOptsSlot) else { return word.Exc }
     mode := GetRoundingModeOption(env, t, DurOptsSlot, RoundingMode.Trunc) else { return word.Exc }
-    smallest := GetTimeUnitOption(env, t, DurOptsSlot, "smallestUnit", false, false) else { return word.Exc }
-    if smallest == TemporalUnit.Hour || smallest == TemporalUnit.Minute {
-        return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "smallestUnit 'hour'/'minute' is invalid in Duration.prototype.toString")
+    smallest := GetTemporalUnitOption(env, t, DurOptsSlot, "smallestUnit", false) else { return word.Exc }
+    if smallest != TemporalUnit.Unset && u8(smallest) < u8(TemporalUnit.Second) {
+        return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Invalid smallestUnit for Temporal string precision")
     }
     sp := ResolveSecondsStringPrecision(smallest, frac)
     var out := d

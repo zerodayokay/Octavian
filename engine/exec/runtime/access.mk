@@ -150,6 +150,11 @@ Lookup(env: mut Env, obj: u32, key: prop.PropertyKey, receiver: word.Value): vm.
     for {
         rec := LookShape(&*env, cur)
         if rec.instance_type == cell.InstanceProxy {
+            if next := ForwardProxy(&*env, cur, false) {
+                env.jobs.builtin_shapes.RememberHandler(next.proof, env.realm.Id(), env.realm.Subspace(), env.cycle.PublicShapeEpoch())
+                cur = word.RefIndex(next.target)
+                continue
+            }
             pw := word.EncodeObject(cur) else {
                 return some(InternalIn(env))
             }
@@ -365,6 +370,15 @@ SetOnReceiver(env: mut Env, start: &ObjView, holder: &ObjView, holder_has: bool,
     if ro.rec.instance_type == cell.InstanceProxy {
         return ProxyReceiverSet(env, r, key, v)
     }
+    if ro.rec.instance_type == cell.InstanceModuleNamespace {
+        // @@toStringTag is non-writable. String exports must be read
+        // before the write, since a binding in its TDZ throws.
+        match key {
+            .Named(k) { if word.IsSymbol(k.word) { return word.False } }
+            .Index {}
+        }
+        return try ModuleNsDefineOwn(env, r, key, &ValueOnly(v))
+    }
     if ro.rec.instance_type == exotic.InstanceSharedStruct || ro.rec.instance_type == exotic.InstanceSharedArray {
         return SharedSetKey(env, r, key, v)
     }
@@ -407,7 +421,7 @@ StoreOwn(env: mut Env, o: &ObjView, key: prop.PropertyKey, v: word.Value): vm.Er
                 existing := GlobalOwnNamed(env, o.obj, k) else {
                     return word.False
                 }
-                return word.BoxBool(try GlobalDefineStringProp(env, o.obj, k.Index(), v_r.Get(), existing.attrs))
+                return try GlobalDefineStringProp(env, o.obj, k.Index(), v_r.Get(), existing.attrs)
             }
             if IsArrayLength(o, env.names.length, k) {
                 // An array's `length` takes ArraySetLength, which may delete elements (10.4.2.1 step 1).
@@ -482,7 +496,7 @@ CreateOwn(env: mut Env, o: &ObjView, key: prop.PropertyKey, v: word.Value): vm.E
     match key {
         .Named(k) {
             if o.rec.instance_type == cell.InstanceGlobalObject && word.IsString(k.word) {
-                return word.BoxBool(try GlobalDefineStringProp(env, o.obj, k.Index(), v, shape.AttrDefaultData))
+                return try GlobalDefineStringProp(env, o.obj, k.Index(), v, shape.AttrDefaultData)
             }
             res := try AddOwn(env, o.obj, k, v, shape.AttrDefaultData)
             if res == word.True && (o.rec.flags & shape.ShapeFlagIsPrototype) != 0 {

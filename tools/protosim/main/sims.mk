@@ -99,12 +99,12 @@ RunReport(sys: &System, args: &Args): int {
     a := sys.arena
     sims := models.RunAll(a, sys.io, &args.cfg, "") else { return 2 }
     rows := LoadTable(sys, args.root) else { return 2 }
-    outcomes := RunModels(sys, args.root, rows.Items()) else { return 2 }
+    pins := ReadPins(sys, args.root)
+    outcomes := RunModels(sys, args.root, rows.Items(), &pins) else { return 2 }
     due := DueProtocols
     lines := BuildReport(a, &due, args.milestone, sims.Items(), rows.Items(), outcomes.Items()) else {
         return 2
     }
-    pins := ReadPins(sys, args.root)
     for line in lines.Items() {
         PrintLine(sys, &pins, &line, sims.Items(), rows.Items(), outcomes.Items())
     }

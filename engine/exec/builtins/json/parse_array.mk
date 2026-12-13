@@ -14,7 +14,7 @@ import runtime
 /// Parses a JSON `[...]` array without a reviver: buffers up to 64 elements (`val_temps` + `val_buf` + `ref_mask`) to
 /// compute the exact narrowest E5 lattice kind and allocate once; longer arrays collect 64-element nursery chunks via
 /// `ArrayFinishChunked` so the final store is allocated ONCE with exact `cap == total_len` (keeping e.g. 2,000-object
-/// arrays inside `MediumMaxBytes = 8,192` nursery instead of spilling to large/old space).
+/// arrays inside `MediumMaxBytes` nursery instead of spilling to large/old space).
 Parser.ArrayFast(mut self, env: mut runtime.Env, depth: u32): word.Value {
     if (depth & 7) == 7 && !HasStackRoom(&*env, NestReserveBytes) {
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Maximum call stack size exceeded")
@@ -31,7 +31,7 @@ Parser.ArrayFast(mut self, env: mut runtime.Env, depth: u32): word.Value {
         self.pos += 1
         return self.MaterializeArray(env, self.val_sp, 0, 0, elements.KindPackedInt32, 0, self.val_sp)
     }
-    if self.val_sp + 3 >= ValTempsCap {
+    if self.val_sp + 3 >= Cast[u64](self.val_buf.Len()) {
         return self.ArrayDeepSlow(env, depth)
     }
     vbase := self.val_sp
@@ -71,7 +71,7 @@ Parser.ArrayFast(mut self, env: mut runtime.Env, depth: u32): word.Value {
             self.PopValTempsMasked(mut *env.vs, vbase, ref_mask)
             return self.Bad(env)
         }
-        if count >= MaxFastArrElems && vbase +% u64(MaxFastArrElems) +% 3 <= ValTempsCap {
+        if count >= MaxFastArrElems && vbase +% u64(MaxFastArrElems) +% 3 <= Cast[u64](self.val_buf.Len()) {
             // Switch to 64-element nursery chunk collection for exact final capacity at `]`.
             arr_slot := vbase +% u64(count)
             self.val_sp = arr_slot +% 1
@@ -100,7 +100,7 @@ Parser.ArrayFast(mut self, env: mut runtime.Env, depth: u32): word.Value {
             }
             return self.ArrayFinishChunked(env, vbase, 1, count, cell_type, depth)
         }
-        if count >= MaxFastArrElems || self.val_sp + 2 >= ValTempsCap {
+        if count >= MaxFastArrElems || self.val_sp + 2 >= Cast[u64](self.val_buf.Len()) {
             arr_slot := vbase +% u64(count)
             self.val_sp = arr_slot +% 1
             cap := if count < 64 { count *% 2 } else { u32(128) }

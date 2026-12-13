@@ -49,8 +49,12 @@ const MaxPromiseCaptures: u32 = 8
 
 /// Capture `j` of the function running in the native frame at `fp`.
 PromiseSlot(env: mut Env, fp: u64, j: u32): word.Value {
-    var h := HeapOf(mut *env.s)
-    return SlotIn(&h, &*env.vs, fp, j)
+    idx := word.RefIndex(env.vs.ReadFrameCell(fp, stack.CellCallee))
+    header := env.s.bt.ReadCell(env.s.c, idx, closure.OffHomeObject) else { return word.Undefined }
+    count := header.U32(closure.OffCaptureCount)
+    if j >= count { return word.Undefined }
+    method := header.Resize(closure.CaptureOffset(count)) else { return word.Undefined }
+    return method.Value(closure.CaptureOffset(j))
 }
 
 /// Capture `j` of the function running in the native frame at `fp`, over the heap view `h` and the VM stack `vs`.
@@ -108,7 +112,7 @@ NewConstructiblePromiseFunction(env: mut Env, kind: i32, length: u32, k: u32, t:
 // A promise function cell of shape `sid` with `k` captures: capture 0 `kind`, the others undefined until the caller
 // installs them (closure.InitCapture, before its next allocation).
 NewPromiseFnCell(env: mut Env, sid: u32, kind: i32, k: u32): vm.Error!u32 {
-    idx := PromiseInternalIndex(env) else {
+    idx := PromiseInternalIndex(&*env) else {
         fail vm.RangeError
     }
     if k == 0 || k > MaxPromiseCaptures {
@@ -122,8 +126,18 @@ NewPromiseFnCell(env: mut Env, sid: u32, kind: i32, k: u32): vm.Error!u32 {
 }
 
 /// A record of `kind` with `k` captures (promise_jobs.mk's layouts), no properties: the function word.
+PromiseRecordShape(env: mut Env, k: u32): vm.Error!u32 {
+    cache := k == ReactionCaptures && env.jobs.builtin_shapes.Prepare(env.realm.Id(), env.realm.Subspace(), env.cycle.PublicShapeEpoch())
+    var sid := if cache { env.jobs.builtin_shapes.reaction } else { u32(0) }
+    if sid == 0 {
+        sid = try PromiseFnRoot(env, k, 0)
+        if cache { env.jobs.builtin_shapes.reaction = sid }
+    }
+    return sid
+}
+
 NewPromiseRecord(env: mut Env, kind: i32, k: u32): vm.Error!word.Value {
-    sid := try PromiseFnRoot(env, k, 0)
+    sid := try PromiseRecordShape(env, k)
     f := try NewPromiseFnCell(env, sid, kind, k)
     return word.EncodeObjectUnchecked(f)
 }
@@ -185,19 +199,24 @@ export PromiseInternalNative(env: mut Env, fp: u64): word.Value {
         KindAsyncFromSyncReturn { AsyncFromSyncMethodNative(env, fp, true) }
         KindAsyncFromSyncThrow { AsyncFromSyncMethodNative(env, fp, false) }
         KindAsyncFromSyncUnwrap { AsyncFromSyncUnwrapNative(env, fp) }
+        KindAsyncFromSyncClose { AsyncFromSyncCloseNative(env, fp) }
+        KindAsyncIteratorDispose { AsyncIteratorDisposeNative(env, fp) }
         KindAsyncDisposeFulfill { AsyncDisposeContinuationNative(env, fp, false) }
         KindAsyncDisposeReject { AsyncDisposeContinuationNative(env, fp, true) }
         KindGenNext { GenProtoMethodNative(env, fp, lumen.ResumeNext) }
         KindGenReturn { GenProtoMethodNative(env, fp, lumen.ResumeReturn) }
         KindGenThrow { GenProtoMethodNative(env, fp, lumen.ResumeThrow) }
-        KindAsyncResumeFulfill { AsyncResumeNative(env, fp, false) }
-        KindAsyncResumeReject { AsyncResumeNative(env, fp, true) }
+        KindAwaitPromise { RunAwaitJob(env, env.vs.ReadFrameCell(fp, stack.CellCallee), false) }
+        KindAwaitValue { RunAwaitJob(env, env.vs.ReadFrameCell(fp, stack.CellCallee), true) }
+        KindModuleReady { ModuleDependencySettled(env, fp, false) }
+        KindModuleFailed { ModuleDependencySettled(env, fp, true) }
+        KindModuleUnhandled { ReportModuleRejection(env, fp) }
         KindAsyncGenNext { AsyncGenProtoMethodNative(env, fp, lumen.ResumeNext) }
         KindAsyncGenReturn { AsyncGenProtoMethodNative(env, fp, lumen.ResumeReturn) }
         KindAsyncGenThrow { AsyncGenProtoMethodNative(env, fp, lumen.ResumeThrow) }
         KindAsyncGenReturnFulfill { AsyncGenAwaitReturnSettleNative(env, fp, false) }
         KindAsyncGenReturnReject { AsyncGenAwaitReturnSettleNative(env, fp, true) }
-        KindReturnThis { ReturnThisNative(env, fp) }
+        KindReturnThis { IteratorSelfNative(env, fp) }
         KindAsyncFnCtor { DynamicSpecialFnNative(env, fp, 1) }
         KindGenFnCtor { DynamicSpecialFnNative(env, fp, 2) }
         KindAsyncGenFnCtor { DynamicSpecialFnNative(env, fp, 3) }

@@ -1,6 +1,6 @@
 // Why: Manages per-body parser lifecycles, directive prologues, late strict-mode diagnostics, and function/method/field/static-block body entry points.
 // What: `FunctionForm`, `FunctionKindOf`, `Parser.BeginBody`, `Parser.EndBody`, `Parser.ParseBodyStatements`, `Parser.ParseFunction`, `Parser.ParseMethodBody`, `Parser.ParseClassFieldInit`, and `Parser.ParseStaticBlock`.
-// How: Creates an isolated `BodyBuilder` per body, tracks late strict-mode violations encountered before `"use strict"`, runs Phase A early-error analysis at body end, and restores the parent body.
+// How: Creates an isolated `BodyBuilder` per body, tracks late strict-mode violations encountered before `"use strict"`, runs Phase A early-error analysis at the end of the root, and restores the parent body.
 
 // How a `function` is used: the node it makes and whether its name is required.
 enum FunctionForm {
@@ -60,7 +60,7 @@ ChildBodyBuilder(a: &Arena, p: &BodyBuilder, id: u32, kind: FunctionKind, head_s
 }
 
 // Ends the current body at `end` with the statement span `stmt_span`: its root
-// node, its body analysis, and the return to its parent, its record written.
+// node, then the return to its parent or Phase A for the completed program.
 Parser.EndBody(mut self, head_start: u32, stmt_span: u32, end: u32): ParseResultError!void {
     b := self.CurBodyMut()
     b.body_end_pos = end
@@ -75,11 +75,12 @@ Parser.EndBody(mut self, head_start: u32, stmt_span: u32, end: u32): ParseResult
     parent := b.parent_body_id
     saved_ce := b.saved_const_enums
     try self.FlushLeftoverCoverErrors()
-    try self.AnalyzeBody()
     // The root body has no parent and stays current after its end.
     if parent >= 0 {
         self.const_enums.Truncate(saved_ce)
         self.cur_body_idx = int(parent)
+    } else {
+        try self.AnalyzeBodies()
     }
 }
 
@@ -93,7 +94,7 @@ Parser.ParseBlockBodyAndEnd(mut self, head_start: u32, has_prologue: bool, close
     // strictness, which this body's own directive does not change.
     parent := self.CurBody().parent_body_id
     if parent >= 0 {
-        self.lex.SetStrict(self.bodies.Items()[int(parent)].strict)
+        self.lex.SetStrict(self.bodies.At(int(parent)).strict)
     }
     bclose := try self.Expect(TokenKind.RBrace, close_goal)
     try self.EndBody(head_start, span, bclose.start + bclose.len)

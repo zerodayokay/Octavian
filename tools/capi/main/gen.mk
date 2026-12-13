@@ -234,13 +234,16 @@ EmitStructLayoutAsserts(out: mut Text, oct_h: str): OutOfMemory!void {
         try out.Push("_Static_assert(offsetof(oct_cluster_options, trusted_space_size) == 24, \"co.trusted_space_size\");\n")
     }
     if Contains(oct_h, "struct oct_agent_options") {
-        try out.Push("_Static_assert(sizeof(oct_agent_options) == 40, \"oct_agent_options size\");\n")
+        try out.Push("_Static_assert(sizeof(oct_agent_options) == 56, \"oct_agent_options size\");\n")
         try out.Push("_Static_assert(offsetof(oct_agent_options, size) == 0, \"ao.size\");\n")
         try out.Push("_Static_assert(offsetof(oct_agent_options, flags) == 4, \"ao.flags\");\n")
         try out.Push("_Static_assert(offsetof(oct_agent_options, hard_deadline_ns) == 8, \"ao.hard_deadline_ns\");\n")
         try out.Push("_Static_assert(offsetof(oct_agent_options, soft_deadline_ns) == 16, \"ao.soft_deadline_ns\");\n")
         try out.Push("_Static_assert(offsetof(oct_agent_options, seed) == 24, \"ao.seed\");\n")
         try out.Push("_Static_assert(offsetof(oct_agent_options, has_seed) == 32, \"ao.has_seed\");\n")
+        try out.Push("_Static_assert(offsetof(oct_agent_options, reserved) == 36, \"ao.reserved\");\n")
+        try out.Push("_Static_assert(offsetof(oct_agent_options, snapshot) == 40, \"ao.snapshot\");\n")
+        try out.Push("_Static_assert(offsetof(oct_agent_options, snapshot_len) == 48, \"ao.snapshot_len\");\n")
     }
     if Contains(oct_h, "struct oct_scope") {
         try out.Push("_Static_assert(sizeof(oct_scope) == 16, \"oct_scope size\");\n")
@@ -289,8 +292,8 @@ EmitStructLayoutAsserts(out: mut Text, oct_h: str): OutOfMemory!void {
         try out.Push("_Static_assert(offsetof(oct_event_loop_hooks, ctx) == 56, \"elh.ctx\");\n")
     }
     if Contains(oct_h, "struct oct_module_hooks") {
-        try out.Push("_Static_assert(sizeof(oct_module_hooks) == 40, \"oct_module_hooks size\");\n")
-        try out.Push("_Static_assert(offsetof(oct_module_hooks, ctx) == 32, \"mh.ctx\");\n")
+        try out.Push("_Static_assert(sizeof(oct_module_hooks) == 32, \"oct_module_hooks size\");\n")
+        try out.Push("_Static_assert(offsetof(oct_module_hooks, ctx) == 24, \"mh.ctx\");\n")
     }
     if Contains(oct_h, "struct oct_class_descriptor") {
         try out.Push("_Static_assert(sizeof(oct_class_descriptor) == 64, \"oct_class_descriptor size\");\n")

@@ -21,7 +21,6 @@ import oct_heap.word
 import oct_object.cell
 import oct_object.elements
 import runtime
-import std.math
 
 /// Layer witness for workspace dependency checks.
 export Layer(): int {
@@ -47,7 +46,7 @@ const BufferLenMask: u64 = 0x7FFF_FFFF
 export const FlagBufferDetached: u64 = u64(1) << 31
 
 /// Flag bit 63 in `OffBufferMeta`: buffer is resizable (`[[ArrayBufferMaxByteLength]]` present).
-export const FlagBufferResizable: u64 = u64(1) << 63
+export const FlagBufferResizable: u64 = runtime.FlagBufferResizable
 
 /// Poll cadence mask for byte-copy loops (13-builtins.md section 1.4, BI3).
 const PollMask: u64 = 4095
@@ -583,11 +582,21 @@ export WriteSharedU64(env: &runtime.Env, base_off: u64, pos: u64, v: u64, little
     }
 }
 
+// Range checks use the live byte length. The backing store can include spare
+// capacity, alignment padding and bytes held for a future resize.
+BufferRangeFits(length: u64, pos: u64, count: u64): bool {
+    return pos <= length && count <= length -% pos
+}
+
 /// Copies `count` bytes from `src_buf[src_off..src_off+count]` to `dst_buf[dst_off..dst_off+count]` with BI3 polling.
 /// Routes all SharedArrayBuffer reads/writes strictly through `oct_heap.shared_mem` (`04 14.3`, `14.5`).
 export CopyBufferBytes(env: &runtime.Env, dst_buf: u32, dst_off: u64, src_buf: u32, src_off: u64, count: u64): word.Value {
     if count == 0 {
         return word.True
+    }
+    if !BufferRangeFits(AnyBufferByteLength(env, src_buf), src_off, count) ||
+        !BufferRangeFits(AnyBufferByteLength(env, dst_buf), dst_off, count) {
+        return word.Exc
     }
     dst_shared := IsSharedArrayBufferCell(env, dst_buf)
     src_shared := IsSharedArrayBufferCell(env, src_buf)
@@ -697,98 +706,4 @@ MoveHeapBytes(
         done = done +% step
     }
     return word.True
-}
-
-/// Decodes IEEE 754 binary16 `h` to `f64` (exact for every value; NaNs preserve NaN-ness for `word.Box`).
-export Float16ToF64(h: u16): f64 {
-    sign := u64((h >> 15) & 1) << 63
-    exp := u64((h >> 10) & 0x1F)
-    mant := u64(h & 0x3FF)
-    if exp == 0 {
-        if mant == 0 {
-            return f64.FromBits(sign)
-        }
-        var m := mant
-        var e: u64 = 1009
-        for (m & 0x400) == 0 {
-            m = m << 1
-            e = e -% 1
-        }
-        return f64.FromBits(sign | (e << 52) | ((m & 0x3FF) << 42))
-    }
-    if exp == 31 {
-        if mant == 0 {
-            return f64.FromBits(sign | 0x7FF0_0000_0000_0000)
-        }
-        return math.Nan
-    }
-    return f64.FromBits(sign | ((exp +% 1008) << 52) | (mant << 42))
-}
-
-/// Encodes `f64` `x` to IEEE 754 binary16 with roundTiesToEven directly from binary64 bits (no double-rounding).
-export F64ToFloat16(x: f64): u16 {
-    b := x.Bits()
-    sign := Trunc[u16]((b >> 48) & 0x8000)
-    exp := Cast[int]((b >> 52) & 0x7FF)
-    mant := b & 0x000F_FFFF_FFFF_FFFF
-    if exp == 0x7FF {
-        if mant != 0 {
-            return 0x7E00
-        }
-        return sign | 0x7C00
-    }
-    if exp == 0 {
-        return sign
-    }
-    unbiased := exp - 1023
-    if unbiased < -25 {
-        return sign
-    }
-    if unbiased > 15 {
-        return sign | 0x7C00
-    }
-    sig53 := (u64(1) << 52) | mant
-    if unbiased >= -14 {
-        half_bit := u64(1) << 41
-        rem := sig53 & ((u64(1) << 42) -% 1)
-        var q := sig53 >> 42
-        if rem > half_bit || (rem == half_bit && (q & 1) != 0) {
-            q = q +% 1
-        }
-        var out_exp := unbiased + 15
-        if q == 2048 {
-            q = 1024
-            out_exp += 1
-        }
-        if out_exp >= 31 {
-            return sign | 0x7C00
-        }
-        return sign | (Trunc[u16](out_exp) << 10) | Trunc[u16](q & 0x3FF)
-    }
-    // Subnormal or underflow range: unbiased in [-25, -15].
-    shift := 28 - unbiased
-    q_sub := sig53 >> shift
-    mask := (u64(1) << shift) -% 1
-    rem_sub := sig53 & mask
-    half_sub := u64(1) << (shift - 1)
-    var rounded := q_sub
-    if rem_sub > half_sub || (rem_sub == half_sub && (rounded & 1) != 0) {
-        rounded = rounded +% 1
-    }
-    return sign | Trunc[u16](rounded)
-}
-
-/// Encodes `f64` `x` to IEEE 754 binary32 bits with canonical quiet NaN and overflow-to-infinity (no Cast panic).
-export F64ToF32Bits(x: f64): u32 {
-    if math.IsNan(x) {
-        return 0x7FC0_0000
-    }
-    sign_bit := Trunc[u32]((x.Bits() >> 32) & 0x8000_0000)
-    if x == 0.0 {
-        return sign_bit
-    }
-    if math.IsInf(x) || math.Abs(x) >= f64.FromBits(0x47EF_FFFF_F000_0000) {
-        return sign_bit | 0x7F80_0000
-    }
-    return Cast[f32](x).Bits()
 }

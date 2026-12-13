@@ -48,6 +48,13 @@ export const HelperTake: u8 = 3
 export const HelperDrop: u8 = 4
 /// Helper kind for `Iterator.prototype.flatMap`.
 export const HelperFlatMap: u8 = 5
+const HelperChunks: u8 = 6
+const HelperWindows: u8 = 7
+const HelperPartialWindows: u8 = 8
+const HelperConcat: u8 = 9
+const HelperZipShortest: u8 = 10
+const HelperZipLongest: u8 = 11
+const HelperZipStrict: u8 = 12
 
 /// Generator state: suspended before first `.next()` (`27.1.2.1`, `27.8.3`).
 export const GenSuspendedStart: u8 = 0

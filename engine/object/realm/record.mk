@@ -14,7 +14,7 @@ import oct_platform.vm
 
 /// The record's layout, word by word: it names the offsets `oct_jit.layout` pins (`mem.OffsetOf`) and is never
 /// instantiated; the words live in `Realm.rec`, written only by `Realm`'s methods. Every address word is a
-/// trusted-space address, so the record is never copied into a cage (C15). The reserved words 72 to 127 are zero and
+/// trusted-space address, so the record is never copied into a cage (C15). The reserved words 80 to 127 are zero and
 /// keep room for one-load JIT variants and the global object's value word.
 export struct RealmRecord {
     /// 0: the base of the realm's dependency bytes (`DepTable.BaseAddr`): the byte of code object i is at base + i
@@ -37,8 +37,10 @@ export struct RealmRecord {
     export dict_base: u64
     /// 64: the base of the script scope's cells (`GlobalObject.ScopeBaseAddr`).
     export scope_base: u64
-    /// 72 to 127: zero.
-    export reserved: [7]u64
+    /// 72: monotonic version of the prototype chain, shared by Ray and Glint.
+    export proto_version: u64
+    /// 80 to 127: zero.
+    export reserved: [6]u64
     /// 128: intrinsic n's value word at 128 + 8n, for every u8 intrinsic number (CT12.1); `undefined` until installed.
     export intrinsics: [256]u64
 }
@@ -56,6 +58,7 @@ const WordCellsBase: u32 = 5
 const WordCellsMask: u32 = 6
 const WordDictBase: u32 = 7
 const WordScopeBase: u32 = 8
+const WordProtoVersion: u32 = 9
 /// Word of intrinsic 0.
 const WordIntrinsic0: u32 = 16
 
@@ -80,6 +83,7 @@ NewRecordWithGlobals(index: u32, deps_base: u64, cells_base: u64, cells_len: u32
     _ = rec.Set(WordCellsMask, u64(cells_len -% 1))
     _ = rec.Set(WordDictBase, dict_base)
     _ = rec.Set(WordScopeBase, scope_base)
+    _ = rec.Set(WordProtoVersion, 1)
     for w in WordIntrinsic0..IntrinsicWord(256) {
         _ = rec.Set(w, word.Undefined)
     }

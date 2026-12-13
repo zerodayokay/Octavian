@@ -32,13 +32,14 @@ const CallEntryAddr: u64 = 0xC0DE_0000
 // The caller's Lumen frame at VM offset 0x100, the VM top at 0x200.
 const CallCallerFp: u64 = 0x100
 const CallTop: u64 = 0x200
+const CallSitePc: u32 = 0x1234
 
 // The Glint caller's operands: the closure in its register 0, `this`, the arguments from register 1; its save slot.
 CallGlintJs(argc: int, sentinel: Label): JsCall {
     return JsCall(
         callee: Mem.Plus(Gpr.Rbx, Trunc[i32](layout.LumenArgs)), this: Mem.Plus(Gpr.Rbx, Trunc[i32](layout.LumenThis)),
         args: Mem.Plus(Gpr.Rbx, Trunc[i32](layout.LumenArgs + layout.LumenCellBytes)), argc: argc, new_target: none,
-        return_state: Gpr.Rbp, save: Mem.Plus(Gpr.Rbp, Trunc[i32](layout.GlintScratch)), sentinel: sentinel,
+        call_pc: CallSitePc, save: Mem.Plus(Gpr.Rbp, Trunc[i32](layout.GlintScratch)), sentinel: sentinel,
     )
 }
 
@@ -75,7 +76,7 @@ CallJsLines(a: &Arena, glint: bool, callee: int, this: int, args: int, argc: int
     try CallCopyLines(a, mut w, "r15", layout.CxLumenFp, layout.LumenCallerVmSp)
     try w.Push(try a.Fmt("mov\tdword ptr {m}, eax", (m: try Disp(a, "r11", layout.LumenCodeRecord))))
     try w.Push(try a.Fmt("mov\tdword ptr {m}, 0x2", (m: try Disp(a, "r11", layout.LumenCodeRecord + layout.ValueHighHalf))))
-    try w.Push(try a.Fmt("mov\t{m}, rbp", (m: try CallQword(a, "r11", layout.LumenReturnState))))
+    try w.Push(try a.Fmt("mov\t{m}, {pc}", (m: try CallQword(a, "r11", layout.LumenReturnState), pc: try HexStr(a, i64(CallSitePc)))))
     try w.Push(try a.Fmt("mov\t{m}, {k}", (m: try CallQword(a, "r11", layout.LumenArgc), k: try HexStr(a, i64(argc)))))
     try CallCopyLines(a, mut w, "r15", layout.CxRealm, layout.LumenCallerRealm)
     try w.Push(try a.Fmt("mov\t{m}, r10", (m: try CallQword(a, "r11", layout.LumenCallee))))
@@ -161,7 +162,7 @@ test "masm 3.8: the JS default-form call decodes as 3.8's sequence in a Glint an
     hj := JsCall(
         callee: Mem.Plus(Gpr.Rbx, Trunc[i32](layout.LumenCallee)), this: Mem.Plus(Gpr.Rbx, Trunc[i32](layout.LumenThis)),
         args: Mem.Plus(Gpr.Rbx, Trunc[i32](layout.LumenArgs)), argc: 0, new_target: some(Mem.Plus(Gpr.Rbx, Trunc[i32](layout.LumenNewTarget))),
-        return_state: Gpr.Rbp, save: Mem.Plus(Gpr.Rbp, Trunc[i32](layout.HeliosFastArg4)), sentinel: s,
+        call_pc: CallSitePc, save: Mem.Plus(Gpr.Rbp, Trunc[i32](layout.HeliosFastArg4)), sentinel: s,
     )
     hfrom := hc.enc.Offset()
     site := f.CallJs(mut hc, &hj)
@@ -199,7 +200,7 @@ test "masm 3.8: the JS default-form call decodes as 3.8's sequence in a Glint an
     Assert(m.cpu.r[3] == 0xDEAD && m.cpu.r[5] == CallRbp && m.cpu.r[14] == CallCage && m.cpu.r[15] == CallCx)
 }
 
-test "masm 3.8: a JS call's source, save slot, return state or frame kind that the sequence cannot use is refused" (sys: &System) {
+test "masm 3.8: a JS call's source, save slot, argument count or frame kind that the sequence cannot use is refused" (sys: &System) {
     a := sys.arena
     for k in 0..10 {
         var g := Glint.New(a)
@@ -209,7 +210,7 @@ test "masm 3.8: a JS call's source, save slot, return state or frame kind that t
             0 { c.callee = Mem.Plus(Gpr.R9, 0) }
             1 { c.args = Mem.Indexed(Gpr.Rbx, Gpr.Rcx, Scale.S8, 0) }
             2 { c.save = Mem.Plus(Gpr.Rbx, 64) }
-            3 { c.return_state = Gpr.R11 }
+            3 { c.argc = -1 }
             4 { c.argc = JsCallMaxArgs + 1 }
             5 { c.new_target = some(Mem.Plus(Gpr.Rdx, 0)) }
             6 {
@@ -317,7 +318,7 @@ CallFrameWritten(m: &CallMach, argc: int): bool {
     f := CallVmBase + CallTop
     var ok := m.Word(f + Cast[u64](layout.LumenCallerVmSp)) == CallCallerFp
     ok = ok && m.Word(f + Cast[u64](layout.LumenCodeRecord)) == (CallFnIndex | (1 << 33))
-    ok = ok && m.Word(f + Cast[u64](layout.LumenReturnState)) == CallRbp
+    ok = ok && m.Word(f + Cast[u64](layout.LumenReturnState)) == u64(CallSitePc)
     ok = ok && m.Word(f + Cast[u64](layout.LumenArgc)) == Cast[u64](argc)
     ok = ok && m.Word(f + Cast[u64](layout.LumenCallerRealm)) == CallRealm
     ok = ok && m.Word(f + Cast[u64](layout.LumenCallee)) == CallClosureWord()
@@ -473,7 +474,7 @@ test "L6-15 masm 3.8 L-248: agent-local overlay hits when nonzero, falls back on
         args: Mem.Plus(Gpr.Rbx, Trunc[i32](layout.LumenArgs)),
         argc: 0,
         new_target: none,
-        return_state: Gpr.Rbp,
+        call_pc: CallSitePc,
         save: Mem.Plus(Gpr.Rbp, Trunc[i32](layout.HeliosFastArg4)),
         sentinel: hs,
     )

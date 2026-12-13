@@ -197,7 +197,7 @@ Define(env: mut Env, obj: u32, key: prop.PropertyKey, desc: &PropertyDescriptor)
         return ProxyDefineOwnPropertyHook(env, pw, key, desc)
     }
     if o.rec.instance_type == cell.InstanceModuleNamespace {
-        return word.False
+        return try ModuleNsDefineOwn(env, o.obj, key, desc)
     }
     if o.rec.instance_type == exotic.InstanceSharedStruct || o.rec.instance_type == exotic.InstanceSharedArray {
         return SharedDefineKey(env, o.obj, key, desc)
@@ -218,6 +218,33 @@ Define(env: mut Env, obj: u32, key: prop.PropertyKey, desc: &PropertyDescriptor)
             return try DefineIndex(env, &o, i, desc)
         }
     }
+}
+
+// ECMA-262 10.4.6.6 [[DefineOwnProperty]] (sec-module-namespace-exotic-objects-defineownproperty-p-desc)
+// Both live exports and @@toStringTag accept exact no-op definitions.
+// Their writable and enumerable attributes differ. Read the binding even
+// for an empty descriptor so an uninitialized export still throws.
+ModuleNsDefineOwn(env: mut Env, obj: u32, key: prop.PropertyKey, desc: &PropertyDescriptor): vm.Error!word.Value {
+    initial := Field(desc, DescValue, desc.value)
+    requested := elements.PushWordRoot(env.root_scope, initial)
+    defer requested.Pop()
+    own := ModuleNsGetOwnProperty(env, obj, key)
+    match own.outcome {
+        .Exc { return word.Exc }
+        .Term { return word.Term }
+        .Absent { return word.False }
+        .Found {}
+    }
+    if IsAccessorDescriptor(desc) || !CanChange(desc, &own.desc, true) {
+        return word.False
+    }
+    if desc.Has(DescWritable) && ((desc.attrs ^ own.desc.attrs) & shape.AttrWritable) != 0 {
+        return word.False
+    }
+    if desc.Has(DescValue) {
+        return word.BoxBool(try SameValue(mut *env.s, requested.Get(), own.desc.value))
+    }
+    return word.True
 }
 
 /// The verdict of a define of `desc` over own property `current` of an object whose extensibility is `extensible`:
@@ -274,7 +301,7 @@ DefineNamed(env: mut Env, o: &ObjView, k: prop.PropKey, desc: &PropertyDescripto
         }
         var h_g := HeapOf(mut *env.s)
         p := try StoredOf(mut h_g, &v, current)
-        return word.BoxBool(try GlobalDefineStringProp(env, o.obj, k.Index(), p.value, p.attrs))
+        return try GlobalDefineStringProp(env, o.obj, k.Index(), p.value, p.attrs)
     }
     // 1. Let current be ? O.[[GetOwnProperty]](P).
     var h := HeapOf(mut *env.s)

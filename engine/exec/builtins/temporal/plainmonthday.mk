@@ -73,9 +73,8 @@ export TemporalPlainMonthDayFrom(env: mut runtime.Env, fp: u64): word.Value {
 
 PlainMonthDayFromIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Value {
     t.Store(mut *env.vs, PmdArgSlot, runtime.Arg(&*env, fp, 0))
-    if !GetOptionsObject(env, t, runtime.Arg(&*env, fp, 1), PmdOptsSlot) {
-        return word.Exc
-    }
+    // Coerce the input before inspecting options, including their type.
+    t.Store(mut *env.vs, PmdOptsSlot, runtime.Arg(&*env, fp, 1))
     res := ToTemporalMonthDay(env, t, PmdArgSlot, PmdOptsSlot, true) else { return word.Exc }
     return CreateTemporalPlainMonthDay(env, t, res.date, res.calendar, word.Undefined, PmdProtoSlot, PmdAuxSlot)
 }
@@ -135,15 +134,15 @@ PlainMonthDayWithIn(env: mut runtime.Env, fp: u64, t: &runtime.Temps): word.Valu
     if month_def && month_raw <= 0 {
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Temporal 'month' must be > 0")
     }
+    if !GetOptionsObject(env, t, runtime.Arg(&*env, fp, 1), PmdOptsSlot) {
+        return word.Exc
+    }
+    overflow := GetTemporalOverflowOption(env, t, PmdOptsSlot) else { return word.Exc }
     var month := Cast[i64](pmd.date.month)
     if month_def || mc_opt.IsSome() {
         month_opt: ?i64 = if month_def { some(month_raw) } else { none }
         month = ResolveMonthAndMonthCode(env, month_opt, mc_opt) else { return word.Exc }
     }
-    if !GetOptionsObject(env, t, runtime.Arg(&*env, fp, 1), PmdOptsSlot) {
-        return word.Exc
-    }
-    overflow := GetTemporalOverflowOption(env, t, PmdOptsSlot) else { return word.Exc }
     reg := RegulateISODate(year, month, day, overflow) else {
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "Temporal.PlainMonthDay field out of range")
     }

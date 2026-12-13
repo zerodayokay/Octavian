@@ -263,9 +263,10 @@ test "profiler O10: LineTableCache builds prism.LineTable once per script span a
     src := str.From(src_buf.Items()).Must()
     fns: [2]u32 = [10, 11]
     bodies: [2]u32 = [0, 1]
-    jq.RecordScriptSources(src, &fns, &bodies)
+    jq.RecordScriptSources("timing.js", src.AsBytes(), &fns, &bodies).Must()
+    Assert(jq.ScriptName(11).Must() == "timing.js")
 
-    var cache := LineTableCache.New(sys.arena)
+    var cache := runtime.LineTableCache.New(sys.arena)
     // First lookup builds the single LineTable for span 0; all 49 subsequent lookups across both functions hit cache.
     lc0 := cache.Lookup(&jq, 10, 0).Must().Must()
     Assert(lc0.line == 1 && lc0.col == 1)

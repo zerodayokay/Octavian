@@ -24,7 +24,7 @@ export type LumaHeader = cache.LumaHeader
 export type LumaEvalError = LumaError | EvalError
 
 /// Compiles JS/TS/JSX/TSX source text offline (without creating an Engine or Cluster) into a
-/// deterministic, verified, BLAKE3-authenticated `"LUMA"` binary cache envelope.
+/// deterministic `"LUMA"` envelope with a BLAKE3 checksum. Verify the source separately.
 export CompileToLuma(a: &Arena, source_name: str, src: str, is_module: bool, jsx: JsxOptions): LumaError![]u8 from a {
     build := runtime.DefaultCacheBuildId()
     return try cache.CompileToLumaWithBuild(a, source_name, src, is_module, jsx, &build, realm.IntrinsicCount)
@@ -56,7 +56,7 @@ export type VxtsError = prism.VxtsError
 export type TypeSummaryIndex = prism.VxTypeSummaryIndex
 
 /// Extracts the optional verified `"VXTS"` v1 TypeScript type summary slice embedded inside a
-/// `"LUMA"` module envelope (`none` for scripts or modules without embedded type exports; 100% G1 panic-free).
+/// `"LUMA"` module envelope (`none` for scripts or modules without embedded type exports).
 export ExtractLumaTypeSummary(bytes: []u8): LumaError!?[]u8 from bytes {
     return try cache.ExtractLumaTypeSummary(bytes)
 }
@@ -106,7 +106,7 @@ export CompileTsSchemaToVxspBase64(a: &Arena, ts_source: str, type_name: str): V
 }
 
 /// Verifies a `"LUMA"` binary cache envelope's header, version, build id, BLAKE3 checksum, length
-/// table, atom table, and module metadata framing (100% G1 panic-free on arbitrary bytes).
+/// table, atom table, and module metadata framing.
 export VerifyLuma(bytes: []u8): LumaError!LumaHeader {
     build := runtime.DefaultCacheBuildId()
     return try cache.VerifyLumaWithBuild(bytes, some(&build))
@@ -119,18 +119,9 @@ export Inside.EvalLuma(mut self, bytes: []u8): LumaEvalError!Value {
     return try runtime.EvalLuma(mut self.env, &self.code, self.a, bytes, &build)
 }
 
-/// Loads, LV1-LV15 verifies, links, and evaluates a precompiled module `"LUMA"` envelope,
-/// returning its live `InstanceModuleNamespace`.
-export Inside.LoadLumaModule(mut self, specifier: str, bytes: []u8): LumaEvalError!Value {
-    _ = specifier
+/// Load and evaluate a verified module envelope. Use 0 for anonymous input
+/// or the host's resolved ID for cyclic imports. Script envelopes are rejected.
+export Inside.LoadLumaModule(mut self, bytes: []u8, mod_id: u32): LumaEvalError!Value {
     build := runtime.DefaultCacheBuildId()
-    return try runtime.LoadLumaModuleWithId(mut self.env, &self.code, self.a, bytes, &build, 0)
-}
-
-/// Loads, LV1-LV15 verifies, links under pre-assigned host `mod_id` (for circular imports), and
-/// evaluates a precompiled module `"LUMA"` envelope, returning its live `InstanceModuleNamespace`.
-export Inside.LoadLumaModuleWithId(mut self, specifier: str, bytes: []u8, mod_id: u32): LumaEvalError!Value {
-    _ = specifier
-    build := runtime.DefaultCacheBuildId()
-    return try runtime.LoadLumaModuleWithId(mut self.env, &self.code, self.a, bytes, &build, mod_id)
+    return try runtime.LoadLumaModule(mut self.env, &self.code, self.a, bytes, &build, mod_id)
 }

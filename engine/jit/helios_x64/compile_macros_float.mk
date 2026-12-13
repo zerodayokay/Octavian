@@ -292,15 +292,19 @@ PipeEmitFloatToInt32(e: mut masm_x64.Enc, f: &helios_ir.MachFunc, al: &helios_ir
     a_loc := al.OperandLoc(f, ii, 0)
     d_loc := al.OperandLoc(f, ii, 1)
 
+    // Truncation modulo 2^32 only needs the low half of the result.
+    // CVTTSD2SI returns INT64_MIN on invalid input. Subtracting one
+    // overflows only for that sentinel. The real -2^63 is also handled
+    // by the fallback. CMP keeps the converted value intact.
     try PipeLoadXmm(e, f, x15, a_loc)
     if v3 {
-        e.Vcvttsd2siRX(w32, r11, x15)
+        e.Vcvttsd2siRX(w64, r11, x15)
     } else {
-        e.Cvttsd2siRX(w32, r11, x15)
+        e.Cvttsd2siRX(w64, r11, x15)
     }
     done := e.NewLabel()
-    e.AluRI(masm_x64.AluOp.Cmp, w32, r11, -0x8000_0000)
-    e.JccRelax(masm_x64.Cond.Ne, done)
+    e.AluRI(masm_x64.AluOp.Cmp, w64, r11, 1)
+    e.JccRelax(masm_x64.Cond.No, done)
 
     // Slow path: IEEE-754 double bits -> exact integer mod 2^32 (0 for NaN/Inf or exp >= 1023 + 84 or exp < 1023).
     e.MovMR(w64, PipeRspMem(PipeAuxTmp0Off), rax)

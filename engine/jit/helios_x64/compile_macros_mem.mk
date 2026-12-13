@@ -3,6 +3,7 @@
 
 import helios_ir
 import layout
+import masm
 import masm_x64
 import oct_exec.builtins.buffer
 import oct_exec.builtins.typedarray
@@ -15,12 +16,13 @@ import oct_object.cell
 import oct_object.closure
 import oct_object.protector
 import oct_object.shape
-import oct_object.string
 import oct_platform.cpu
 import std.mem
 
 // Named `ShapeRecord` and `GlobalPropertyCell` offsets (zero raw integer literals for `oct_lint` `jit-disp`).
+const ShapeRecPrototypeOff: i32 = Trunc[i32](mem.OffsetOf[trusted.ShapeRecord]("prototype"))
 const ShapeRecInstanceOff: i32 = Trunc[i32](mem.OffsetOf[trusted.ShapeRecord]("instance_type"))
+const ShapeRecSubspaceOff: i32 = Trunc[i32](mem.OffsetOf[trusted.ShapeRecord]("realm_subspace"))
 const ShapeRecFlagsOff: i32 = Trunc[i32](mem.OffsetOf[trusted.ShapeRecord]("flags"))
 const ShapeRecInlineCapOff: i32 = Trunc[i32](mem.OffsetOf[trusted.ShapeRecord]("inline_cap"))
 const ShapeRecInternalWordsOff: i32 = Trunc[i32](mem.OffsetOf[trusted.ShapeRecord]("internal_words"))
@@ -479,11 +481,34 @@ PipeEmitCheckGuard(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
             // `a` is Tagged closure: check `[r14 + idx*8 + OffFunctionRealm] == [[r15 + CxRealm] + RealmIndex]`.
             try PipeLoadGpr(e, f, r11, a_loc, w32)
             e.MovRM(w32, r11, masm_x64.Mem.Indexed(r14, r11, masm_x64.Scale.S8, ClosureRealmOff))
+            // During builtin installation FunctionOwner can be implicit.
+            // Only accept a zero owner for a checked builtin in subspace
+            // zero when the active record is itself the primary record.
+            done := e.NewLabel()
+            if ins.imm != 0 {
+                explicit := e.NewLabel()
+                e.TestRR(w32, r11, r11)
+                e.Jcc(masm_x64.Cond.Ne, explicit)
+                try PipeLoadGpr(e, f, r11, a_loc, w32)
+                e.MovRM(w32, r11, masm_x64.Mem.Indexed(r14, r11, masm_x64.Scale.S8, Trunc[i32](layout.ObjShapeId)))
+                e.AluRI(masm_x64.AluOp.And, w32, r11, HeliosShapeIndexMask)
+                e.ShiftRI(masm_x64.ShiftOp.Shl, w64, r11, HeliosShapeSlotShift)
+                e.AluRM(masm_x64.AluOp.Add, w64, r11, masm_x64.Mem.Plus(r15, Trunc[i32](layout.CxShapeTable)))
+                e.MovzxRM(w32, r11, masm_x64.Width.W16, masm_x64.Mem.Plus(r11, ShapeRecSubspaceOff))
+                e.TestRR(w32, r11, r11)
+                e.JccRelax(masm_x64.Cond.Ne, ex_lbl)
+                e.MovRM(w64, r11, masm_x64.Mem.Plus(r15, Trunc[i32](layout.CxRealm)))
+                e.AluRM(masm_x64.AluOp.Cmp, w64, r11, masm_x64.Mem.Plus(r11, Trunc[i32](layout.RealmPrimary)))
+                e.JccRelax(masm_x64.Cond.Ne, ex_lbl)
+                e.Jmp(done)
+                e.Bind(explicit)
+            }
             e.MovMR(w32, PipeRspMem(PipeAuxTmp0Off), r11)
             e.MovRM(w64, r11, masm_x64.Mem.Plus(r15, Trunc[i32](layout.CxRealm)))
             e.MovRM(w32, r11, masm_x64.Mem.Plus(r11, Trunc[i32](layout.RealmIndex)))
             e.AluRM(masm_x64.AluOp.Cmp, w32, r11, PipeRspMem(PipeAuxTmp0Off))
             e.JccRelax(masm_x64.Cond.Ne, ex_lbl)
+            e.Bind(done)
         }
         .CheckNotDetached {
             // `a` is TypedArray Index32: load `OffTaBuffer` (Object), check `OffBufferMeta & FlagBufferDetached == 0`.
@@ -526,7 +551,7 @@ PipeEmitCheckGuard(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
     }
 }
 
-// ---- GlobalMacro (`DataAddr`, `LoadGlobal`, `StoreGlobal`, `LoadIntrinsic`, `StringLength`, `StringCodeUnit`) ----
+// ---- GlobalMacro (`DataAddr`, `LoadGlobal`, `StoreGlobal`, `LoadIntrinsic`, `LoadShapePrototype`, `StringLength`, `StringCodeUnit`) ----
 
 PipeEmitGlobalMacro(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
     ins := ctx.f.InstAt(ii)
@@ -540,7 +565,7 @@ PipeEmitGlobalMacro(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
     r15 := masm_x64.Gpr.R15
 
     if op == helios_ir.Op.StringCodeUnit {
-        // Fast inline path for flat ASCII strings; fallback leaf helper for non-ASCII WTF-8/ropes/slices/thin.
+        // Fast inline path for flat ASCII strings; fallback leaf helper for non-ASCII WTF-8, ropes and slices.
         s_loc := al.OperandLoc(f, ii, 0)
         i_loc := al.OperandLoc(f, ii, 1)
         d_loc := al.OperandLoc(f, ii, 2)
@@ -551,11 +576,7 @@ PipeEmitGlobalMacro(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
         try PipeLoadGpr(mut ctx.code.enc, f, r11, i_loc, w32)
         ctx.code.enc.MovMR(w64, PipeRspMem(PipeAuxTmp2Off), r11)
         ctx.code.enc.MovRM(w32, r11, PipeRspMem(PipeAuxTmp1Off))
-        ctx.code.enc.AluMI(masm_x64.AluOp.Cmp, w32, masm_x64.Mem.Indexed(r14, r11, masm_x64.Scale.S8, Trunc[i32](layout.ObjShapeId)), Trunc[i32](string.FormFlat))
-        ctx.code.enc.JccRelax(masm_x64.Cond.Ne, slow)
-        // Non-ASCII `FormFlat` cells store WTF-8 bytes (not UTF-16 code units), so delegate directly to `slow`.
-        ctx.code.enc.TestMI(masm_x64.Width.W8, masm_x64.Mem.Indexed(r14, r11, masm_x64.Scale.S8, Trunc[i32](layout.ObjAux8)), i32(string.FlagAscii))
-        ctx.code.enc.JccRelax(masm_x64.Cond.E, slow)
+        masm.EmitFlatAsciiIndex(mut ctx.code.enc, slow)
         ctx.code.enc.ShiftRI(masm_x64.ShiftOp.Shl, w64, r11, 3)
         ctx.code.enc.AluRM(masm_x64.AluOp.Add, w64, r11, PipeRspMem(PipeAuxTmp2Off))
         ctx.code.enc.MovzxRM(w32, r11, masm_x64.Width.W8, masm_x64.Mem.Indexed(r14, r11, masm_x64.Scale.S1, Trunc[i32](layout.StrData)))
@@ -655,6 +676,19 @@ PipeEmitGlobalMacro(ctx: mut PipeEmitCtx, ii: u32): layout.CompileError!void {
             byte_off := Cast[u64](layout.RealmIntrinsics) +% (ins.imm *% Cast[u64](layout.RealmIntrinsicBytes))
             e.MovRM(w64, r11, masm_x64.Mem.Plus(r15, Trunc[i32](layout.CxRealm)))
             e.MovRM(w64, r11, masm_x64.Mem.Plus(r11, Trunc[i32](byte_off)))
+            try PipeStoreGpr(e, d_loc, r11, w64)
+        }
+        .LoadShapePrototype {
+            // Use the checked shape ID, never an index from the cage. Reload
+            // the tagged holder from trusted memory to follow a moving GC.
+            d_loc := al.OperandLoc(f, ii, 0)
+            rec_off := (Trunc[i32](ins.imm) & HeliosShapeIndexMask) << ShapeRecShift
+            no_table := e.NewLabel()
+            e.MovRM(w64, r11, masm_x64.Mem.Plus(r15, Trunc[i32](layout.CxShapeTable)))
+            e.TestRR(w64, r11, r11)
+            e.JccRelax(masm_x64.Cond.E, no_table)
+            e.MovRM(w64, r11, masm_x64.Mem.Plus(r11, rec_off +% ShapeRecPrototypeOff))
+            e.Bind(no_table)
             try PipeStoreGpr(e, d_loc, r11, w64)
         }
         .StringLength {

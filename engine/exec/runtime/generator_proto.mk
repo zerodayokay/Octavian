@@ -18,10 +18,10 @@ export const KindGenNext: i32 = 26
 export const KindGenReturn: i32 = 27
 /// PromiseInternalNative kind for `%GeneratorPrototype%.throw`.
 export const KindGenThrow: i32 = 28
-/// PromiseInternalNative kind for async `Await` fulfillment continuation.
-export const KindAsyncResumeFulfill: i32 = 29
-/// PromiseInternalNative kind for async `Await` rejection continuation.
-export const KindAsyncResumeReject: i32 = 30
+/// Await with the settled promise in the link field.
+const KindAwaitPromise: i32 = 29
+/// Await of a known non-thenable with the value in the link field.
+const KindAwaitValue: i32 = 30
 /// PromiseInternalNative kind for `%AsyncGeneratorPrototype%.next`.
 export const KindAsyncGenNext: i32 = 31
 /// PromiseInternalNative kind for `%AsyncGeneratorPrototype%.return`.
@@ -87,11 +87,6 @@ InstallProtoMethod(env: mut Env, t: &Temps, obj_slot: u64, scratch_slot: u64, na
         return sn
     }
     return DefineDataAtomProp(env, t, obj_slot, name_atom, t.Load(&*env.vs, scratch_slot), shape.AttrWritable | shape.AttrConfigurable)
-}
-
-// Helper: returns `this` unchanged (`%AsyncIteratorPrototype%[@@asyncIterator]`).
-ReturnThisNative(env: mut Env, fp: u64): word.Value {
-    return env.vs.ReadReg(fp, 0)
 }
 
 // Dynamic constructor native for `%AsyncFunction%` (`dyn_kind=1`), `%GeneratorFunction%` (`dyn_kind=2`),
@@ -294,17 +289,27 @@ GetAsyncGeneratorProtos(env: mut Env): word.Value {
         return Fault(env, err)
     }
     t.Store(mut *env.vs, 0, aip)
-    if env.names.async_iterator != 0 {
-        ait_fn := NewPromiseFunction(env, KindReturnThis, 0, 1, &t, 4)
-        if word.IsSentinel(ait_fn) {
-            return ait_fn
+    for method in [
+        (symbol: env.names.async_iterator, kind: KindReturnThis, name: "[Symbol.asyncIterator]"),
+        (symbol: env.names.async_dispose, kind: KindAsyncIteratorDispose, name: "[Symbol.asyncDispose]"),
+    ] {
+        if method.symbol == 0 {
+            continue
         }
-        t.Store(mut *env.vs, 4, ait_fn)
-        aname := EvalAtom(env, "[Symbol.asyncIterator]")
-        if !word.IsSentinel(aname) {
-            _ = SetFunctionNameIn(env, t.Load(&*env.vs, 4), aname, lumen.NamePrefixNone)
+        f := NewPromiseFunction(env, method.kind, 0, 1, &t, 4)
+        if word.IsSentinel(f) {
+            return f
         }
-        r := DefineDataSymProp(env, &t, 0, env.names.async_iterator, t.Load(&*env.vs, 4), shape.AttrWritable | shape.AttrConfigurable)
+        t.Store(mut *env.vs, 4, f)
+        name := EvalAtom(env, method.name)
+        if word.IsSentinel(name) {
+            return name
+        }
+        named := SetFunctionNameIn(env, t.Load(&*env.vs, 4), name, lumen.NamePrefixNone)
+        if word.IsSentinel(named) {
+            return named
+        }
+        r := DefineDataSymProp(env, &t, 0, method.symbol, t.Load(&*env.vs, 4), shape.AttrWritable | shape.AttrConfigurable)
         if word.IsSentinel(r) {
             return r
         }
@@ -460,7 +465,7 @@ SetupSpecialFunctionClosure(env: mut Env, fw: word.Value, inst_type: u16, size: 
     }
     defer Release(env, t)
     // Only attach full prototypes when the realm has PromiseInternalNative / FunctionProto installed.
-    if PromiseInternalIndex(env).IsNone() || !word.IsObject(env.realm.GetIntrinsic(realm.IntrinsicId.FunctionProto)) {
+    if PromiseInternalIndex(&*env).IsNone() || !word.IsObject(env.realm.GetIntrinsic(realm.IntrinsicId.FunctionProto)) {
         if inst_type == cell.InstanceGeneratorFunction || inst_type == cell.InstanceAsyncGeneratorFunction {
             gp := NewOrdinaryObject(env, word.Undefined, realm.IntrinsicId.ObjectProto) else err {
                 return Fault(env, err)

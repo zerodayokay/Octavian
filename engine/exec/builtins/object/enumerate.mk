@@ -431,19 +431,30 @@ export SetOrThrow(env: mut runtime.Env, o: word.Value, key: prop.PropertyKey, v:
     return true
 }
 
-/// ObjectDefineProperties' temporaries (Object.create's too): the target, ToObject(Properties), its rooted names, the
-/// descriptors read (DescWords words each), and a descriptor block.
+/// ObjectDefineProperties' temporaries (Object.create's too).
 const DfTarget: u64 = 0
 const DfProps: u64 = 1
-const DfNames: u64 = 2
-const DfList: u64 = 3
-const DfBlock: u64 = 4
+const DfBlock: u64 = 2
 /// The count of ObjectDefineProperties' temporaries.
 export const DfCells: u64 = DfBlock + BlockCells
+const DescriptorValues: u64 = BlockCells - BlockValue
 
-/// The words of one descriptor in DfList: its key (KeyWord), its present bits and attributes (an Int32), its value,
-/// getter and setter.
-const DescWords: u32 = 5
+// Numeric array elements can widen from integer to double. Keep descriptor
+// flags in native scratch storage so a fractional value or -0 cannot change
+// their representation. Only the corresponding JS words need tracing.
+struct DescriptorInfo {
+    key_index: int
+    present: u8
+    attrs: u8
+}
+
+OwnKeys.DescriptorKey(&self, env: &runtime.Env, words: &runtime.RootedWords, j: int): prop.PropertyKey {
+    n := self.indexes.Len()
+    if j < n {
+        return prop.PropertyKey.Index(i: self.indexes.Items()[j])
+    }
+    return KeyOfWord(env, words.RootAt(env, Cast[u64](j - n)))
+}
 
 // ECMA-262 20.1.2.3.1 ObjectDefineProperties (sec-objectdefineproperties)
 /// The object in DfTarget of `t` with each enumerable own property of ToObject(`Properties`), argument 1 of the frame
@@ -460,73 +471,82 @@ export DefineProperties(env: mut runtime.Env, a: &Arena, fp: u64, t: &runtime.Te
     keys := ReadOwnKeys(env, a, df_idx) else {
         return word.Exc
     }
-    // 3. Let descriptors be a new empty List: DfList, rooted. Get runs getters, so the names are rooted first.
-    if !RootNames(env, &keys, t, DfNames) || !runtime.NewListIn(env, t, DfList) {
+    // 3. Reserve the descriptor list and root the names before any getter.
+    if keys.Len() == 0 {
+        return t.Load(&*env.vs, DfTarget)
+    }
+    meta := a.Slice[DescriptorInfo](keys.Len()) else {
+        return runtime.InternalIn(env)
+    }
+    names := Cast[u64](keys.names.Len())
+    var words := runtime.ReserveRootedWords(env, a, names + Cast[u64](keys.Len()) * DescriptorValues) else {
         return word.Exc
     }
-    var n: u32 = 0
-    // 4. For each element nextKey of keys, do
-    for j in 0..keys.Len() {
-        key := keys.RootedKey(env, t, DfNames, j)
-        // a. Let propDesc be ? props.[[GetOwnProperty]](nextKey). b. If propDesc is not undefined and
-        // propDesc.[[Enumerable]] is true, then
-        enumerable := IsEnumerableOwn(env, word.RefIndex(t.Load(&*env.vs, DfProps)), key) else {
-            return word.Exc
+    defer words.ReleaseRoots(env)
+    for v in keys.names.Items() {
+        if !words.AppendRoot(env, v) {
+            return runtime.InternalIn(env)
         }
-        if !enumerable {
+    }
+    var n := 0
+    var run := DescriptorRun(prior: none)
+    // 4. Read every enumerable descriptor, including proxy traps, in order.
+    for j in 0..keys.Len() {
+        bag := word.RefIndex(t.Load(&*env.vs, DfProps))
+        direct := PlainBag(&*env, bag)
+        if !direct { run.prior = none }
+        own := runtime.GetOwnPropertyStatus(env, bag, keys.DescriptorKey(&*env, &words, j))
+        if own.outcome == runtime.ProxyOwnOutcome.Exc || own.outcome == runtime.ProxyOwnOutcome.Term {
+            return runtime.FailSentinel(&*env)
+        }
+        if own.outcome != runtime.ProxyOwnOutcome.Found || (own.desc.attrs & shape.AttrEnumerable) == 0 {
             continue
         }
-        // i. Let descObj be ? Get(props, nextKey). ii. Let desc be ? ToPropertyDescriptor(descObj).
-        p := t.Load(&*env.vs, DfProps)
-        desc_obj := runtime.GetProperty(env, word.RefIndex(p), key, p)
-        if word.IsSentinel(desc_obj) {
-            return desc_obj
+        var desc_obj := own.desc.value
+        if !direct || !runtime.IsDataDescriptor(&own.desc) {
+            run.prior = none
+            p := t.Load(&*env.vs, DfProps)
+            desc_obj = runtime.GetProperty(env, word.RefIndex(p), keys.DescriptorKey(&*env, &words, j), p)
+            if word.IsSentinel(desc_obj) { return desc_obj }
         }
         t.Store(mut *env.vs, DfBlock +% BlockObj, desc_obj)
-        desc := ToPropertyDescriptor(env, t, DfBlock) else {
-            return word.Exc
+        var desc := runtime.PropertyDescriptor(present: 0, attrs: 0, value: word.Undefined, get: word.Undefined, set: word.Undefined)
+        if plain := run.Read(&*env, desc_obj) {
+            desc = plain
+            t.Store(mut *env.vs, DfBlock +% BlockValue, plain.value)
+            t.Store(mut *env.vs, DfBlock +% BlockGet, word.Undefined)
+            t.Store(mut *env.vs, DfBlock +% BlockSet, word.Undefined)
+        } else {
+            run.prior = none
+            desc = ToPropertyDescriptor(env, t, DfBlock) else {
+                return runtime.FailSentinel(&*env)
+            }
         }
-        // iii. Append the Record { [[Key]]: nextKey, [[Descriptor]]: desc } to descriptors.
-        if !AppendDescriptor(env, t, n *% DescWords, key, &desc) {
-            return word.Exc
+        meta[n] = DescriptorInfo(key_index: j, present: desc.present, attrs: desc.attrs)
+        for field in BlockValue..BlockCells {
+            if !words.AppendRoot(env, t.Load(&*env.vs, DfBlock +% field)) {
+                return runtime.InternalIn(env)
+            }
         }
         n += 1
     }
-    // 5. For each element property of descriptors: a. Perform ? DefinePropertyOrThrow(O, property.[[Key]],
-    // property.[[Descriptor]]).
+    // 5. Only after the final conversion may a definition trap run.
     for i in 0..n {
-        base := i *% DescWords
-        kw := runtime.ItemIn(env, t, DfList, base)
-        key := KeyOfWord(&*env, kw)
-        bits := word.UnboxInt32(runtime.ItemIn(env, t, DfList, base +% 1))
+        info := meta[i]
+        base := names + Cast[u64](i) * DescriptorValues
         d := runtime.PropertyDescriptor(
-            present: Trunc[u8](Cast[u32](bits) & 0xFF),
-            attrs: Trunc[u8](Cast[u32](bits) >> 8),
-            value: runtime.ItemIn(env, t, DfList, base +% 2),
-            get: runtime.ItemIn(env, t, DfList, base +% 3),
-            set: runtime.ItemIn(env, t, DfList, base +% 4),
+            present: info.present, attrs: info.attrs,
+            value: words.RootAt(&*env, base),
+            get: words.RootAt(&*env, base + 1),
+            set: words.RootAt(&*env, base + 2),
         )
+        key := keys.DescriptorKey(&*env, &words, info.key_index)
         if !DefinePropertyOrThrow(env, word.RefIndex(t.Load(&*env.vs, DfTarget)), key, &d) {
-            return word.Exc
+            return runtime.FailSentinel(&*env)
         }
     }
     // 6. Return O.
     return t.Load(&*env.vs, DfTarget)
-}
-
-/// Appends key `key` and descriptor `d` (its value words in the descriptor block) to DfList at word `base`: false
-/// with a sentinel pending.
-AppendDescriptor(env: mut runtime.Env, t: &runtime.Temps, base: u32, key: prop.PropertyKey, d: &runtime.PropertyDescriptor): bool {
-    bits := word.BoxInt32(Cast[i32](u32(d.present) | (u32(d.attrs) << 8)))
-    if !runtime.SetItemIn(env, t, DfList, base, KeyWord(key)) || !runtime.SetItemIn(env, t, DfList, base +% 1, bits) {
-        return false
-    }
-    for f in BlockValue..BlockCells {
-        if !runtime.SetItemIn(env, t, DfList, base +% 1 +% Trunc[u32](f), t.Load(&*env.vs, DfBlock +% f)) {
-            return false
-        }
-    }
-    return true
 }
 
 // ECMA-262 20.1.2.3 Object.defineProperties (sec-object.defineproperties)

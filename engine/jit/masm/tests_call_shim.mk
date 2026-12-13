@@ -187,7 +187,7 @@ test "masm J12: a call emitted at an unaligned static depth, or before the prolo
         g = Glint.New(a)
         g.Prologue(1, CallFrameSize)
         g.AdjustSp(adj)
-        c := JsCall(callee: Mem.Plus(Gpr.Rbx, 64), this: Mem.Plus(Gpr.Rbx, 56), args: Mem.Plus(Gpr.Rbx, 72), argc: 0, new_target: none, return_state: Gpr.Rbp, save: Mem.Plus(Gpr.Rbp, -64), sentinel: g.NewLabel())
+        c := JsCall(callee: Mem.Plus(Gpr.Rbx, 64), this: Mem.Plus(Gpr.Rbx, 56), args: Mem.Plus(Gpr.Rbx, 72), argc: 0, new_target: none, call_pc: 0, save: Mem.Plus(Gpr.Rbp, -64), sentinel: g.NewLabel())
         _ = g.CallJs(&c)
         Assert(g.Failure() == Fault.BadForm && g.Offset() == at)
         g = Glint.New(a)

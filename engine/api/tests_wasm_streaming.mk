@@ -101,7 +101,7 @@ view struct WasmStreamCheck {
 
 WasmStreamEnter(w: mut Inside, st: mut WasmStreamCheck) {
     // Enable moving nursery GC stress to prove CS38 rooting of outer Promise + importObject across async ticks!
-    w.env.s.agent_cx.stress = halo.StressGcEveryN | halo.StressEvacuateAll | halo.StressVerifyHeap
+    SetTestStress(w, halo.StressGcEveryN | halo.StressEvacuateAll | halo.StressVerifyHeap)
     src := BuildWasmStreamTestJs(st.a)
     st.stage = 1
     _ = w.Eval("wasm_streaming.js", src) else {

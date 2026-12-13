@@ -1,6 +1,6 @@
 // Why: Implements the Ray interpreter entry points, frame loop drivers (`Run`, `RunWith`, `Step`, `RunInEnv`), interrupt polling, and OSR hooks.
 // What: `Layer`, `FrameLoop`, `DefaultLoop`, `DefaultLoop.Run`, `RunInEnv`, `Run`, `RunWith`, and `Step`.
-// How: Drives generated `$pnone` threaded dispatch over `VmStack` frames, caches small verified bytecode/consts on the stack for zero-borrow `RunInEnv` execution, handles inline ICs and Ray-to-Ray calls, and unwinds via `exc.mk`.
+// How: Drives generated `$pnone` threaded dispatch over `VmStack` frames, caches verified instructions and constants for one run for zero-borrow `RunInEnv` execution, handles inline ICs and Ray-to-Ray calls, and unwinds via `exc.mk`.
 
 import ic
 import oct_front.lumen
@@ -44,174 +44,33 @@ export DefaultLoop.Run(h: mut roots.Heap, vs: mut stack.VmStack, fp: u64, consts
     return ray_gen.RunFrame(h, vs, fp, consts, code, pc, thrown)
 }
 
-// Fast return descriptor for cross-function Ray-to-Ray calls in `RunInEnv`.
-struct FastRet {
-    callee_fp: u64
-    dest_reg: u32
-    next_pc: u32
-    caller_loop_limit: i32
-}
-
-const SmallCodeCap: int = 512
-const SmallConstsCap: int = 256
-const CodeCacheSlots: int = 4
-
-// 4-slot L1 stack cache of verified small function bytecode/consts so `RunInEnv` passes zero-borrow slices
-// into `ray_gen.RunFrameEnv` without holding a loan on `env.code` across `mut runtime.Env`.
-struct SmallCodeEntry {
-    valid: bool
-    fn_index: u32
-    code_addr: uint
-    strict: bool
-    code_len: int
-    consts_len: int
-    code_buf: [SmallCodeCap]u8
-    consts_buf: [SmallConstsCap]u8
-}
-
-const EmptySmallCode: SmallCodeEntry = SmallCodeEntry(
-    valid: false,
-    fn_index: 0,
-    code_addr: 0,
-    strict: false,
-    code_len: 0,
-    consts_len: 0,
-    code_buf: [0; SmallCodeCap],
-    consts_buf: [0; SmallConstsCap],
-)
-
-// Copies a large verified image's code and constants into scratch lists so no loan on `env.code` crosses `RunFrameEnv`.
-CopyLargeImage(
-    env: &runtime.Env,
-    fp: u64,
-    code_copy: mut List[u8],
-    consts_copy: mut List[u8],
-): ?(strict: bool, code_addr: uint) {
-    img := runtime.FrameImage(&*env.code, &*env.vs, fp) else {
-        return none
-    }
-    bytes := img.Bytes()
-    info := lumen.ImageFunction(bytes) else {
-        return none
-    }
-    code_addr := img.Ref().Addr() +% Cast[uint](lumen.ImageCodeOffset)
-    src_code := runtime.CodeOf(bytes)
-    src_consts := runtime.RayRt.Consts(bytes)
-    code_copy.Reserve(src_code.Len()) else {
-        return none
-    }
-    for i in 0..src_code.Len() {
-        code_copy.Push(src_code[i]) else {
-            return none
-        }
-    }
-    consts_copy.Reserve(src_consts.Len()) else {
-        return none
-    }
-    for i in 0..src_consts.Len() {
-        consts_copy.Push(src_consts[i]) else {
-            return none
-        }
-    }
-    return some((strict: info.strict, code_addr: code_addr))
-}
-
-// Runs one large function (`code.Len() > SmallCodeCap || consts.Len() > SmallConstsCap`) by copying its bytes
-// into a scoped scratch sub-arena (zero `unsafe`, zero borrow on `env.code`).
-RunLargeFrameEnv(
-    env: mut runtime.Env,
-    fp: u64,
-    fn_index: u32,
-    at: u32,
-    regs: mut [256]u64,
-    out: mut ray_gen.E4Exit,
-): ?word.Value {
-    var sub := env.scratch.Sub() else {
-        return none
-    }
-    defer sub.Free()
-    var code_copy := List[u8].New(&sub)
-    var consts_copy := List[u8].New(&sub)
-    meta := CopyLargeImage(&*env, fp, mut code_copy, mut consts_copy) else {
-        return none
-    }
-    env.s.agent_cx.code = meta.code_addr
-    return some(ray_gen.RunFrameEnv(env, fp, fn_index, meta.strict, consts_copy.Items(), code_copy.Items(), at, regs, out))
-}
-
-// Outcome of preparing the active frame for `RunFrameEnv` while borrowing `&*env.code` briefly.
-struct FramePrep {
-    has_img: bool
-    is_small: bool
-    at: u32
-    thrown: ?u32
-}
-
-// Validates the frame and refreshes the 4-slot L1 bytecode cache.
-PrepareFrameEnv(
-    cx_ref: mut cx.Cx,
-    vs: mut stack.VmStack,
-    code: &trusted.CodeTable,
-    fp: u64,
-    fn_idx: u32,
-    at: u32,
-    ent: mut SmallCodeEntry,
-): FramePrep {
-    img := runtime.FrameImage(code, &*vs, fp) else {
-        cx_ref.lumen_pc = at
-        return FramePrep(has_img: false, is_small: false, at: at, thrown: none)
-    }
-    bytes := img.Bytes()
-    c_addr := img.Ref().Addr() +% Cast[uint](lumen.ImageCodeOffset)
-    if build.Profile != build.ProfileKind.Release {
-        CheckFrame(&*cx_ref, &*vs, code, fp)
-    }
-    if ent.valid && ent.fn_index == fn_idx && ent.code_addr == c_addr {
-        return FramePrep(has_img: true, is_small: true, at: at, thrown: none)
-    }
-    info := lumen.ImageFunction(bytes) else {
-        cx_ref.lumen_pc = at
-        return FramePrep(has_img: true, is_small: false, at: at, thrown: some(at))
-    }
-    src_code := runtime.CodeOf(bytes)
-    src_consts := runtime.RayRt.Consts(bytes)
-    if src_code.Len() <= SmallCodeCap && src_consts.Len() <= SmallConstsCap {
-        ent.valid = true
-        ent.fn_index = fn_idx
-        ent.code_addr = c_addr
-        ent.strict = info.strict
-        ent.code_len = src_code.Len()
-        ent.consts_len = src_consts.Len()
-        for i in 0..src_code.Len() {
-            ent.code_buf[i] = src_code[i]
-        }
-        for i in 0..src_consts.Len() {
-            ent.consts_buf[i] = src_consts[i]
-        }
-        return FramePrep(has_img: true, is_small: true, at: at, thrown: none)
-    }
-    return FramePrep(has_img: true, is_small: false, at: at, thrown: none)
-}
-
 /// Runs frames starting at `base` from `pc` through `ray_gen.RunFrameEnv` (`E4` `$pnone` threaded `become` with live
 /// GlobalCell/Property/Array ICs and inline Ray-to-Ray calls/returns, ``), maintaining exact parity with `Step`
 /// (`RY5`, `CT12.5`, `03 2.5` exception unwinding, interrupt polling, and `PerformEnvExit` for slow/native/JIT ops).
-export RunInEnv(env: mut runtime.Env, base: u64, pc: u32): word.Value {
-    var fp := base
-    var at := pc
+export RunInEnv(env: mut runtime.Env, base: u64, pc: u32, shared: ?mut runtime.RayFrameCache): word.Value {
     caller := Caller(code: env.s.agent_cx.code, pc: Trunc[u32](env.vs.ReadFrameCell(base, stack.CellReturnState)))
     env.s.agent_cx.lumen_pc = pc
+    if cache := shared {
+        return RunCached(env, base, pc, caller, cache)
+    }
+    var area := env.scratch.Sub() else {
+        _ = runtime.PopFrame(mut *env.s.agent_cx, &*env.vs, base)
+        Leave(mut *env.s.agent_cx, &caller)
+        return runtime.Fault(env, OutOfMemory)
+    }
+    defer area.Free()
+    var cache := runtime.RayFrameCache.New(&area, false)
+    return RunCached(env, base, pc, caller, mut cache)
+}
 
+RunCached(env: mut runtime.Env, base: u64, pc: u32, caller: Caller, cache: mut runtime.RayFrameCache): word.Value {
+    var fp := base
+    var at := pc
     var raising := false
     var raise_term := false
     var raise_fallback := false
 
-    var fast_rets: [64]FastRet = [FastRet(callee_fp: 0, dest_reg: 0, next_pc: 0, caller_loop_limit: 256); 64]
     var fast_top: int = 0
-
-    var cache: [CodeCacheSlots]SmallCodeEntry = [EmptySmallCode; CodeCacheSlots]
-    // Shared 256-slot register window reused across all frames in this `RunInEnv` (zero per-call 2 KiB memset!).
-    var regs: [256]u64 = [word.Undefined; 256]
 
     // Entry poll before first frame run (03 4.1.6).
     runtime.SafepointIfDue(env)
@@ -246,187 +105,167 @@ export RunInEnv(env: mut runtime.Env, base: u64, pc: u32): word.Value {
             thrown = some(at)
         } else {
             fn_idx := stack.DecodeFrameFnIndex(env.vs.ReadFrameCell(fp, stack.CellCodeRecord))
-            slot := Cast[int](fn_idx & u32(CodeCacheSlots - 1))
-            var has_img := false
-            var is_small := false
-            // Fast cache hit in release mode: verified images are immutable, so a matching `fn_index`
-            // in our 4-slot L1 cache skips `FrameImage` lookup completely!
-            if build.Profile == build.ProfileKind.Release && cache[slot].valid && cache[slot].fn_index == fn_idx {
-                has_img = true
-                is_small = true
-            } else {
-                prep := PrepareFrameEnv(mut *env.s.agent_cx, mut *env.vs, &*env.code, fp, fn_idx, at, mut cache[slot])
-                at = prep.at
-                thrown = prep.thrown
-                has_img = prep.has_img
-                is_small = prep.is_small
-            }
-            if has_img && thrown.IsNone() {
-                if is_small {
-                    env.s.agent_cx.code = cache[slot].code_addr
-                    c_slice := cache[slot].code_buf[0..cache[slot].code_len]
-                    k_slice := cache[slot].consts_buf[0..cache[slot].consts_len]
-                    res = ray_gen.RunFrameEnv(env, fp, fn_idx, cache[slot].strict, k_slice, c_slice, at, mut regs, mut e4)
-                } else if r_big := RunLargeFrameEnv(env, fp, fn_idx, at, mut regs, mut e4) {
-                    res = r_big
-                } else {
-                    env.s.agent_cx.lumen_pc = at
-                    thrown = some(at)
+            if image := cache.images.Load(&*env, fp, fn_idx) {
+                if build.Profile != build.ProfileKind.Release {
+                    CheckFrame(&*env.s.agent_cx, &*env.vs, &*env.code, fp)
                 }
-                if thrown.IsNone() {
-                    if rt.IsFallback(res) {
-                        if e4.action == ray_gen.E4ActionCall {
-                            if fast_top < 64 {
-                                fast_rets[fast_top] = FastRet(callee_fp: e4.call_fp, dest_reg: e4.call_dest, next_pc: e4.call_next_pc, caller_loop_limit: e4.loop_limit)
-                                fast_top = fast_top + 1
+                env.s.agent_cx.code = image.address
+                res = ray_gen.RunFrameEnv(env, fp, fn_idx, image.strict, image.consts, image.code, at, mut cache.regs, mut e4)
+                if rt.IsFallback(res) {
+                    if e4.action == ray_gen.E4ActionCall {
+                        if fast_top < 64 {
+                            cache.returns[fast_top] = runtime.RayReturn(callee_fp: e4.call_fp, dest_reg: e4.call_dest, next_pc: e4.call_next_pc, caller_loop_limit: e4.loop_limit)
+                            fast_top = fast_top + 1
+                        }
+                        e4.loop_limit = 256
+                        fp = e4.call_fp
+                        at = 0
+                        // Callee entry poll (03 4.1.6): guaranteed forward progress into callee at pc 0.
+                        if (env.s.agent_cx.flags & cx.FlagIntegrity) != 0 {
+                            raising = true
+                            raise_term = true
+                            raise_fallback = false
+                        } else if stdrt.Unlikely(env.pk.Pending()) {
+                            if hp0 := roots.Heap.NewRunning(mut *env.s.agent_cx, env.pk, &*env.code) {
+                                var hp := hp0
+                                polled := EntryPoll(mut hp, &*env.vs, &env.interrupt_hooks, fp, 0)
+                                if word.IsSentinel(polled) {
+                                    raising = true
+                                    raise_term = polled == word.Term
+                                    raise_fallback = false
+                                } else {
+                                    runtime.SafepointIfDue(env)
+                                }
                             }
-                            e4.loop_limit = 256
-                            fp = e4.call_fp
-                            at = 0
-                            // Callee entry poll (03 4.1.6): guaranteed forward progress into callee at pc 0.
+                        }
+                        continue
+                    }
+                    if e4.action == ray_gen.E4ActionPoll {
+                        env.s.agent_cx.code = caller.code
+                        fp = e4.call_fp
+                        poll_pc := e4.thrown
+                        at = e4.call_next_pc
+                        runtime.SafepointIfDue(env)
+                        if (env.s.agent_cx.flags & cx.FlagIntegrity) != 0 {
+                            at = poll_pc
+                            raising = true
+                            raise_term = true
+                            raise_fallback = false
+                            continue
+                        }
+                        if env.pk.Pending() {
+                            if hp0 := roots.Heap.NewRunning(mut *env.s.agent_cx, env.pk, &*env.code) {
+                                var hp := hp0
+                                polled := EntryPoll(mut hp, &*env.vs, &env.interrupt_hooks, fp, poll_pc)
+                                if word.IsSentinel(polled) {
+                                    at = poll_pc
+                                    raising = true
+                                    raise_term = polled == word.Term
+                                    raise_fallback = false
+                                } else {
+                                    runtime.SafepointIfDue(env)
+                                }
+                                continue
+                            }
+                            thrown = some(poll_pc)
+                            res = rt.Fallback
+                        } else {
+                            continue
+                        }
+                    } else if e4.action == ray_gen.E4ActionOsr {
+                        env.s.agent_cx.code = caller.code
+                        fp = e4.call_fp
+                        osr_pc := e4.call_next_pc
+                        var did_osr := false
+                        if th := env.tier {
+                            // `` + `O12B`: enter OSR from Ray regardless of cluster tier (Ray/Glint/HeliosFn),
+                            // triggering `OnHot` compilation when an OSR entry for `osr_pc` is not yet published.
+                            if ent := env.code.GetFunction(fn_idx) {
+                                ent_kind := ent.Kind()
+                                if ent_kind == trusted.CodeKindFnGlint || ent_kind == trusted.CodeKindRay ||
+                                    ent_kind == trusted.CodeKindFnHeliosO1 || ent_kind == trusted.CodeKindFnHeliosO2 {
+                                    var osr_addr := th.OsrEntry(&*env.s.agent_cx, fn_idx, osr_pc)
+                                    if osr_addr == 0 {
+                                        osr_addr = th.OnHot(env, fn_idx, 64, osr_pc)
+                                    }
+                                    if osr_addr != 0 {
+                                        res = runtime.EnterJitOsr(env, fp, fn_idx, osr_pc, osr_addr)
+                                        did_osr = !rt.IsFallback(res)
+                                        if word.IsSentinel(res) {
+                                            // Exception or TERM escaped the compiled OSR frame: pop Ray frame `fp`
+                                            // and unwind in caller (or exit if `fp <= base`).
+                                            call_pc := Trunc[u32](env.vs.ReadFrameCell(fp, stack.CellReturnState))
+                                            prev := runtime.PopFrame(mut *env.s.agent_cx, &*env.vs, fp)
+                                            if fp <= base {
+                                                Leave(mut *env.s.agent_cx, &caller)
+                                                return res
+                                            }
+                                            if fast_top > 0 && cache.returns[fast_top - 1].callee_fp == fp {
+                                                fast_top = fast_top - 1
+                                            }
+                                            fp = prev
+                                            at = call_pc
+                                            raising = true
+                                            raise_term = res == word.Term
+                                            raise_fallback = false
+                                            continue
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if !did_osr {
+                            at = osr_pc
+                            continue
+                        }
+                    } else if e4.action == ray_gen.E4ActionEnvExit {
+                        env.s.agent_cx.code = caller.code
+                        resume := runtime.PerformEnvExit(env, e4.call_fp, e4.thrown)
+                        if resume.fp == runtime.SuspendReturnFp {
+                            Leave(mut *env.s.agent_cx, &caller)
+                            return resume.raise
+                        }
+                        fp = resume.fp
+                        at = resume.pc
+                        if word.IsSentinel(resume.raise) {
+                            raising = true
+                            raise_term = resume.raise == word.Term
+                            raise_fallback = rt.IsFallback(resume.raise)
+                        } else {
+                            runtime.SafepointIfDue(env)
                             if (env.s.agent_cx.flags & cx.FlagIntegrity) != 0 {
                                 raising = true
                                 raise_term = true
                                 raise_fallback = false
                             } else if stdrt.Unlikely(env.pk.Pending()) {
-                                if hp0 := roots.Heap.NewRunning(mut *env.s.agent_cx, env.pk, &*env.code) {
-                                    var hp := hp0
-                                    polled := EntryPoll(mut hp, &*env.vs, &env.interrupt_hooks, fp, 0)
-                                    if word.IsSentinel(polled) {
-                                        raising = true
-                                        raise_term = polled == word.Term
-                                        raise_fallback = false
-                                    } else {
-                                        runtime.SafepointIfDue(env)
-                                    }
+                                var hp := roots.Heap.NewRunning(mut *env.s.agent_cx, env.pk, &*env.code) else {
+                                    Leave(mut *env.s.agent_cx, &caller)
+                                    return runtime.InternalIn(env)
                                 }
-                            }
-                            continue
-                        }
-                        if e4.action == ray_gen.E4ActionPoll {
-                            env.s.agent_cx.code = caller.code
-                            fp = e4.call_fp
-                            poll_pc := e4.thrown
-                            at = e4.call_next_pc
-                            runtime.SafepointIfDue(env)
-                            if (env.s.agent_cx.flags & cx.FlagIntegrity) != 0 {
-                                at = poll_pc
-                                raising = true
-                                raise_term = true
-                                raise_fallback = false
-                                continue
-                            }
-                            if env.pk.Pending() {
-                                if hp0 := roots.Heap.NewRunning(mut *env.s.agent_cx, env.pk, &*env.code) {
-                                    var hp := hp0
-                                    polled := EntryPoll(mut hp, &*env.vs, &env.interrupt_hooks, fp, poll_pc)
-                                    if word.IsSentinel(polled) {
-                                        at = poll_pc
-                                        raising = true
-                                        raise_term = polled == word.Term
-                                        raise_fallback = false
-                                    } else {
-                                        runtime.SafepointIfDue(env)
-                                    }
-                                    continue
-                                }
-                                thrown = some(poll_pc)
-                                res = rt.Fallback
-                            } else {
-                                continue
-                            }
-                        } else if e4.action == ray_gen.E4ActionOsr {
-                            env.s.agent_cx.code = caller.code
-                            fp = e4.call_fp
-                            osr_pc := e4.call_next_pc
-                            var did_osr := false
-                            if th := env.tier {
-                                // `` + `O12B`: enter OSR from Ray regardless of cluster tier (Ray/Glint/HeliosFn),
-                                // triggering `OnHot` compilation when an OSR entry for `osr_pc` is not yet published.
-                                if ent := env.code.GetFunction(fn_idx) {
-                                    ent_kind := ent.Kind()
-                                    if ent_kind == trusted.CodeKindFnGlint || ent_kind == trusted.CodeKindRay ||
-                                        ent_kind == trusted.CodeKindFnHeliosO1 || ent_kind == trusted.CodeKindFnHeliosO2 {
-                                        var osr_addr := th.OsrEntry(&*env.s.agent_cx, fn_idx, osr_pc)
-                                        if osr_addr == 0 {
-                                            osr_addr = th.OnHot(env, fn_idx, 64, osr_pc)
-                                        }
-                                        if osr_addr != 0 {
-                                            res = runtime.EnterJitOsr(env, fp, fn_idx, osr_pc, osr_addr)
-                                            did_osr = !rt.IsFallback(res)
-                                            if word.IsSentinel(res) {
-                                                // Exception or TERM escaped the compiled OSR frame: pop Ray frame `fp`
-                                                // and unwind in caller (or exit if `fp <= base`).
-                                                call_pc := Trunc[u32](env.vs.ReadFrameCell(fp, stack.CellReturnState))
-                                                prev := runtime.PopFrame(mut *env.s.agent_cx, &*env.vs, fp)
-                                                if fp <= base {
-                                                    Leave(mut *env.s.agent_cx, &caller)
-                                                    return res
-                                                }
-                                                if fast_top > 0 && fast_rets[fast_top - 1].callee_fp == fp {
-                                                    fast_top = fast_top - 1
-                                                }
-                                                fp = prev
-                                                at = call_pc
-                                                raising = true
-                                                raise_term = res == word.Term
-                                                raise_fallback = false
-                                                continue
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            if !did_osr {
-                                at = osr_pc
-                                continue
-                            }
-                        } else if e4.action == ray_gen.E4ActionEnvExit {
-                            env.s.agent_cx.code = caller.code
-                            resume := runtime.PerformEnvExit(env, e4.call_fp, e4.thrown)
-                            if resume.fp == runtime.SuspendReturnFp {
-                                Leave(mut *env.s.agent_cx, &caller)
-                                return resume.raise
-                            }
-                            fp = resume.fp
-                            at = resume.pc
-                            if word.IsSentinel(resume.raise) {
-                                raising = true
-                                raise_term = resume.raise == word.Term
-                                raise_fallback = rt.IsFallback(resume.raise)
-                            } else {
-                                runtime.SafepointIfDue(env)
-                                if (env.s.agent_cx.flags & cx.FlagIntegrity) != 0 {
+                                polled := EntryPoll(mut hp, &*env.vs, &env.interrupt_hooks, fp, at)
+                                if word.IsSentinel(polled) {
                                     raising = true
-                                    raise_term = true
+                                    raise_term = polled == word.Term
                                     raise_fallback = false
-                                } else if stdrt.Unlikely(env.pk.Pending()) {
-                                    var hp := roots.Heap.NewRunning(mut *env.s.agent_cx, env.pk, &*env.code) else {
-                                        Leave(mut *env.s.agent_cx, &caller)
-                                        return runtime.InternalIn(env)
-                                    }
-                                    polled := EntryPoll(mut hp, &*env.vs, &env.interrupt_hooks, fp, at)
-                                    if word.IsSentinel(polled) {
-                                        raising = true
-                                        raise_term = polled == word.Term
-                                        raise_fallback = false
-                                    } else {
-                                        runtime.SafepointIfDue(env)
-                                    }
+                                } else {
+                                    runtime.SafepointIfDue(env)
                                 }
                             }
-                            continue
-                        } else {
-                            fp = e4.call_fp
-                            thrown = some(e4.thrown)
                         }
-                    } else if res >= rt.Fallback {
-                        fp = e4.call_fp
-                        thrown = some(e4.thrown)
+                        continue
                     } else {
                         fp = e4.call_fp
+                        thrown = some(e4.thrown)
                     }
+                } else if res >= rt.Fallback {
+                    fp = e4.call_fp
+                    thrown = some(e4.thrown)
+                } else {
+                    fp = e4.call_fp
                 }
+            } else {
+                env.s.agent_cx.lumen_pc = at
+                thrown = some(at)
             }
         }
         if res < rt.Fallback {
@@ -436,9 +275,9 @@ export RunInEnv(env: mut runtime.Env, base: u64, pc: u32): word.Value {
                 Leave(mut *env.s.agent_cx, &caller)
                 return res
             }
-            if fast_top > 0 && fast_rets[fast_top - 1].callee_fp == fp {
+            if fast_top > 0 && cache.returns[fast_top - 1].callee_fp == fp {
                 fast_top = fast_top - 1
-                fr_ent := fast_rets[fast_top]
+                fr_ent := cache.returns[fast_top]
                 env.vs.WriteReg(prev, fr_ent.dest_reg, res)
                 e4.loop_limit = fr_ent.caller_loop_limit
                 fp = prev
@@ -471,7 +310,7 @@ export RunInEnv(env: mut runtime.Env, base: u64, pc: u32): word.Value {
             Leave(mut *env.s.agent_cx, &caller)
             return if term { word.Term } else { word.Exc }
         }
-        for fast_top > 0 && fast_rets[fast_top - 1].callee_fp > to.fp {
+        for fast_top > 0 && cache.returns[fast_top - 1].callee_fp > to.fp {
             fast_top = fast_top - 1
         }
         fp = to.fp

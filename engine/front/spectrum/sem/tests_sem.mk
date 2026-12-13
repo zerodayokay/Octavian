@@ -9,7 +9,7 @@
 
 test "Sem records cases, enforces X1, X2, X8, X12, X14, operand types, and looks up RtEffects" (sys: &System) {
     Assert(Layer() == 1)
-    Assert(RtEffects.Len() == 184)
+    Assert(RtEffects.Len() == 194)
     Assert(LookupRtEffects("GenericAdd").IsSome())
     Assert(LookupRtEffects("GenericTypeOf").IsSome())
     Assert(LookupRtEffects("GenericNot").IsSome())

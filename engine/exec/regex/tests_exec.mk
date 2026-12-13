@@ -163,3 +163,30 @@ test "the prefilters scan in windows of 65,536 bytes, one step each, counting un
         Assert(run.StepCount() >= Cast[u64](windows))
     }
 }
+
+test "anchored trial matches preserve offsets, priority and interrupts" (sys: &System) {
+    a := sys.arena
+    p := try CompileParsed(a, &try ParseText(a, "^(a|ab)b$", ""), false)
+    var caps: [4]u32 = [0; 4]
+    var h := StopHost(b: "ab".AsBytes(), polls: 0, after: 1)
+    hit := try TryPriority(&p, mut h, mut caps[..])
+    Assert((hit else { false }) && caps[0] == 0 && caps[1] == 2 && caps[2] == 0 && caps[3] == 1)
+    var alt := StopHost(b: "abb".AsBytes(), polls: 0, after: 1)
+    retry := try TryPriority(&p, mut alt, mut caps[..])
+    Assert(!retry.IsSome())
+    q := try CompileParsed(a, &try ParseText(a, "^x[^!]*$", "u"), false)
+    input := try Run(a, "😀é", 10000, "")
+    var long := StopHost(b: input, polls: 0, after: 1)
+    miss := try TryPriority(&q, mut long, mut caps[..2])
+    Assert(!(miss else { true }))
+    r := try CompileParsed(a, &try ParseText(a, "^[^!]+$", "u"), false)
+    var stopped := false
+    _ = TryPriority(&r, mut long, mut caps[..2]) else {
+        stopped = true
+        none
+    }
+    Assert(stopped && long.polls == 1)
+    var all := StopHost(b: input, polls: 0, after: 100)
+    matched := try TryPriority(&r, mut all, mut caps[..2])
+    Assert((matched else { false }) && caps[1] == 30000 && all.polls > 1)
+}

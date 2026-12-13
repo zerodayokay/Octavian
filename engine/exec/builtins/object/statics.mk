@@ -48,19 +48,10 @@ export ObjectCreateIn(env: mut runtime.Env, t: &runtime.Temps, at: u64): word.Va
 
 // ECMA-262 10.1.14 GetPrototypeFromConstructor (sec-getprototypefromconstructor)
 // Steps 3 and 4.
-/// `constructor`'s `prototype` when it is an object (or the sentinel its Get threw), else none: the caller's
-/// intrinsic default (OCTAVIAN: GetFunctionRealm is the current realm until functions carry their own realm).
-export PrototypeFrom(env: mut runtime.Env, constructor: word.Value): ?word.Value {
-    if !word.IsObject(constructor) {
-        return none
-    }
-    // 3. Let proto be ? Get(constructor, "prototype").
-    p := runtime.GenericGetNamed(env, constructor, env.names.prototype)
-    // 4. If proto is not an Object, the realm's intrinsic.
-    if word.IsSentinel(p) || word.IsObject(p) {
-        return some(p)
-    }
-    return none
+/// A custom prototype or sentinel, or none to keep the active realm's default.
+export PrototypeFrom(env: mut runtime.Env, constructor: word.Value, fallback: realm.IntrinsicId): ?word.Value {
+    p := runtime.ConstructorPrototype(env, constructor, fallback)
+    return if word.IsUndefined(p) { none } else { some(p) }
 }
 
 /// A wrapper of primitive `prim` (ToObject's, Table 13) whose prototype is `new_target`'s `prototype` when that is an
@@ -81,7 +72,9 @@ const WrapCells: u64 = 2
 
 /// WrapperFromConstructor's steps over its temporaries `t`.
 WrapperIn(env: mut runtime.Env, t: &runtime.Temps): word.Value {
-    proto := PrototypeFrom(env, t.Load(&*env.vs, WrapProto))
+    prim := t.Load(&*env.vs, WrapPrim)
+    fallback := if word.IsNumber(prim) { realm.IntrinsicId.NumberProto } else if word.IsString(prim) { realm.IntrinsicId.StringProto } else { realm.IntrinsicId.BooleanProto }
+    proto := PrototypeFrom(env, t.Load(&*env.vs, WrapProto), fallback)
     has_proto := proto.IsSome()
     if p := proto {
         if word.IsSentinel(p) {
@@ -418,8 +411,29 @@ SetIntegrityLevelProxy(env: mut runtime.Env, obj: u32, l: Level): word.Value {
 /// Applies level `l` to object `obj`: True, False (when a Proxy `preventExtensions` trap returns false), or a sentinel.
 /// Ordinary objects take a single interned integrity edge; Proxies route through all 4 traps.
 export SetIntegrityLevel(env: mut runtime.Env, obj: u32, l: Level): word.Value {
-    if InstanceTypeOf(env, obj) == cell.InstanceProxy {
+    kind := InstanceTypeOf(env, obj)
+    if kind == cell.InstanceProxy {
         return SetIntegrityLevelProxy(env, obj, l)
+    }
+    if kind == cell.InstanceModuleNamespace {
+        // No module namespace descriptor can change. The exact no-op
+        // cases are already at the requested level, including empty modules.
+        var sc := env.scratch.Sub() else {
+            return runtime.InternalIn(env)
+        }
+        defer sc.Free()
+        return TestIntegrityLevel(env, &sc, obj, l)
+    }
+    if (ShapeFlags(env, obj) & shape.ShapeFlagIntegerIndexed) != 0 {
+        status := runtime.PreventExtensions(env, obj)
+        if status != word.True {
+            return status
+        }
+        // Index 0 is the first own key when there are any elements. Its
+        // descriptor rejects configurable:false. Preserve non-extensibility.
+        if runtime.IsValidIntegerIndex(&*env, obj, kind, 0.0) {
+            return runtime.ThrowIn(env, runtime.ErrorKind.TypeError, "Cannot redefine a TypedArray index")
+        }
     }
     var h := runtime.HeapOf(mut *env.s)
     // 6.b's defines make every index of a mapped arguments object non-writable, which unmaps it (10.4.4.2 step
@@ -499,6 +513,9 @@ export TestIntegrityLevel(env: mut runtime.Env, a: &Arena, obj: u32, l: Level): 
         return TestIntegrityLevelProxy(env, obj, l)
     }
     flags := ShapeFlags(env, obj)
+    if (flags & shape.ShapeFlagIntegerIndexed) != 0 && runtime.IsValidIntegerIndex(&*env, obj, InstanceTypeOf(env, obj), 0.0) {
+        return word.False
+    }
     if shape.IntegrityHolds(flags, EdgeOf(l)) {
         return word.True
     }

@@ -1,4 +1,5 @@
 import oct_heap.halo
+import oct_heap.trusted
 import oct_heap.word
 
 // The agent's strong pinned job roots (`L6-08`, generation-tagged handles `[B-9]`) and its `isolated(f)` identity cache
@@ -12,44 +13,52 @@ BumpPinGen(g: u32): u32 {
 
 /// Pins a JS value in `JobQueue.pinned_roots` (strong GC root) and returns its slot index (`L6-08`).
 export PinJobRoot(env: mut Env, val: word.Value): ?u32 {
-    t := ReserveTopWith(env, &[val]) else {
-        return none
-    }
-    defer Release(env, t)
-    v := t.Load(&*env.vs, 0)
-    young := halo.NamesNursery(&*env.s.bt, v)
+    var pins := PinWriter(jobs: mut *env.jobs, bt: &*env.s.bt, rem: mut *env.trusted_rem)
+    return pins.AddSlot(val)
+}
+
+/// A non-collecting writer for the agent's strong roots. Native metadata
+/// may grow, but no JS allocation, VM frame or script entry is possible.
+export view struct PinWriter {
+    export jobs: mut JobQueue
+    export bt: &trusted.BlockTable
+    export rem: mut halo.TrustedRemembered
+}
+
+PinWriter.AddSlot(mut self, v: word.Value): ?u32 {
+    young := halo.NamesNursery(&*self.bt, v)
     for {
-        free_idx := env.jobs.pinned_free.Pop() else { break }
+        free_idx := self.jobs.pinned_free.Pop() else { break }
         at := Cast[int](free_idx)
-        if at >= 0 && at < env.jobs.pinned_roots.Len() && at < env.jobs.pinned_active.Len() && at < env.jobs.pinned_gens.Len() && !env.jobs.pinned_active.Items()[at] {
-            env.jobs.pinned_roots.ItemsMut()[at] = v
-            env.jobs.pinned_active.ItemsMut()[at] = true
-            if env.jobs.pinned_gens.Items()[at] == 0 {
-                env.jobs.pinned_gens.ItemsMut()[at] = 1
+        if at >= 0 && at < self.jobs.pinned_roots.Len() && at < self.jobs.pinned_active.Len() && at < self.jobs.pinned_gens.Len() && !self.jobs.pinned_active.Items()[at] {
+            self.jobs.pinned_roots.ItemsMut()[at] = v
+            self.jobs.pinned_active.ItemsMut()[at] = true
+            if self.jobs.pinned_gens.Items()[at] == 0 {
+                self.jobs.pinned_gens.ItemsMut()[at] = 1
             }
             if young {
                 rem_i := if free_idx > halo.RootIndexMask { halo.RootIndexMask +% 1 } else { free_idx }
-                env.trusted_rem.Add(RangeAgentPinned, rem_i)
+                self.rem.Add(RangeAgentPinned, rem_i)
             }
             return some(free_idx)
         }
     }
-    idx := Trunc[u32](env.jobs.pinned_roots.Len())
-    env.jobs.pinned_roots.Push(v) else {
+    idx := Trunc[u32](self.jobs.pinned_roots.Len())
+    self.jobs.pinned_roots.Push(v) else {
         return none
     }
-    env.jobs.pinned_active.Push(true) else {
-        _ = env.jobs.pinned_roots.Pop()
+    self.jobs.pinned_active.Push(true) else {
+        _ = self.jobs.pinned_roots.Pop()
         return none
     }
-    env.jobs.pinned_gens.Push(1) else {
-        _ = env.jobs.pinned_active.Pop()
-        _ = env.jobs.pinned_roots.Pop()
+    self.jobs.pinned_gens.Push(1) else {
+        _ = self.jobs.pinned_active.Pop()
+        _ = self.jobs.pinned_roots.Pop()
         return none
     }
     if young {
         rem_i := if idx > halo.RootIndexMask { halo.RootIndexMask +% 1 } else { idx }
-        env.trusted_rem.Add(RangeAgentPinned, rem_i)
+        self.rem.Add(RangeAgentPinned, rem_i)
     }
     return some(idx)
 }
@@ -98,65 +107,78 @@ export UnpinJobRoot(env: mut Env, idx: u32) {
 /// Pins `val` in `JobQueue.pinned_roots` and returns a generation-tagged `u64` handle `(gen << 32) | idx` (`[B-9]`).
 /// Recycled slots advance their generation so stale/double-released handles across Mk or C-ABI FFI cannot corrupt live pins.
 export PinJobRootGen(env: mut Env, val: word.Value): ?u64 {
-    idx := PinJobRoot(env, val) else {
+    var pins := PinWriter(jobs: mut *env.jobs, bt: &*env.s.bt, rem: mut *env.trusted_rem)
+    return pins.Hold(0, val)
+}
+
+/// Replaces an existing pin, or creates one if the caller has no handle.
+/// An unchanged value already has the required remembered-set entry.
+export PinWriter.Hold(mut self, handle: u64, val: word.Value): ?u64 {
+    if handle != 0 {
+        if self.UpdateSlot(handle, val) {
+            return some(handle)
+        }
         return none
     }
-    at := Cast[int](idx)
-    slot_gen := if at < env.jobs.pinned_gens.Len() { env.jobs.pinned_gens.Items()[at] } else { u32(1) }
-    return some((u64(slot_gen) << 32) | u64(idx))
+    idx := self.AddSlot(val) else { return none }
+    return some((u64(self.jobs.pinned_gens.Items()[Cast[int](idx)]) << 32) | u64(idx))
 }
 
 /// Reads a generation-tagged pinned root handle `(gen << 32) | idx`, returning `undefined` on stale/invalid handle (`[B-9]`).
 export GetPinnedJobRootGen(env: &Env, handle: u64): word.Value {
-    slot_gen := Trunc[u32](handle >> 32)
-    idx := Trunc[u32](handle)
-    at := Cast[int](idx)
-    if slot_gen == 0 || at < 0 || at >= env.jobs.pinned_roots.Len() || at >= env.jobs.pinned_active.Len() || at >= env.jobs.pinned_gens.Len() {
-        return word.Undefined
-    }
-    if !env.jobs.pinned_active.Items()[at] || env.jobs.pinned_gens.Items()[at] != slot_gen {
-        return word.Undefined
-    }
+    at := env.jobs.LiveRootSlot(handle) else { return word.Undefined }
     return env.jobs.pinned_roots.Items()[at]
+}
+
+// A generation belongs to a particular occupancy of a slot, not to
+// its numeric index. Reads, writes and releases share this check.
+JobQueue.LiveRootSlot(&self, handle: u64): ?int {
+    generation := Trunc[u32](handle >> 32)
+    at := Cast[int](Trunc[u32](handle))
+    if generation == 0 || at < 0 || at >= self.pinned_roots.Len() || at >= self.pinned_active.Len() || at >= self.pinned_gens.Len() {
+        return none
+    }
+    if !self.pinned_active.Items()[at] || self.pinned_gens.Items()[at] != generation {
+        return none
+    }
+    return some(at)
 }
 
 /// Updates a generation-tagged pinned root handle `(gen << 32) | idx`; returns `false` without mutating on stale handle (`[B-9]`).
 export SetPinnedJobRootGen(env: mut Env, handle: u64, val: word.Value): bool {
-    t := ReserveTopWith(env, &[val]) else { return false }
-    defer Release(env, t)
-    slot_gen := Trunc[u32](handle >> 32)
+    var pins := PinWriter(jobs: mut *env.jobs, bt: &*env.s.bt, rem: mut *env.trusted_rem)
+    return pins.UpdateSlot(handle, val)
+}
+
+PinWriter.UpdateSlot(mut self, handle: u64, v: word.Value): bool {
+    at := self.jobs.LiveRootSlot(handle) else { return false }
     idx := Trunc[u32](handle)
-    at := Cast[int](idx)
-    if slot_gen == 0 || at < 0 || at >= env.jobs.pinned_roots.Len() || at >= env.jobs.pinned_active.Len() || at >= env.jobs.pinned_gens.Len() {
-        return false
+    if self.jobs.pinned_roots.Items()[at] == v {
+        return true
     }
-    if !env.jobs.pinned_active.Items()[at] || env.jobs.pinned_gens.Items()[at] != slot_gen {
-        return false
-    }
-    v := t.Load(&*env.vs, 0)
-    env.jobs.pinned_roots.ItemsMut()[at] = v
-    if halo.NamesNursery(&*env.s.bt, v) {
+    self.jobs.pinned_roots.ItemsMut()[at] = v
+    if halo.NamesNursery(&*self.bt, v) {
         rem_i := if idx > halo.RootIndexMask { halo.RootIndexMask +% 1 } else { idx }
-        env.trusted_rem.Add(RangeAgentPinned, rem_i)
+        self.rem.Add(RangeAgentPinned, rem_i)
     }
     return true
 }
 
 /// Unpins a generation-tagged pinned root handle `(gen << 32) | idx`, bumping its slot generation; stale/double unpin is a safe no-op (`[B-9]`).
 export UnpinJobRootGen(env: mut Env, handle: u64): bool {
-    slot_gen := Trunc[u32](handle >> 32)
+    var pins := PinWriter(jobs: mut *env.jobs, bt: &*env.s.bt, rem: mut *env.trusted_rem)
+    return pins.DropPin(handle)
+}
+
+/// Releases only a live pin with exactly the supplied generation.
+export PinWriter.DropPin(mut self, handle: u64): bool {
+    at := self.jobs.LiveRootSlot(handle) else { return false }
     idx := Trunc[u32](handle)
-    at := Cast[int](idx)
-    if slot_gen == 0 || at < 0 || at >= env.jobs.pinned_roots.Len() || at >= env.jobs.pinned_active.Len() || at >= env.jobs.pinned_gens.Len() {
-        return false
-    }
-    if !env.jobs.pinned_active.Items()[at] || env.jobs.pinned_gens.Items()[at] != slot_gen {
-        return false
-    }
-    env.jobs.pinned_roots.ItemsMut()[at] = word.Undefined
-    env.jobs.pinned_active.ItemsMut()[at] = false
-    env.jobs.pinned_gens.ItemsMut()[at] = BumpPinGen(slot_gen)
-    env.jobs.pinned_free.Push(idx) else {}
+    slot_gen := Trunc[u32](handle >> 32)
+    self.jobs.pinned_roots.ItemsMut()[at] = word.Undefined
+    self.jobs.pinned_active.ItemsMut()[at] = false
+    self.jobs.pinned_gens.ItemsMut()[at] = BumpPinGen(slot_gen)
+    self.jobs.pinned_free.Push(idx) else {}
     return true
 }
 

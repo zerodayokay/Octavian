@@ -248,7 +248,7 @@ view struct SharedCaptureSink {
 }
 
 impl lumen.RecordSink for SharedCaptureSink {
-    Make(mut self, rec: &lumen.CodeRecord): lumen.LumenError!u32 {
+    Make(mut self, rec: &lumen.CodeRecord, body_id: u32): lumen.LumenError!u32 {
         img := try lumen.WriteImage(self.a, rec)
         self.imgs.Push(img) else {
             fail OutOfMemory
@@ -286,12 +286,7 @@ BodyPerformSharedStructOps(env: mut Env, fx: &Fixture, ck: mut string.Checks): v
         _ = saved_ct.FreeImages(&pool)
         saved_ct.ReleaseWithVerifyCap(cap2)
     }
-    var sink := ScriptSink(
-        inner: lumen.TrustedSink(code_table: mut saved_ct, store: &pool, a: fx.a),
-        made: List[u32].New(fx.a),
-        cap_end: List[u32].New(fx.a),
-        caps: List[lumen.CaptureDesc].New(fx.a),
-    )
+    var sink := ScriptSink.New(lumen.TrustedSink(code_table: mut saved_ct, store: &pool, a: fx.a))
     fn_idx := lumen.GenerateScriptWith(fx.a, &unit, mut sink, &map) else {
         ck.That(false)
         return

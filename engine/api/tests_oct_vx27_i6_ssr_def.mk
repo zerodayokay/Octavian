@@ -122,20 +122,19 @@ I6Load(
     ctx: u64,
     env: mut runtime.Env,
     module_id: u32,
-    out_source: mut List[u8],
-    out_kind: mut u8,
+    payload: mut HostModuleSource,
 ): HostModuleStatus {
     _ = host
     _ = env
     if module_id == I6ModIdRuntime {
-        *out_kind = HostModuleKindJs
+        payload.kind = HostModuleKind.Js
         src := if ctx == I6CtxDefRuntime { I6RuntimeDefSrc } else { I6RuntimePlainSrc }
-        out_source.Extend(src.AsBytes()) else { return HostModuleStatus.Unsupported }
+        payload.bytes.Extend(src.AsBytes()) else { return HostModuleStatus.Unsupported }
         return HostModuleStatus.Ok
     }
     if module_id == I6ModIdCard {
-        *out_kind = HostModuleKindTsx
-        out_source.Extend(I6CardTsxSrc.AsBytes()) else { return HostModuleStatus.Unsupported }
+        payload.kind = HostModuleKind.Tsx
+        payload.bytes.Extend(I6CardTsxSrc.AsBytes()) else { return HostModuleStatus.Unsupported }
         return HostModuleStatus.Ok
     }
     return HostModuleStatus.Unsupported
@@ -247,7 +246,7 @@ I6Body(w: mut Inside, p: &Wave0Probe, defs: bool) {
         return
     }
     p.Check(got.ssr_template_lowering && got.ssr_template_defs == defs)
-    _ = w.EvalModule("entry.ts", I6EntrySrc) else {
+    _ = w.EvalModule("entry.ts", I6EntrySrc, 0) else {
         p.Check(false)
         return
     }

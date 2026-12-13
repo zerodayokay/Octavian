@@ -126,12 +126,12 @@ Verifier.ScanCode(mut self, rec: &lumen.CodeRecord, limits: &Limits): VerifyErro
         try self.CheckPlacement(rec, &ins, row)
         try self.CheckOperands(rec, limits, &ins, row)
         next := pc + int(ins.len)
-        if ins.op == ops.Op.Yield || ins.op == ops.Op.Await {
+        if ins.op == ops.Op.Yield || ins.op == ops.Op.YieldResult || ins.op == ops.Op.Await {
             try self.seen_suspends.Push(SeenSuspend(
                 pc: ins.pc,
                 next_pc: Trunc[u32](next),
                 index: Trunc[u32](ins.operands[2].val),
-                is_yield: ins.op == ops.Op.Yield,
+                is_yield: ins.op != ops.Op.Await,
             ))
         }
         // The instruction after a branch or a terminator starts a block (LV13, LV14).
@@ -187,20 +187,29 @@ Verifier.CheckPlacement(mut self, rec: &lumen.CodeRecord, ins: &lumen.DecodedIns
             }
         }
         // GetSuper and SetSuper only with a home object.
-        ops.Op.GetSuper | ops.Op.SetSuper | ops.Op.GetSuperKeyed | ops.Op.SetSuperKeyed {
+        ops.Op.LdSuperBase | ops.Op.GetSuper | ops.Op.SetSuper | ops.Op.GetSuperKeyed | ops.Op.SetSuperKeyed {
             rec.flags & lumen.FlagNeedsHomeObject != 0
         }
-        // Dynamic scope pushes only in sloppy code with a DynEnv chain.
-        ops.Op.PushWith | ops.Op.PushEvalScope | ops.Op.PushStaticScope {
+        // Only sloppy code may introduce a with or a variable environment.
+        ops.Op.PushWith | ops.Op.PushEvalScope {
             !self.strict && rec.flags & lumen.FlagUsesDynEnv != 0 && rec.flags & lumen.FlagIsolated == 0
+        }
+        ops.Op.InitEvalFunction {
+            !self.strict && rec.kind == lumen.FunctionKind.Eval && rec.flags & lumen.FlagUsesDynEnv != 0 &&
+                rec.flags & lumen.FlagIsolated == 0 && ins.operands[0].val == 1
         }
         // Dynamic name lookups/stores allowed whenever the body captures or owns a DynEnv chain,
         // including strict functions/classes lexically nested inside a sloppy `with` (O05A/O05B).
-        ops.Op.LdName | ops.Op.TypeOfName | ops.Op.DeleteName | ops.Op.StName {
+        ops.Op.LdName | ops.Op.TypeOfName | ops.Op.DeleteName | ops.Op.StName |
+            ops.Op.ResolveName | ops.Op.LdResolvedName | ops.Op.StResolvedName | ops.Op.WithBaseObject | ops.Op.PushStaticScope {
             rec.flags & lumen.FlagUsesDynEnv != 0 && rec.flags & lumen.FlagIsolated == 0
         }
         // An isolated function must not perform direct module-env accesses, dynamic import, or super accesses.
-        ops.Op.LdModuleVar | ops.Op.StModuleVar | ops.Op.ImportMeta | ops.Op.DynamicImport | ops.Op.SuperCall | ops.Op.SuperCallSpread {
+        ops.Op.LdSuperConstructor | ops.Op.SuperCall | ops.Op.SuperCallSpread {
+            rec.flags & lumen.FlagIsolated == 0 && (rec.kind == lumen.FunctionKind.DerivedCtor || rec.flags & lumen.FlagEvalSuperCall != 0)
+        }
+        ops.Op.BindThis { rec.kind == lumen.FunctionKind.DerivedCtor }
+        ops.Op.LdModuleVar | ops.Op.StModuleVar | ops.Op.ModuleBody | ops.Op.ImportMeta | ops.Op.DynamicImport {
             rec.flags & lumen.FlagIsolated == 0
         }
         _ { true }
@@ -364,7 +373,7 @@ IndexBound(rec: &lumen.CodeRecord, limits: &Limits, op: ops.Op): i64 {
         ops.Op.CallRuntime { i64(limits.runtime_fns) }
         ops.Op.LdModuleVar | ops.Op.StModuleVar { i64(limits.module_vars) }
         ops.Op.ThrowConstAssign | ops.Op.ThrowTypeError | ops.Op.ThrowReferenceError { i64(limits.messages) }
-        ops.Op.Yield | ops.Op.Await { i64(rec.suspends.Len()) }
+        ops.Op.Yield | ops.Op.YieldResult | ops.Op.Await { i64(rec.suspends.Len()) }
         _ { 0 }
     }
 }

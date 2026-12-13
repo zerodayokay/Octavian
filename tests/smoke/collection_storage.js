@@ -54,4 +54,39 @@ for (const key of [null, 1, undefined, Symbol.for("registered"), "x"]) {
     check(!wm.has(key) && !ws.has(key));
     check(!wm.delete(key) && !ws.delete(key) && wm.get(key) === undefined);
 }
+// Exercise the retained table, including live cursors and non-numeric
+// contents. Reading an absent object must not create an identity hash.
+const ids = [undefined, null, false, true, 1n, 12.5, NaN, -0, 2 ** 40,
+    Symbol("fresh"), Symbol.for("existing"), frozen, "text", "same".repeat(8)];
+for (let pass = 0; pass < 9; ++pass) {
+    map.clear();
+    set.clear();
+    for (const id of ids) {
+        const record = {pass, id};
+        check(map.set(id, record) === map && set.add(id) === set);
+    }
+    for (let n = 1; n < 300; ++n) {
+        map.set(n, n + pass);
+        set.add(n);
+    }
+    const values = map.values(), members = set.values();
+    check(values.next().value.pass === pass && !members.next().done);
+    check(map.get(0).pass === pass && map.get(-0) === map.get(+0));
+    check(map.get(NaN).pass === pass && set.has(NaN));
+    check(map.get(1) === 1 + pass && map.get(1n).id === 1n);
+    check(set.size === ids.length + 299 && map.size === set.size);
+    for (const id of ids) {
+        check(map.has(id) && set.has(id));
+        map.set(id, {pass: pass + 1});
+    }
+    $262.gc();
+    for (const id of ids) check(map.get(id).pass === pass + 1);
+    for (let n = 1; n < 300; n += 3) check(map.delete(n) && set.delete(n));
+    map.clear();
+    set.clear();
+    map.set(-1, pass);
+    set.add(-1);
+    check(values.next().value === pass && members.next().value === -1);
+    check(values.next().done && members.next().done);
+}
 print("collections ok");

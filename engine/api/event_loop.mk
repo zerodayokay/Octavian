@@ -1,11 +1,12 @@
 // Why: hosts integrating external event loops need microtask hooks, AsyncContext propagation, and pre-entry hook lifetimes.
-// What: HostEventLoopHooks, EnterHooks, NoEnterHooks, Cluster.EnterWithHooks, and Inside.{SetHostEventLoopHooks, DrainMicrotasks, HasPendingMicrotasks, PendingMicrotaskCount, WakeEventLoop, SnapshotAsyncContext, EnterAsyncContext, LeaveAsyncContext}.
+// What: HostEventLoopHooks, EnterHooks, NoEnterHooks, Cluster.EnterWithHooks, and Inside.{SetHostEventLoopHooks, HasPendingMicrotasks, PendingMicrotaskCount, WakeEventLoop, SnapshotAsyncContext, EnterAsyncContext, LeaveAsyncContext}.
 // How: passes EnterHooks before Cluster.Enter so dyn.SharedRef host handles outlive Inside without borrow conflicts.
 
 import oct_exec.runtime
 import oct_heap.trusted
 import oct_object.realm
 import oct_platform.native
+import oct_platform.vm
 import std.dyn
 
 /// Nanoseconds per millisecond for watchdog timeout deadline conversion.
@@ -32,11 +33,6 @@ export const NoEnterHooks: EnterHooks = EnterHooks(
     buffer_host: none,
 )
 
-/// Returns an empty `EnterHooks` bundle.
-export EnterHooks.None(): EnterHooks {
-    return NoEnterHooks
-}
-
 /// Enters the cluster's agent with pre-installed `EnterHooks` (event loop, module loader, CSP, promise rejection tracker),
 /// ensuring all `dyn.SharedRef` host loans strictly outlive `Inside` cleanly.
 export Cluster.EnterWithHooks[C](
@@ -48,11 +44,7 @@ export Cluster.EnterWithHooks[C](
     ctx: mut C,
     body: InsideBody[C],
 ): EnterError!trusted.LeakCensus {
-    var blk := try trusted.AgentBlock.NewUnpublished()
-    defer {
-        _ = blk.Free()
-    }
-    return try self.EnterWithBlockAndHooks(e, a, SecretOf(seed), none, hooks, mut blk, ctx, body)
+    return try self.EnterWithReplay(e, a, seed, hooks, none, ctx, body)
 }
 
 /// Enters the cluster's agent with both pre-installed `EnterHooks` and deterministic `ReplayHooks`,
@@ -74,10 +66,9 @@ export Cluster.EnterWithReplay[C](
     return try self.EnterWithBlockAndReplay(e, a, SecretOf(seed), none, hooks, replay, mut blk, ctx, body)
 }
 
-/// Enters the cluster's agent with both pre-installed `EnterHooks` and a watchdog-enforced hard timeout in milliseconds
-/// (`--timeout`, `CT11`, `O08`, `O13`). Combines `EnterWithHooks` and `EnterWithTimeout`: registers a live slot in the
-/// cluster's `AgentRegistry`, arms `slot.SetDeadlines(now + timeout_ms, 0)`, wakes the watchdog carrier, and runs `body`.
-/// When `timeout_ms == 0`, behaves identically to `EnterWithHooks`.
+/// Enters with host callbacks and a hard deadline. A zero timeout leaves the
+/// watchdog disarmed. A nonzero timeout requires a live registry slot, so an
+/// exhausted registry cannot silently turn a bounded run into an unbounded one.
 export Cluster.EnterWithHooksAndTimeout[C](
     mut self,
     e: &Engine,
@@ -91,16 +82,12 @@ export Cluster.EnterWithHooksAndTimeout[C](
     if timeout_ms == 0 {
         return try self.EnterWithHooks(e, a, seed, hooks, ctx, body)
     }
-    reg := e.RegistryOf(self.c_id) else {
-        return try self.EnterWithHooks(e, a, seed, hooks, ctx, body)
-    }
-    claim := reg.SpawnSlot(true, false) else {
-        return try self.EnterWithHooks(e, a, seed, hooks, ctx, body)
-    }
+    reg := e.RegistryOf(self.c_id) else { fail vm.Unsupported }
+    claim := reg.SpawnSlot(true, false) else { fail vm.Unsupported }
     aid := reg.IdOf(&claim)
     slot := reg.Slot(aid.slot) else {
         _ = claim.Abandon()
-        return try self.EnterWithHooks(e, a, seed, hooks, ctx, body)
+        fail vm.Unsupported
     }
     var blk := trusted.AgentBlock.New(claim)
     defer {
@@ -111,9 +98,8 @@ export Cluster.EnterWithHooksAndTimeout[C](
         _ = slot.MarkReaped()
         e.reg_host.NotifyReaped()
     }
-    _ = slot.SetStartingToIdle()
     now := native.MonotonicNowNs()
-    _ = slot.SetRunning(now)
+    if !slot.SetStartingToIdle() || !slot.SetRunning(now) { fail vm.Unsupported }
     slot.SetDeadlines(now +% (u64(timeout_ms) *% WatchdogNsPerMs), 0)
     e.Watchdog().Signal()
     return try self.EnterWithBlockAndHooks(e, a, SecretOf(seed), none, hooks, mut blk, ctx, body)
@@ -122,14 +108,6 @@ export Cluster.EnterWithHooksAndTimeout[C](
 /// Installs or clears `HostEventLoopHooks` on an entered agent.
 export Inside.SetHostEventLoopHooks(mut self, hooks: ?runtime.HostEventLoopHooks into self) {
     self.env.host_event_loop = hooks
-}
-
-/// Explicit microtask checkpoint (`Inside.DrainMicrotasks`): drains all pending microtasks (preserving
-/// snapshotted `AsyncContext` tokens across reactions and honoring any host `drain_microtasks` hook) and polls
-/// external `ArrayBuffer` finalizers.
-export Inside.DrainMicrotasks(mut self): EvalError!void {
-    try runtime.DrainJobs(mut self.env)
-    _ = self.PollBufferFinalizers()
 }
 
 /// Returns `true` when at least one microtask is waiting in the agent's job queue.

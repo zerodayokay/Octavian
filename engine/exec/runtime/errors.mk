@@ -1,10 +1,10 @@
-import oct_heap.cx
 // Why: JS exceptions thrown by runtime operations need real Error objects with the
 // current realm's %NativeError.prototype% and own `message` property.
 // What: MaterializePendingError, NewError, ThrowIn, and ThrowNamed.
 // How: allocates an Error cell with its prototype and message string, upgrades placeholder
 // sentinels via MaterializePendingError, and falls back to placeholders on OOM.
 
+import oct_heap.cx
 import oct_heap.word
 import oct_object.cell
 import oct_object.closure
@@ -12,10 +12,6 @@ import oct_object.elements
 import oct_object.realm
 import oct_object.shape
 import oct_platform.vm
-
-/// The words of an Error cell after its header: [[ErrorData]]'s raw word, then its value word (cell.mk's Error row).
-const OffErrorData: u64 = 16
-const OffErrorValue: u64 = 24
 
 /// The attributes of an Error's `message`: writable, configurable, not enumerable (CreateNonEnumerableDataPropertyOrThrow).
 const MessageAttrs: u8 = shape.AttrWritable | shape.AttrConfigurable
@@ -57,8 +53,7 @@ export MaterializePendingError(env: mut Env) {
 
 // ECMA-262 20.5.6.1.1 _NativeError_ (sec-nativeerror)
 /// The Error object of `kind` with `message`, in the environment's current realm (CT12.1): its shape is the realm
-/// subspace's interned Error shape with one `message` slot (S9, S11), so a throw allocates the object and its message
-/// string and nothing else; none for `ErrorKind.Internal`.
+/// subspace's interned Error shape with one `message` slot (S9, S11), and the frames are captured before unwinding.
 export NewError(env: mut Env, kind: ErrorKind, message: []u8): vm.Error!?word.Value {
     proto := ErrorProto(kind) else {
         return none
@@ -80,6 +75,7 @@ export NewError(env: mut Env, kind: ErrorKind, message: []u8): vm.Error!?word.Va
     if !h.StoreRaw64(o.idx, o.size, OffErrorData, 0) || !h.InitValue(o.idx, o.size, OffErrorValue, word.Undefined) {
         fail vm.RangeError
     }
+    try CaptureErrorFrames(env, o.idx, none)
     // 4. Perform ? InstallErrorCause(O, options): the helpers pass no options. 5. Return O.
     return some(word.EncodeObjectUnchecked(o.idx))
 }
@@ -110,7 +106,7 @@ ThrowBytes(env: mut Env, kind: ErrorKind, message: []u8): word.Value {
 const NameBytesMax: int = 200
 
 /// Throws an error of `kind` whose message is atom `name`'s text followed by `suffix` ("x is not defined"): the bytes
-/// are joined in a stack buffer, so the throw still allocates only the Error object and its message.
+/// are joined in a stack buffer, without allocating an intermediate JS string.
 export ThrowNamed(env: mut Env, kind: ErrorKind, name: u32, suffix: str): word.Value {
     var buf: [256]u8 = [0; 256]
     cl := env.s.Cells()

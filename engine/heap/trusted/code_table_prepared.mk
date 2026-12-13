@@ -338,7 +338,7 @@ PreparedAdapterAddr(st: &CodeLockState, kind: u8): u64 {
 // Keep the table and its own guard together, including during future map/native composition.
 linear view struct PreparedCodeWriter {
     code: &CodeTable
-    // lock code
+    // lock cluster's code lock
     guard: atomic.SpinGuard[CodeLockState]
 }
 
