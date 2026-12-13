@@ -329,8 +329,10 @@ jobs:
           .\oct_fuzzdrive.exe replay
           .\oct_protosim.exe sim
 
+      # All three smoke configurations use development binaries. Numeric
+      # conversion tests can take over 20 seconds on shared runners.
       - name: Run smoke suite
-        run: python -I -X utf8 tests/smoke/run.py ./octavian.exe
+        run: python -I -X utf8 tests/smoke/run.py ./octavian.exe --timeout=90
 
       - name: Run checked Ray smoke suite
         run: python -I -X utf8 tests/smoke/run.py ./octavian_check.exe --config=ray --timeout=90
@@ -430,8 +432,10 @@ jobs:
           ./oct_fuzzdrive check
           ./oct_fuzzdrive replay
 
+      # All three smoke configurations use development binaries. Numeric
+      # conversion tests can take over 20 seconds on shared runners.
       - name: Run smoke suite
-        run: python3 -I -X utf8 tests/smoke/run.py ./octavian
+        run: python3 -I -X utf8 tests/smoke/run.py ./octavian --timeout=90
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
