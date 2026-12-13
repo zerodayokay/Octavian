@@ -8,7 +8,7 @@ A tag selects the exact source, version and release notes. A tagged build create
 2. Check [MK_VERSION](../MK_VERSION) against both compiler bundles. When changing that pin, regenerate the shell stamp with `oct_ci stamp`. Check `octavian --version` on both platforms.
 3. Write a `## <version>` section at the top of [CHANGELOG.md](../CHANGELOG.md). The workflow copies its body into the release. Call out changes to the C ABI, Mk API, snapshots, cached code and shell behavior.
 4. Update the [installation instructions](./install.md), README links, [language results](./conformance.md) and [measurements](./changes.md) using the same source. Keep the raw samples, compiler flags and peer versions.
-5. Run the [build and test checks](./building.md#before-merging) and `npm run check` in `website/`. Merge into `main` and wait for CI and the manual deployment to pass on that commit.
+5. Run the [build and test checks](./building.md#before-merging) and `npm run check` in `doc/`. Merge into `main` and wait for CI and the manual deployment to pass on that commit.
 
 ## Tag the tested commit
 

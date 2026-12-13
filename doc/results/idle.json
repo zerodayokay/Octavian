@@ -1,0 +1,195 @@
+{
+  "start_utc": "2026-12-12T23:11:56Z",
+  "system": "Windows 11 Pro 10.0.26300",
+  "cpu": "AMD Ryzen 7 9800X3D",
+  "cores": 8,
+  "logical_processors": 16,
+  "installed_bytes": 68719476736,
+  "power_plan": "High performance",
+  "powershell": "7.7.0",
+  "python": "3.13.17",
+  "pre_seconds": 0.75,
+  "limit_pct": 5.0,
+  "windows": [
+    {
+      "busy_pct": 1.6883,
+      "waiting_pct": [
+        9.269
+      ]
+    },
+    {
+      "busy_pct": 0.2604,
+      "waiting_pct": []
+    },
+    {
+      "busy_pct": 3.886,
+      "waiting_pct": []
+    },
+    {
+      "busy_pct": 4.6997,
+      "waiting_pct": []
+    },
+    {
+      "busy_pct": 1.4323,
+      "waiting_pct": []
+    },
+    {
+      "busy_pct": 3.9062,
+      "waiting_pct": []
+    },
+    {
+      "busy_pct": 4.3025,
+      "waiting_pct": []
+    },
+    {
+      "busy_pct": 1.1704,
+      "waiting_pct": []
+    },
+    {
+      "busy_pct": 0.9115,
+      "waiting_pct": []
+    },
+    {
+      "busy_pct": 0.5215,
+      "waiting_pct": []
+    },
+    {
+      "busy_pct": 1.6927,
+      "waiting_pct": []
+    },
+    {
+      "busy_pct": 0.3896,
+      "waiting_pct": []
+    },
+    {
+      "busy_pct": 2.611,
+      "waiting_pct": [
+        12.924
+      ]
+    },
+    {
+      "busy_pct": 0.7812,
+      "waiting_pct": []
+    },
+    {
+      "busy_pct": 0.3911,
+      "waiting_pct": []
+    },
+    {
+      "busy_pct": 0.5109,
+      "waiting_pct": []
+    },
+    {
+      "busy_pct": 0.1302,
+      "waiting_pct": []
+    },
+    {
+      "busy_pct": 0.3841,
+      "waiting_pct": [
+        5.695,
+        5.208
+      ]
+    },
+    {
+      "busy_pct": 0.7812,
+      "waiting_pct": []
+    },
+    {
+      "busy_pct": 0.651,
+      "waiting_pct": []
+    },
+    {
+      "busy_pct": 0.7782,
+      "waiting_pct": [
+        7.294
+      ]
+    },
+    {
+      "busy_pct": 4.8177,
+      "waiting_pct": [
+        12.965
+      ]
+    },
+    {
+      "busy_pct": 0.0,
+      "waiting_pct": []
+    },
+    {
+      "busy_pct": 2.7851,
+      "waiting_pct": []
+    },
+    {
+      "busy_pct": 0.3836,
+      "waiting_pct": []
+    },
+    {
+      "busy_pct": 0.651,
+      "waiting_pct": []
+    },
+    {
+      "busy_pct": 0.7812,
+      "waiting_pct": []
+    },
+    {
+      "busy_pct": 4.8906,
+      "waiting_pct": [
+        6.887
+      ]
+    },
+    {
+      "busy_pct": 1.4249,
+      "waiting_pct": []
+    },
+    {
+      "busy_pct": 0.0,
+      "waiting_pct": []
+    },
+    {
+      "busy_pct": 0.0,
+      "waiting_pct": []
+    },
+    {
+      "busy_pct": 0.1302,
+      "waiting_pct": []
+    },
+    {
+      "busy_pct": 1.5625,
+      "waiting_pct": []
+    },
+    {
+      "busy_pct": 0.2604,
+      "waiting_pct": [
+        5.859
+      ]
+    },
+    {
+      "busy_pct": 0.0,
+      "waiting_pct": []
+    },
+    {
+      "busy_pct": 3.125,
+      "waiting_pct": [
+        5.202
+      ]
+    },
+    {
+      "busy_pct": 0.5202,
+      "waiting_pct": []
+    },
+    {
+      "busy_pct": 2.8646,
+      "waiting_pct": [
+        5.208
+      ]
+    },
+    {
+      "busy_pct": 1.043,
+      "waiting_pct": []
+    },
+    {
+      "busy_pct": 0.2554,
+      "waiting_pct": []
+    }
+  ],
+  "end_utc": "2026-12-12T23:12:34Z"
+}

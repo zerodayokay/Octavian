@@ -86,7 +86,9 @@ The [CI workflow](../.github/workflows/ci.yml) lists the platform-specific comma
 
 ## Edit the manual
 
-The published site reads Markdown from `doc/`. Write the detailed description there. Link to it from the project README when the change affects someone's first run. [The website directory](../website/README.md) contains the navigation, theme and local build instructions.
+The published site reads Markdown from `doc/`. Write the detailed description there. Link to it from the project README when the change affects someone's first run. The [site configuration](../doc/.vitepress/README.md) lives alongside the chapters.
+
+From `doc/`, use Node.js 22.12 or later and run `npm ci --ignore-scripts`. Use `npm run dev` while writing. Run `npm run check` to typecheck the theme, render the manual and verify links. Use `npm run preview` to inspect the production build at the printed address, including `/Octavian/`.
 
 The [example runner](../tests/docs/run.py) reads marked code blocks directly from this manual and the README. It checks the exit status and output, including intentional failures. To exercise both host examples, install a C11 compiler and run the following.
 

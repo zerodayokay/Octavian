@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { withBase } from 'vitepress'
-import portrait from '../../../doc/assets/octavian-logo.jpg'
+import portrait from '../../assets/octavian-logo.jpg'
 
 const version = __OCTAVIAN_VERSION__
 const command = "octavian -e 'print(6 * 7)'"

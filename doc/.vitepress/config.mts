@@ -1,12 +1,14 @@
-import { readFileSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { defineConfig } from 'vitepress'
 import { chapters } from './chapters.ts'
 import type { LanguageRegistration } from 'shiki'
 
-const mk: LanguageRegistration = JSON.parse(readFileSync('languages/mk/mk.tmLanguage.json', 'utf8'))
+const mk: LanguageRegistration = JSON.parse(readFileSync('.vitepress/languages/mk/mk.tmLanguage.json', 'utf8'))
 const repository = 'https://github.com/zerodayokay/Octavian'
+const manual = 'https://zerodayokay.github.io/Octavian/'
 const base = process.env.OCTAVIAN_BASE || '/Octavian/'
+const icon = { rel: 'icon', type: 'image/svg+xml', href: base + 'octavian.svg' }
 const source = readFileSync(resolve('../engine/api/version.mk'), 'utf8')
 const version = source.match(/^export const Version: str = "([^"]+)"$/m)?.[1]
 if (!version) throw new Error('Missing engine version')
@@ -17,26 +19,38 @@ export default defineConfig({
   title: 'Octavian',
   titleTemplate: ':title · Octavian',
   description: 'Run JavaScript, TypeScript and WebAssembly with Octavian. A manual for shell users, Mk and C embedders, and engine contributors.',
-  srcDir: '../doc',
   rewrites: { 'README.md': 'index.md' },
   base,
   cleanUrls: true,
+  sitemap: { hostname: manual },
+  transformHead({ page, pageData, siteData }) {
+    const slug = page.replace(/\.(?:md|html)$/, '')
+    if (slug === '404') return [['meta', { name: 'robots', content: 'noindex' }]]
+    const path = slug === 'index' ? '' : slug
+    const url = new URL(path, manual).href
+    return [
+      ['link', { rel: 'canonical', href: url }],
+      ['meta', { property: 'og:url', content: url }],
+      ['meta', { property: 'og:type', content: path ? 'article' : 'website' }],
+      ['meta', { property: 'og:title', content: path ? pageData.title + ' · Octavian' : 'Octavian' }],
+      ['meta', { property: 'og:description', content: pageData.description || siteData.description }],
+    ]
+  },
   useWebFonts: false,
   appearance: true,
   head: [
-    ['link', { rel: 'icon', type: 'image/svg+xml', href: base + 'octavian.svg' }],
+    ['link', icon],
     ['meta', { name: 'theme-color', content: '#171714' }],
     ['meta', { property: 'og:image', content: 'https://raw.githubusercontent.com/zerodayokay/Octavian/main/doc/assets/octavian-logo.jpg' }],
   ],
   vite: {
-    // Chapter files live beside website/, outside its node_modules tree.
-    resolve: {
-      alias: [
-        { find: /^vue$/, replacement: resolve('node_modules/vue/dist/vue.runtime.esm-bundler.js') },
-        { find: /^vue\/server-renderer$/, replacement: resolve('node_modules/vue/server-renderer/index.mjs') },
-      ],
-    },
     define: { __OCTAVIAN_VERSION__: JSON.stringify(version) },
+    // In dev the initial HTML arrives before the client's head tags.
+    plugins: [{
+      name: 'octavian-dev-icon',
+      apply: 'serve',
+      transformIndexHtml: () => [{ tag: 'link', attrs: icon }],
+    }],
   },
   markdown: {
     languages: [{ ...mk, name: 'mk', aliases: ['Mk'] }],
@@ -49,8 +63,12 @@ export default defineConfig({
       md.renderer.rules.link_open = (tokens, index, options, env, self) => {
         const token = tokens[index]
         const href = token.attrGet('href')
-        if (href?.startsWith('../')) token.attrSet('href', repository + '/blob/main/' + href.slice(3))
-        if (href?.endsWith('.jsonl') && !href.includes('://')) {
+        if (href?.startsWith('../')) {
+          const path = decodeURIComponent(href.split('#')[0])
+          const view = statSync(path).isDirectory() ? 'tree' : 'blob'
+          token.attrSet('href', repository + '/' + view + '/main/' + href.slice(3))
+        }
+        if (href?.startsWith('./results/')) {
           token.attrSet('href', repository + '/raw/main/doc/' + href.replace(/^\.\//, ''))
         }
         return render ? render(tokens, index, options, env, self) : self.renderToken(tokens, index, options)

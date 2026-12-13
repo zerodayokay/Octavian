@@ -5,14 +5,14 @@
   "license": "Apache-2.0",
   "type": "module",
   "engines": {
-    "node": ">=22"
+    "node": "^22.12.0 || >=24"
   },
   "scripts": {
     "dev": "vitepress dev --host 127.0.0.1",
     "build": "vitepress build",
     "preview": "vitepress preview --host 127.0.0.1",
     "typecheck": "vue-tsc --noEmit",
-    "check:links": "node scripts/check-links.mjs",
+    "check:links": "node .vitepress/scripts/check-links.mjs",
     "check": "npm run typecheck && npm run build && npm run check:links"
   },
   "devDependencies": {

@@ -2,10 +2,10 @@
 .toolchain/
 .cache/
 .tmp/
-/website/node_modules/
-/website/.vitepress/dist/
-/website/.vitepress/cache/
-/website/.vitepress/.temp/
+/doc/node_modules/
+/doc/.vitepress/dist/
+/doc/.vitepress/cache/
+/doc/.vitepress/.temp/
 /tests/bench/local-results.md
 /output/playwright/
 /.playwright-cli/

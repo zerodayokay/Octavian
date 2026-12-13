@@ -14,6 +14,7 @@ const files = new Set(readdirSync(dist, { recursive: true, withFileTypes: true }
   .filter(entry => entry.isFile())
   .map(entry => join(entry.parentPath, entry.name).slice(dist.length + 1).replaceAll('\\', '/')))
 const anchors = new Map()
+const canonicals = new Map()
 const links = []
 const errors = new Set()
 let checked = 0
@@ -25,6 +26,11 @@ function visit(node, file, ids) {
     ids.add(attrs.id)
   }
   if (node.tagName === 'img' && attrs.alt === undefined) errors.add(file + ' has an image without alt text')
+  if (node.tagName === 'link' && attrs.rel === 'canonical') {
+    if (canonicals.has(file)) errors.add(file + ' has more than one canonical URL')
+    canonicals.set(file, attrs.href)
+    return
+  }
   for (const url of [attrs.href, attrs.src]) {
     if (url && !url.startsWith('data:')) links.push({ file, url })
   }
@@ -38,14 +44,20 @@ for (const file of files) {
   anchors.set(file, ids)
 }
 
-for (const name of readdirSync('../doc').filter(path => path.endsWith('.md'))) {
+const sitemap = read(join(dist, 'sitemap.xml'))
+const pages = new Set([...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map(m => m[1]))
+for (const name of readdirSync('.').filter(path => path.endsWith('.md'))) {
   const html = name === 'README.md' ? 'index.html' : name.replace(/\.md$/, '.html')
   if (!anchors.has(html)) errors.add('Unpublished page ' + name)
+  const url = site.href + (html === 'index.html' ? '' : name.slice(0, -3))
+  if (canonicals.get(html) !== url) errors.add(html + ' should declare ' + url + ' as canonical')
+  if (!pages.delete(url)) errors.add('Missing sitemap entry for ' + url)
 }
+for (const url of pages) errors.add('Unexpected sitemap entry ' + url)
 
 const readme = read('../README.md')
 const version = read('../engine/api/version.mk').match(/^export const Version: str = "([^"]+)"$/m)?.[1]
-if (!version || !readme.includes('releases/tag/v' + version) || !read('../doc/install.md').includes('releases/tag/v' + version)) {
+if (!version || !readme.includes('releases/tag/v' + version) || !read('install.md').includes('releases/tag/v' + version)) {
   errors.add('README and installation instructions must point to the engine version')
 }
 for (const [, url] of readme.matchAll(/(?:href="|src="|\]\()([^\s")]+)/g)) {

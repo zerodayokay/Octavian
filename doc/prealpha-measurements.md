@@ -10,7 +10,7 @@ These are **provisional Windows measurements** of two Octavian builds on the sam
 - Baseline [ed23d7b9](https://github.com/zerodayokay/Octavian/commit/ed23d7b9b3cfac79f2ffe4397cc121d5f94f8d72) and candidate [4460bbf1](https://github.com/zerodayokay/Octavian/commit/4460bbf194d188b66c4342d2b69d680331d2d167) both used the shipping `--release` profile with default LTO settings, no explicit PGO profile, and the default runtime configuration.
 - The machine was shared with ongoing development. Use the results to identify which operations improved, and remeasure small changes on your own target hardware.
 - One unmeasured pair per case warmed filesystem caches. Each of the ten measured pairs alternated baseline-first and candidate-first. The [harness](https://github.com/zerodayokay/Octavian/blob/v0.5.1-prealpha.2/tests/bench/paired.py) checks exit status and exact stdout on every run and rejects stderr. It reads the Windows process high-water mark after exit. Peak working set includes the runtime and operating-system pages, so it cannot identify retained JS heap bytes.
-- The [raw samples](prealpha-samples.jsonl) list baseline then candidate. Each sample contains elapsed milliseconds and peak working set in bytes. Fixture names refer to the corresponding files in [tests/bench](../tests/bench).
+- The [raw samples](./results/prealpha-samples.jsonl) list baseline then candidate. Each sample contains elapsed milliseconds and peak working set in bytes. Fixture names refer to the corresponding files in [tests/bench](../tests/bench).
 
 ## Results
 

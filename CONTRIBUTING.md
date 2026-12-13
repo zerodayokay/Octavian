@@ -10,6 +10,6 @@ Start with [Build and test](https://zerodayokay.github.io/Octavian/building) and
 4. Update the corresponding page under [doc/](doc/README.md). Put user-visible changes in the [changelog](CHANGELOG.md). Register runnable guide examples in [the documentation test](tests/docs/run.py).
 5. Run the [pre-merge checks](doc/building.md#before-merging). Include the commands and results in your pull request. For performance claims include raw samples and follow the [measurement guide](doc/measurement-guide.md).
 
-The [website](website/README.md) publishes the same Markdown. Keep the project README short enough for someone to find a download and run a program.
+The [website](doc/building.md#edit-the-manual) publishes the same Markdown. Keep the project README short enough for someone to find a download and run a program.
 
 By contributing, you agree to license your changes under the [Apache License 2.0](LICENSE).
