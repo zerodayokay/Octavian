@@ -52,6 +52,30 @@ struct OptsBodyArg {
     fail_step: int
 }
 
+// CanBlock reads a live registry slot. The tiny worker can finish and release
+// that slot before SpawnAgent returns to the parent. Hold it in Starting until
+// the parent has read the flag, then check both worker-side getters on exit.
+CheckCanBlockWhileLive(e: mut Engine, cl: mut Cluster, io: Io, enabled: bool): int {
+    gate := e.AllocStartGate() else { return 1 }
+    defer e.FreeStartGate(gate)
+    var opts := AgentSpawnOptions.Default()
+    opts.can_block = enabled
+    opts.start_gate_id = some(gate)
+    agent := cl.SpawnAgent(&*e, opts, 0, BodyCheckCanBlock) else { return 2 }
+    defer agent.Close()
+    entered := e.WaitStartGateEntered(gate)
+    observed := agent.CanBlock(&*e)
+    e.ReleaseStartGate(gate)
+    exit := agent.Wait(&*e, io) else { none }
+    if !entered { return 3 }
+    flag := observed else { return 4 }
+    if flag != enabled { return 5 }
+    record := exit else { return 6 }
+    expected := if enabled { u64(3) } else { u64(0) }
+    if record.result_word != expected { return 7 }
+    return 0
+}
+
 RunOptionsAndCanBlockBody(e: mut Engine, sc: &Scope, arg: mut OptsBodyArg) {
     _ = sc
     var copts := ClusterOptions.Default()
@@ -80,65 +104,16 @@ RunOptionsAndCanBlockBody(e: mut Engine, sc: &Scope, arg: mut OptsBodyArg) {
         return
     }
 
-    // Agent.CanBlock & SpawnAgentSession.CanBlock (true and false).
+    for enabled in [true, false] {
+        step := CheckCanBlockWhileLive(e, mut cl, arg.io, enabled)
+        if step != 0 {
+            arg.fail_step = (if enabled { 20 } else { 30 }) + step
+            return
+        }
+    }
+
     var sopts_true := AgentSpawnOptions.Default()
     sopts_true.can_block = true
-    ag_t := cl.SpawnAgent(&*e, sopts_true, 0, BodyCheckCanBlock) else {
-        arg.fail_step = 5
-        return
-    }
-    if cb_t := ag_t.CanBlock(&*e) {
-        if !cb_t {
-            ag_t.Close()
-            arg.fail_step = 6
-            return
-        }
-    } else {
-        ag_t.Close()
-        arg.fail_step = 7
-        return
-    }
-    ex_t := ag_t.Wait(&*e, arg.io) else { none }
-    ag_t.Close()
-    if ex := ex_t {
-        if ex.result_word != 3 {
-            arg.fail_step = 8
-            return
-        }
-    } else {
-        arg.fail_step = 9
-        return
-    }
-
-    var sopts_false := AgentSpawnOptions.Default()
-    sopts_false.can_block = false
-    ag_f := cl.SpawnAgent(&*e, sopts_false, 0, BodyCheckCanBlock) else {
-        arg.fail_step = 10
-        return
-    }
-    if cb_f := ag_f.CanBlock(&*e) {
-        if cb_f {
-            ag_f.Close()
-            arg.fail_step = 11
-            return
-        }
-    } else {
-        ag_f.Close()
-        arg.fail_step = 12
-        return
-    }
-    ex_f := ag_f.Wait(&*e, arg.io) else { none }
-    ag_f.Close()
-    if ex := ex_f {
-        if ex.result_word != 0 {
-            arg.fail_step = 13
-            return
-        }
-    } else {
-        arg.fail_step = 14
-        return
-    }
-
     // Cluster.SpawnEvalFull with >4 KiB source + harness include + async $DONE.
     var big_src := List[u8].New(arg.a)
     pad := "// padding line for >4KiB SpawnEvalFull check\n"
@@ -168,6 +143,8 @@ RunOptionsAndCanBlockBody(e: mut Engine, sc: &Scope, arg: mut OptsBodyArg) {
         is_module: false,
         capture_output: false,
     )
+    var sopts_false := AgentSpawnOptions.Default()
+    sopts_false.can_block = false
     ev_out := cl.SpawnEvalFull(&*e, arg.a, sopts_false, req) else {
         arg.fail_step = 16
         return
@@ -205,6 +182,9 @@ test "L6-08: ClusterOptions seams, ParseClusterProposals, CanBlock getters, Spaw
     var arg := OptsBodyArg(a: sys.arena, io: sys.io, mask: mask, ok: false, fail_step: 0)
     RunWithHeap[mut OptsBodyArg](sys.arena, sys.heap, sys.io, Options.Default(), mut arg, RunOptionsAndCanBlockBody) else {
         Assert(false)
+    }
+    if arg.fail_step != 0 {
+        sys.PrintErr("cluster options failure at step {step}\n", (step: arg.fail_step)) else {}
     }
     Assert(arg.fail_step == 0)
     Assert(arg.ok)
