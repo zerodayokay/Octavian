@@ -809,19 +809,44 @@ TestBlockingAddWork(args: BlockingCallArgs): BlockingCallResult {
     return BlockingCallResult.Ok(h, out)
 }
 
-TestBlockingDispatcherTask(io: Io, slot: &AgentSlot, pipe: &BlockingPipe) {
+// A parked agent can still have a queued request. Signal from the blocking thread
+// itself so TERM exercises an in-flight call, even on a busy single carrier.
+linear view struct TestPoolWork {
+    pipe: &BlockingPipe
+    hold: bool
+    item: BlockingWorkItem
+}
+
+TestPoolRun(work: TestPoolWork): TestPoolWork from work {
+    TestPoolWork(pipe, hold, item) := work
+    // acq_rel; releases the start to PokeTermAfterStartTask.
+    _ = pipe.started_count.FetchAdd(1, atomic.AcqRel)
+    if hold {
+        // The caller closes the pipe only after observing TERM and cancelling its scope.
+        // A broken interrupt must fail the test instead of parking a pool thread forever.
+        deadline := native.MonotonicNowNs() +% 10_000_000_000
+        for pipe.closed.Load(atomic.Acquire) == 0 {
+            // INVARIANT TEST-TERM: the loop must observe termination and release its in-flight call.
+            Assert(native.MonotonicNowNs() < deadline)
+            atomic.Pause()
+        }
+    }
+    return TestPoolWork(pipe: pipe, hold: hold, item: RunBlockingWorkItem(item))
+}
+
+TestBlockingDispatcherTask(io: Io, slot: &AgentSlot, pipe: &BlockingPipe, hold: bool) {
     for {
         // acquire; pairs with AcqRel FetchAdd in BlockingPipe.PushReq and RequestClose
         seq := pipe.req_seq.Load(atomic.Acquire)
         match pipe.req_q.Pop() {
             .Item(val: req) {
-                // acq_rel; counts started blocking requests
-                _ = pipe.started_count.FetchAdd(1, atomic.AcqRel)
-                work := BlockingWorkItem.FromRequest(req)
-                item := stdrt.Blocking(io, work, RunBlockingWorkItem) else {
-                    work.Free()
+                work := TestPoolWork(pipe: pipe, hold: hold, item: BlockingWorkItem.FromRequest(req))
+                done := stdrt.Blocking(io, work, TestPoolRun) else {
+                    TestPoolWork(pipe: _, hold: _, item: unused) := work
+                    unused.Free()
                     break
                 }
+                TestPoolWork(pipe: _, hold: _, item) := done
                 // acq_rel; counts completed blocking requests
                 _ = pipe.completed_count.FetchAdd(1, atomic.AcqRel)
                 BlockingWorkItem(req: leftover_req, out: maybe_out) := item
@@ -879,7 +904,7 @@ test "agents AgentLoop.RunBlockingCall parks in Blocked, runs runtime.Blocking o
     Assert(slot.SetRunning(100))
 
     scope sc := sys.io.Scope() {
-        sc.go TestBlockingDispatcherTask(sys.io, &slot, &pipe)
+        sc.go TestBlockingDispatcherTask(sys.io, &slot, &pipe, false)
         var args_buf := HeapList[u8].New(sys.heap.Alloc())
         Assert(PackU32(mut args_buf, sys.heap.Alloc(), 19))
         Assert(PackU32(mut args_buf, sys.heap.Alloc(), 23))
@@ -920,13 +945,9 @@ test "agents AgentLoop.RunBlockingCall parks in Blocked, runs runtime.Blocking o
     Assert(pipe2.started_count.Load(atomic.Acquire) == 0)
 }
 
-TestBlockingSleepWork(args: BlockingCallArgs): BlockingCallResult {
+TestBlockingFinishWork(args: BlockingCallArgs): BlockingCallResult {
     h := args.heap
     args.Free()
-    start := native.MonotonicNowNs()
-    for native.MonotonicNowNs() -% start < 80_000_000 {
-        atomic.Pause()
-    }
     return BlockingCallResult.OkEmpty(h)
 }
 
@@ -934,7 +955,6 @@ PokeTermAfterStartTask(io: Io, slot: &AgentSlot, id: AgentId, pipe: &BlockingPip
     for pipe.started_count.Load(atomic.Acquire) == 0 {
         io.Yield() else { return }
     }
-    _ = io.Sleep(time.Millis(15)) else { return }
     var s := sync.EngineSync.New()
     _ = slot.Gate().Poke(mut s, id.signifier, InterruptTermBit)
     slot.WakePark()
@@ -962,15 +982,16 @@ test "agents AgentLoop.RunBlockingCall unwinds on TERM while runtime.Blocking ch
 
     var res_status := BlockingCallStatus.Ok
     scope agent_scope := sys.io.Scope() {
-        agent_scope.go TestBlockingDispatcherTask(sys.io, &slot, &pipe)
+        agent_scope.go TestBlockingDispatcherTask(sys.io, &slot, &pipe, true)
         agent_scope.go PokeTermAfterStartTask(sys.io, &slot, id, &pipe)
-        (status: rstatus, outcome: routcome) := loop.RunBlockingCall(&pipe, TestBlockingSleepWork, BlockingCallArgs.New(sys.heap), none, 0)
+        (status: rstatus, outcome: routcome) := loop.RunBlockingCall(&pipe, TestBlockingFinishWork, BlockingCallArgs.New(sys.heap), none, 0)
         res_status = rstatus
         if out := routcome {
             out.Free()
         }
-        // Step 2: cancel agent_scope immediately after TERM; step 12 waits at scope close for Blocking child.
+        Assert(pipe.completed_count.Load(atomic.Acquire) == 0)
         agent_scope.Cancel()
+        pipe.RequestClose()
     }
     Assert(res_status == BlockingCallStatus.Terminated)
     Assert(pipe.started_count.Load(atomic.Acquire) == 1)

@@ -474,7 +474,6 @@ BodyTermStep12AndPublicGc(e: mut Engine, sc: &Scope, st: &BlockingTestState into
 
     var sopts := AgentSpawnOptions.Default()
     sopts.can_block = true
-    start_ns := native.MonotonicNowNs()
     ag_a := c.SpawnAgent(&*e, sopts, 0, WorkerTermLongSleep) else {
         c.Close(e)
         st.fail_code.Store(12, atomic.Release)
@@ -506,7 +505,7 @@ BodyTermStep12AndPublicGc(e: mut Engine, sc: &Scope, st: &BlockingTestState into
         return
     }
 
-    // Drive public GC cycles while Agent A is parked inside Blocked running HostBlockingSleep100(150, 9).
+    // The collector must make progress while the agent is parked.
     c1 := c.CollectPublic(&*e) else { -1 }
     c2 := c.CollectPublic(&*e) else { -1 }
     st.gc_cycles_while_blocked.Store(i64(c2), atomic.Release)
@@ -518,7 +517,13 @@ BodyTermStep12AndPublicGc(e: mut Engine, sc: &Scope, st: &BlockingTestState into
         return
     }
 
-    // Terminate Agent A while HostBlockingSleep100(400, 9) is still in flight.
+    // Blocked is published before the pool accepts a request. TERM may cancel it
+    // while queued. The agent-loop test synchronizes with the pool thread to
+    // verify that a call already in progress is joined before the scope exits.
+    current := ag_a.State(&*e) else { agents.AgentState.Free }
+    if current != agents.AgentState.Blocked {
+        st.fail_code.Store(18, atomic.Release)
+    }
     _ = ag_a.Terminate(&*e)
     var no_ex: ?AgentExitEntry = none
     ex_a := ag_a.Wait(&*e, e.Io()) else { no_ex }
@@ -527,12 +532,8 @@ BodyTermStep12AndPublicGc(e: mut Engine, sc: &Scope, st: &BlockingTestState into
     _ = ag_c.Wait(&*e, e.Io()) else { no_ex }
     ag_c.Close()
     hv1 := c.AllHv1Ok(&*e)
-    // Cluster.Close waits for every RunSpawnedAgent task including step 12 (`agent_scope` exit waiting for child).
     c.Close(e)
-    elapsed := native.MonotonicNowNs() -% start_ns
-    st.total_elapsed_ns.Store(elapsed, atomic.Release)
-
-    if !hv1 || elapsed < 300_000_000 {
+    if !hv1 {
         st.fail_code.Store(16, atomic.Release)
         return
     }
@@ -545,7 +546,7 @@ BodyTermStep12AndPublicGc(e: mut Engine, sc: &Scope, st: &BlockingTestState into
     st.fail_code.Store(17, atomic.Release)
 }
 
-test "L6-11: TERM during blocking call waits cleanly in step 12 and public GC progresses while Blocked" (sys: &System) {
+test "TERM during blocking call preserves public GC progress and clean agent teardown" (sys: &System) {
     var st := NewBlockingTestState(sys.arena)
     try RunWithHeap[&BlockingTestState](sys.arena, sys.heap, sys.io, Options.Default(), &st, BodyTermStep12AndPublicGc)
     fc := st.fail_code.Load(atomic.Acquire)
