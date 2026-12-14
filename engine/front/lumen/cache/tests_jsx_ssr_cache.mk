@@ -24,12 +24,12 @@ test "cache.KeyOf distinguishes JsxOptions.ssr_template_lowering false vs true" 
     var o_on := o_off
     o_on.jsx.ssr_template_lowering = true
 
-    k_off := KeyOf(src.AsBytes(), prism.SourceKind.TsxModule, prism.ParseGoal.ModuleGoal, &o_off, &BuildA)
-    k_on := KeyOf(src.AsBytes(), prism.SourceKind.TsxModule, prism.ParseGoal.ModuleGoal, &o_on, &BuildA)
+    k_off := KeyOf(src.AsBytes(), prism.SourceKind.TsxModule, prism.ParseGoal.ModuleGoal, &o_off, &prism.VxNoTypeDeps, &BuildA)
+    k_on := KeyOf(src.AsBytes(), prism.SourceKind.TsxModule, prism.ParseGoal.ModuleGoal, &o_on, &prism.VxNoTypeDeps, &BuildA)
     Assert(!simd.Equal(&k_off, &k_on))
 
     // Determinism: identical `ssr_template_lowering: true` produces identical cache key and LUMA bytes.
-    k_on2 := KeyOf(src.AsBytes(), prism.SourceKind.TsxModule, prism.ParseGoal.ModuleGoal, &o_on, &BuildA)
+    k_on2 := KeyOf(src.AsBytes(), prism.SourceKind.TsxModule, prism.ParseGoal.ModuleGoal, &o_on, &prism.VxNoTypeDeps, &BuildA)
     Assert(simd.Equal(&k_on, &k_on2))
     l_off := CompileToLumaWithBuild(a, "v.tsx", src, true, o_off.jsx, &BuildA, 0).Must()
     l_on := CompileToLumaWithBuild(a, "v.tsx", src, true, o_on.jsx, &BuildA, 0).Must()
@@ -44,10 +44,10 @@ test "I6: cache.KeyOf distinguishes JsxOptions.ssr_template_defs false vs true" 
     var o_def := o_tpl
     o_def.jsx.ssr_template_defs = true
 
-    k_tpl := KeyOf(src.AsBytes(), prism.SourceKind.TsxModule, prism.ParseGoal.ModuleGoal, &o_tpl, &BuildA)
-    k_def := KeyOf(src.AsBytes(), prism.SourceKind.TsxModule, prism.ParseGoal.ModuleGoal, &o_def, &BuildA)
+    k_tpl := KeyOf(src.AsBytes(), prism.SourceKind.TsxModule, prism.ParseGoal.ModuleGoal, &o_tpl, &prism.VxNoTypeDeps, &BuildA)
+    k_def := KeyOf(src.AsBytes(), prism.SourceKind.TsxModule, prism.ParseGoal.ModuleGoal, &o_def, &prism.VxNoTypeDeps, &BuildA)
     Assert(!simd.Equal(&k_tpl, &k_def))
-    k_def2 := KeyOf(src.AsBytes(), prism.SourceKind.TsxModule, prism.ParseGoal.ModuleGoal, &o_def, &BuildA)
+    k_def2 := KeyOf(src.AsBytes(), prism.SourceKind.TsxModule, prism.ParseGoal.ModuleGoal, &o_def, &prism.VxNoTypeDeps, &BuildA)
     Assert(simd.Equal(&k_def, &k_def2))
     // The two option sets compile to different units (the `ssrTplDef` import and the wrapped initializer).
     l_tpl := CompileToLumaWithBuild(a, "v.tsx", src, true, o_tpl.jsx, &BuildA, 0).Must()

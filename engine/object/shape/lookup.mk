@@ -41,6 +41,9 @@ export ShapeSpace.LookupOwn(&self, shape_id: u32, rec: &trusted.ShapeRecord, key
 /// loaded once (S13, S14).
 LookupIn(r: trusted.ShapeRef, rec: trusted.ShapeLookupView, key: u32, key_hash: u32): OwnLookup {
     n := u32(rec.prop_count)
+    if n == 0 {
+        return OwnLookup(found: none, no_table: false)
+    }
     var found: ?u64 = none
     var no_table := false
     if rec.prop_count > tuning.ShapeLinearLookupLimit {

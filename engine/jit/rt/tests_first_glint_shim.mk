@@ -99,6 +99,7 @@ FirstGlintTestEnvOnHeap(input: []u8, a: &Arena, s: mut string.StrHeap, h: &strin
     fns: [0]runtime.NativeFn = []
     natives := try runtime.RegisterNatives(mut code, &fns)
     var out := List[u8].New(a)
+    var embed_buf := List[u8].New(a)
     var jobs := runtime.JobQueue.New(a)
     var rem := halo.TrustedRemembered.New(a)
     defer rem.Close()
@@ -113,7 +114,7 @@ FirstGlintTestEnvOnHeap(input: []u8, a: &Arena, s: mut string.StrHeap, h: &strin
     budget := runtime.FirstGlintBudget(table: &budgets, function_index: 5)
     var env := runtime.Env(s: mut *s, pk: h.pk, cycle: mut cycle, ss: &ss, agent: none, atoms: h.atoms, realm: mut r,
         names: names, call: FirstGlintFixtureNoCall, vs: mut vs, code: mut code, ray: none, tier: none,
-        first_glint_budget: some(budget), natives: natives, out: mut out, script: none, scratch: a, jobs: mut jobs,
+        first_glint_budget: some(budget), natives: natives, out: mut out, embed_buf: mut embed_buf, script: none, scratch: a, jobs: mut jobs,
         trusted_rem: mut rem, types: &types, after_collect: none, proxy: none, clock: none, symbol_reg: none, hash_gen: none, pinned_syms: none, random_state: runtime.RandomState.Default(), global_object: word.Undefined, root_scope: none, interrupt_hooks: trusted.NoInterruptHooks, host_event_loop: none, module_hooks: none)
     try FirstGlintTestEntry(mut env, ck)
 }

@@ -516,7 +516,7 @@ test "num ToFixed ToExponential ToPrecision boundaries" (sys: &System) {
 /// 2^53 - 1, the largest integer the integral fast path formats.
 const IntFastMax: i64 = 9007199254740991
 
-test "num OCT-VX-27 integral fast path writes exactly the integer's decimal digits below 2^53" (sys: &System) {
+test "num integral fast path writes exactly the integer's decimal digits below 2^53" (sys: &System) {
     // Signs, zeros and the 2^53 boundary on both sides (2^53 itself takes the shortest-digits path).
     Assert(IntoIs(0.0, "0") && IntoIs(-0.0, "0") && IntoIs(1.0, "1") && IntoIs(-1.0, "-1") && IntoIs(10.0, "10"))
     Assert(IntoIs(100.0, "100") && IntoIs(-2147483648.0, "-2147483648") && IntoIs(2147483648.0, "2147483648"))

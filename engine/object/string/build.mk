@@ -24,9 +24,12 @@ export Cells.SpanIn(&self, s: Resolved): ?Span {
         return some(self.FlatSpan(s.idx))
     }
     if s.form == FormSlice {
+        r := self.bt.ReadCell(self.c, s.idx, FixedCellBytes) else {
+            return none
+        }
         // The parent may have been interned since (T14): its atom holds the same bytes at the same offsets.
-        parent := self.FlatSpan(self.Unthin(self.Ref(s.idx)))
-        return some(Span(idx: parent.idx, size: parent.size, off: OffData +% u64(self.Word3(s.idx)), len: u64(self.ByteLen(s.idx))))
+        parent := self.FlatSpan(self.Unthin(r.U32(OffRef)))
+        return some(Span(idx: parent.idx, size: parent.size, off: OffData +% u64(r.U32(OffWord3)), len: u64(r.U32(OffByteLen))))
     }
     return none
 }

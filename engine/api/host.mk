@@ -400,6 +400,8 @@ export HostFnTable.Get(&self, idx: u32): ?HostFnBinding {
 // The installer and fast path share the same generated native numbering.
 // A missing intrinsic must fail the build rather than bind a different function.
 const PromiseSpeciesOrdinal = table.NativeOrdinalOfSymbolGetter(realm.IntrinsicId.Promise, oct_sym.WellKnownId.Species).Must() fuel 4_000_000
+const PromiseThenOrdinal = table.NativeOrdinalOfMethod(realm.IntrinsicId.PromiseProto, "then").Must() fuel 4_000_000
+const PromiseResolveOrdinal = table.NativeOrdinalOfMethod(realm.IntrinsicId.Promise, "resolve").Must() fuel 4_000_000
 const ViewLengthOrdinal = table.NativeOrdinalOfGetter(realm.IntrinsicId.TypedArrayProto, "length").Must() fuel 4_000_000
 const ViewByteLengthOrdinal = table.NativeOrdinalOfGetter(realm.IntrinsicId.TypedArrayProto, "byteLength").Must() fuel 4_000_000
 const ViewByteOffsetOrdinal = table.NativeOrdinalOfGetter(realm.IntrinsicId.TypedArrayProto, "byteOffset").Must() fuel 4_000_000
@@ -408,6 +410,8 @@ const ViewBufferOrdinal = table.NativeOrdinalOfGetter(realm.IntrinsicId.TypedArr
 /// Registers cluster `BrandSlot` native indices and `fast_ok` host metadata onto `jobs`.
 RegisterHostJobMeta(jobs: mut runtime.JobQueue, natives: runtime.NativeTable, host_fns: &HostFnTable) {
     jobs.promise_species_getter = some(natives.Index(PromiseSpeciesOrdinal))
+    jobs.promise_then_fn = some(natives.Index(PromiseThenOrdinal))
+    jobs.promise_resolve_fn = some(natives.Index(PromiseResolveOrdinal))
     jobs.size_getters = some(runtime.SizeGetters(
         map_get: natives.Index(table.MapSizeOrdinal),
         set_get: natives.Index(table.SetSizeOrdinal),

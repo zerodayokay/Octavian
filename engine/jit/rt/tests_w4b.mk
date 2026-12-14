@@ -119,6 +119,7 @@ test "W4B: Realm caches RegExp exec/test fn_index and .test()-before-.exec() pop
     ]
     natives := try runtime.RegisterNatives(mut code_tbl, &fns)
     var out := List[u8].New(a)
+    var embed_buf := List[u8].New(a)
     var jobs := runtime.JobQueue.New(a)
     var rem := halo.TrustedRemembered.New(a)
     defer rem.Close()
@@ -135,7 +136,7 @@ test "W4B: Realm caches RegExp exec/test fn_index and .test()-before-.exec() pop
     var env := runtime.Env(
         s: mut s, pk: pk, cycle: mut cycle, ss: &ss, agent: none, atoms: &atoms,
         realm: mut r, names: names, call: runtime.Call, vs: mut vs, code: mut code_tbl,
-        ray: none, tier: some(hooks), first_glint_budget: none, natives: natives, out: mut out, script: none,
+        ray: none, tier: some(hooks), first_glint_budget: none, natives: natives, out: mut out, embed_buf: mut embed_buf, script: none,
         scratch: &env_scratch, jobs: mut jobs, trusted_rem: mut rem, types: &types, after_collect: none, proxy: none,
         clock: none, symbol_reg: none, hash_gen: none, pinned_syms: none,
         random_state: runtime.RandomState.Default(), global_object: word.Undefined, root_scope: none,

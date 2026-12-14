@@ -185,6 +185,7 @@ WithPubEnvAndHeap(
     }
     natives := try runtime.RegisterNatives(mut ct, fns.Items())
     var out := List[u8].New(&a)
+    var embed_buf := List[u8].New(&a)
     var trem := halo.TrustedRemembered.New(&a)
     defer trem.Close()
 
@@ -215,6 +216,7 @@ WithPubEnvAndHeap(
         first_glint_budget: none,
         natives: natives,
         out: mut out,
+        embed_buf: mut embed_buf,
         script: none,
         scratch: &a,
         jobs: mut jobs,

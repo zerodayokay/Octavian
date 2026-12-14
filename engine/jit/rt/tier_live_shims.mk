@@ -13,13 +13,10 @@ import oct_heap.stack
 import oct_heap.trusted
 import oct_heap.word
 import oct_object.string
-import oct_object.cell
 import oct_object.closure
 import oct_object.elements
 import oct_object.exotic
 import oct_object.protector
-import oct_object.realm
-import oct_object.shape
 import oct_platform.vm
 import masm
 import std.atomic
@@ -299,8 +296,7 @@ LiveShimAllocSlow(cx_addr: uint, kind: u32, arg1: u32, arg2: u64): u64 {
         if a.kind == helios_x64.HeliosAllocKindArray {
             elem_kind := Trunc[u8](a.arg1)
             arr_len := a.arg2
-            key := shape.MakeRootShapeKey(cell.InstanceArray, realm.EncodeIntrinsicProto(realm.IntrinsicId.ArrayProto), 0, 1, env.realm.Subspace(), 0)
-            sid := env.ss.GetOrCreateRootShape(none, key) else err {
+            sid := runtime.EmptyArrayShape(env) else err {
                 return runtime.Fault(env, err)
             }
             rec := env.ss.GetShape(sid)
@@ -319,30 +315,22 @@ LiveShimAllocSlow(cx_addr: uint, kind: u32, arg1: u32, arg2: u64): u64 {
                 len32 := Trunc[u32](arr_len)
                 // Allocate and initialize a valid E3/AL7 dense backing store matching `elem_kind` so `LowEmitNewArrayFromRun`
                 // and `StoreElement` write directly into `[elems + ElemsHeaderBytes + i*stride]` cleanly!
-                var sv := if true {
+                sv := if true {
                     var h2 := runtime.HeapOf(mut *env.s)
-                    s_tmp := elements.NewLatticeStore(mut h2, elem_kind, len32, 0, 0) else err {
+                    elements.NewLatticeStore(mut h2, elem_kind, len32, len32, 0) else err {
                         return runtime.Fault(env, err)
                     }
-                    s_tmp
                 } else {
                     return EntInternal(env)
                 }
+                if elem_kind == elements.KindPackedInt32 {
+                    _ = env.s.bt.FillRaw32Slots(env.s.c, sv.idx, sv.size, elements.StoreHeaderBytes, len32, 0)
+                } else if elem_kind == elements.KindPackedDouble {
+                    _ = env.s.bt.FillRawSlots(env.s.c, sv.idx, sv.size, elements.StoreHeaderBytes, len32, word.Box(0.0))
+                } else if elem_kind == elements.KindPackedAny {
+                    _ = env.s.bt.FillRawSlots(env.s.c, sv.idx, sv.size, elements.StoreHeaderBytes, len32, word.Undefined)
+                }
                 var h3 := runtime.HeapOf(mut *env.s)
-                if !elements.SetStoreLength(&h3, mut sv, len32) {
-                    return EntInternal(env)
-                }
-                is_packed := elem_kind == elements.KindPackedInt32 || elem_kind == elements.KindPackedDouble || elem_kind == elements.KindPackedAny
-                if is_packed {
-                    init_v := match elements.CellOf(elem_kind) {
-                        elements.CellInt32 { word.BoxInt32(0) }
-                        elements.CellDouble { word.Box(0.0) }
-                        _ { word.Undefined }
-                    }
-                    for si in 0..Cast[int](len32) {
-                        _ = elements.WriteSlot(mut h3, &sv, Trunc[u32](si), init_v, true)
-                    }
-                }
                 if !elements.InstallStore(mut h3, word.RefIndex(t.Load(&*env.vs, 0)), &sv) {
                     return EntInternal(env)
                 }
@@ -429,23 +417,29 @@ LiveCollectNursery(env: mut runtime.Env): bool {
     return !halo.Flagged(&*env.s.agent_cx) && stats.unsized == 0
 }
 
-LiveShimCallNative(cx_addr: uint, fp: u64): u64 {
-    return EntDispatchEnv[u64](cx_addr, fp, fn(env: mut runtime.Env, frame_fp: u64): u64 {
-        res := runtime.AdapterCallNative(env, frame_fp)
-        if halo.Flagged(&*env.s.agent_cx) {
-            return word.Term
-        }
+LiveCallNativeIn(env: mut runtime.Env, frame_fp: u64): u64 {
+    res := runtime.AdapterCallNative(env, frame_fp)
+    if !word.IsSentinel(res) {
         // Service immediate full-GC / nursery requests triggered by natives like `$262.gc()` or soft memory_limit pressure.
-        if !word.IsSentinel(res) && (env.cycle.FullRequested() || env.s.agent_cx.collect_due != 0 || env.s.chunks.GcRetryRequested()) {
+        if env.s.agent_cx.collect_due != 0 || env.s.chunks.GcRetryRequested() || env.cycle.FullRequested() {
             t := runtime.ReserveTopWith(env, &[res]) else {
                 return EntInternal(env)
             }
             defer runtime.Release(env, t)
             runtime.SafepointIfDue(env)
-            return t.Load(&*env.vs, 0)
+            res2 := t.Load(&*env.vs, 0)
+            if halo.Flagged(&*env.s.agent_cx) {
+                return word.Term
+            }
+            return res2
         }
         return res
-    })
+    }
+    return if halo.Flagged(&*env.s.agent_cx) { word.Term } else { res }
+}
+
+LiveShimCallNative(cx_addr: uint, fp: u64): u64 {
+    return EntDispatchEnvU64(cx_addr, fp, LiveCallNativeIn)
 }
 
 LiveShimInterrupt(cx_addr: uint): u64 {

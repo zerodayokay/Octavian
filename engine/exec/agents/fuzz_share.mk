@@ -94,6 +94,7 @@ ShareHeapBody(data: []u8, a: &Arena, str_heap: mut string.StrHeap, henv: &string
     no_fns: [0]runtime.NativeFn = []
     natives := try runtime.RegisterNatives(mut ct, &no_fns)
     var out := List[u8].New(a)
+    var embed_buf := List[u8].New(a)
     defer {
         _ = out.Done()
     }
@@ -127,6 +128,7 @@ ShareHeapBody(data: []u8, a: &Arena, str_heap: mut string.StrHeap, henv: &string
         first_glint_budget: none,
         natives: natives,
         out: mut out,
+        embed_buf: mut embed_buf,
         script: none,
         scratch: a,
         jobs: mut jobs,

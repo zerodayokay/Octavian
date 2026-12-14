@@ -271,7 +271,7 @@ RunWithCombEnv(env: mut runtime.Env, ck: mut string.Checks, body: fn(mut runtime
         tier: none,
         first_glint_budget: none,
         natives: natives,
-        out: mut *env.out,
+        out: mut *env.out, embed_buf: mut *env.embed_buf,
         script: none,
         scratch: env.scratch,
         jobs: mut *env.jobs,

@@ -11,8 +11,8 @@ import std.atomic
 // already marked; its block gets the `rescan` flag and the final pause traces it again), so a full worklist loses no
 // cell. One owner pushes and pops during single-agent marking.
 
-/// The worklist's default capacity in entries: 64 Ki cage indexes, 256 KiB of trusted space per agent (a target).
-export const DefaultMarkWorklistEntries: u32 = 65_536
+/// The worklist's default capacity in entries: 4 Ki cage indexes, 16 KiB of trusted space per agent.
+export const DefaultMarkWorklistEntries: u32 = 4_096
 
 /// A bounded stack of 32-bit cage indexes in one trusted page run. Index 0 is never a cell, so
 /// `Pop` returns 0 for empty.

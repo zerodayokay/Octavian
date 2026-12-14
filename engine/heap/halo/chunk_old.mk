@@ -121,10 +121,14 @@ struct FreeBlock {
     committed: bool
 }
 
+/// Maximum 32 KiB blocks retained committed in `ChunkPool.free_blocks` (8 MiB, while `TrimIdle` decommits when idle).
+const ChunkPoolMaxCommittedFreeBlocks: int = 256
+
 /// Manages 4 MiB chunks `[cage.FirstHeapChunk() .. cage.TotalChunks())` and dispenses 32 KiB Immix blocks and contiguous
 /// whole chunks for large objects (02-heap.md IM1, IM2, AL4, AL6; hard private memory_limit).
 export linear view struct ChunkPool {
     free_blocks: List[FreeBlock]
+    committed_free_blocks: int
     next_chunk: u32
     max_chunks: u32
     next_block_in_chunk: u32
@@ -164,6 +168,7 @@ export ChunkPool.NewRange(a: &Arena, c: &cage.Cage, start_chunk: u32, max_chunks
     e := if max_chunks < s { s } else if max_chunks > total { total } else { max_chunks }
     return ChunkPool(
         free_blocks: List[FreeBlock].New(a),
+        committed_free_blocks: 0,
         next_chunk: s,
         max_chunks: e,
         next_block_in_chunk: 0,
@@ -227,6 +232,9 @@ ChunkPool.AcquireBlockWithOpenHook(
     if self.free_blocks.Items().Len() > 0 {
         if popped := self.free_blocks.Pop() {
             block_idx = popped.index
+            if popped.committed && self.committed_free_blocks > 0 {
+                self.committed_free_blocks -= 1
+            }
         }
     } else {
         if self.next_chunk >= self.max_chunks {
@@ -297,14 +305,23 @@ export ChunkPool.ReleaseBlock(
             self.active_block_bytes = 0
         }
     }
-    if decommit {
+    var do_decommit := decommit
+    if !do_decommit && self.committed_free_blocks >= ChunkPoolMaxCommittedFreeBlocks {
+        do_decommit = true
+    }
+    if do_decommit {
         block_off := u64(block_idx) *% cage.BlockSize
         c.DecommitObjectRange(tbl, block_off, cage.BlockSize) else {
             return false
         }
+    } else {
+        self.committed_free_blocks += 1
     }
-    self.free_blocks.Push(FreeBlock(index: block_idx, committed: !decommit)) else {
-        if !decommit {
+    self.free_blocks.Push(FreeBlock(index: block_idx, committed: !do_decommit)) else {
+        if !do_decommit {
+            if self.committed_free_blocks > 0 {
+                self.committed_free_blocks -= 1
+            }
             c.DecommitObjectRange(tbl, u64(block_idx) *% cage.BlockSize, cage.BlockSize) else {}
         }
         return false
@@ -363,6 +380,9 @@ export ChunkPool.DecommitCachedBlocks(mut self, c: &cage.Cage, tbl: &vm.Reservat
             continue
         }
         self.free_blocks.ItemsMut()[i].committed = false
+        if self.committed_free_blocks > 0 {
+            self.committed_free_blocks -= 1
+        }
         bytes = bytes +% cage.BlockSize
     }
     return bytes
@@ -372,6 +392,7 @@ export ChunkPool.DecommitCachedBlocks(mut self, c: &cage.Cage, tbl: &vm.Reservat
 export ChunkPool.Close(self) {
     ChunkPool(
         free_blocks,
+        committed_free_blocks: _,
         next_chunk,
         max_chunks,
         next_block_in_chunk,

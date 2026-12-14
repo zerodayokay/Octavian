@@ -20,8 +20,8 @@ export Layer(): int {
 /// Default per-agent VM stack reservation size in bytes (4 MiB, power of two).
 export const DefaultVmStackReserveBytes: u64 = 4_194_304
 
-/// Default initial committed VM stack size in bytes (64 KiB, power of two).
-export const DefaultVmStackInitCommitBytes: u64 = 65_536
+/// Default initial committed VM stack size in bytes (32 KiB, power of two).
+export const DefaultVmStackInitCommitBytes: u64 = 32_768
 
 /// Size of one VM stack cell in bytes (one 64-bit value word, CT1).
 export const VmStackCellBytes: u64 = 8

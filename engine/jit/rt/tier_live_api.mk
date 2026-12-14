@@ -847,3 +847,53 @@ export LiveTierIsDebugDisabled(env: mut runtime.Env, fn_index: u32): bool {
         _ { false }
     }
 }
+
+/// Retires compiled Glint/Helios code entries and clears OSR/overlay bindings after quiescent cluster
+/// shape reclamation frees shape IDs, so no compiled `CheckShape` guard can alias a recycled shape ID.
+LiveTierOnShapeSweep(ctx: uint, env: mut runtime.Env) {
+    var unused: u32 = 0
+    _ = WithLiveTierRuntimeEnv[u32](ctx, env, &unused, fn(e: mut runtime.Env, st: mut LiveTierState, arg: &u32): LiveHookOut {
+        _ = arg
+        ray_addr := if st.ray_range.start != 0 { st.ray_range.start } else { u64(0) }
+        for i in 0..st.fns.Len() {
+            if st.fns[i].retired {
+                continue
+            }
+            ci := st.fns[i].code_index
+            root := st.fns[i].fn_index
+            st.ClearOsrEntry(root)
+            if entry := e.code.GetFunction(root) {
+                if entry.CodeIndex() == ci {
+                    _ = e.code.UpdateFunctionTier(root, trusted.CodeKindRay, ray_addr, 0)
+                }
+            }
+            st.RetireFnIndex(i)
+            _ = st.code_gc.RetireCode(ci)
+        }
+        for gi in 0..st.glint_fns.Len() {
+            if st.glint_fns[gi].retired {
+                continue
+            }
+            ci := st.glint_fns[gi].code_index
+            root := st.glint_fns[gi].fn_index
+            st.ClearOsrEntry(root)
+            if entry := e.code.GetFunction(root) {
+                if entry.CodeIndex() == ci {
+                    _ = e.code.UpdateFunctionTier(root, trusted.CodeKindRay, ray_addr, 0)
+                }
+            }
+            st.glint_fns[gi].retired = true
+            st.MarkCodeRetired(ci)
+            _ = st.code_gc.RetireCode(ci)
+        }
+        for hi in 0..st.hot_fns.Len() {
+            st.hot_fns[hi].compiled = false
+            st.hot_fns[hi].helios_tier = 0
+            st.hot_fns[hi].ticks = 0
+        }
+        aid := e.s.agent_cx.agent_id
+        AgentOverlayClearAll(&*e.s.agent_cx, e.pk, e.code.AllocatedCount())
+        st.ClearAgentOverlayBindings(aid)
+        return LiveHookOut.Ok(v: true)
+    })
+}

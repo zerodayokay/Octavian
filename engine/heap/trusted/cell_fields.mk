@@ -43,27 +43,29 @@ ValidExtent(idx: u32, size: u64, usable: u64): bool {
         size >= cage.CellHeaderBytes && (size & 7) == 0 && size <= usable -% start
 }
 
+const CellBlockShift: u32 = 12
+
 // A local nursery or private block belongs to this agent. Other states
 // use the cluster's descriptor and bitmap together when attached. A
 // descriptor beyond committed memory always reads free, never an alias.
 BlockTable.LiveStart(&self, idx: u32): bool {
-    block := idx >> 12
+    block := idx >> CellBlockShift
     local := TableLoadState(&self.descs, block)
-    return local == BlockStateNursery || self.CheckStartBit(idx, local)
+    return local == BlockStateNursery || self.CheckStartBit(idx, block, local)
 }
 
 // Older cells need the exact start bit. Shared objects use their
 // cluster's descriptor and side tables as a pair.
-BlockTable.CheckStartBit(&self, idx: u32, local: u8): bool {
+BlockTable.CheckStartBit(&self, idx: u32, block: u32, local: u8): bool {
     if local != BlockStateOldPrivate {
         if cm := self.cluster_pub {
-            state := TableLoadState(&cm.descs, idx >> 12)
+            state := TableLoadState(&cm.descs, block)
             return state != BlockStateFree && (state == BlockStateNursery ||
-                HasStartBitIn(&cm.descs, &cm.chunk_sides, idx))
+                HasStartBitForBlockIn(&cm.chunk_sides, idx, block))
         }
         if local == BlockStateFree { return false }
     }
-    return HasStartBitIn(&self.descs, &self.chunk_sides, idx)
+    return HasStartBitForBlockIn(&self.chunk_sides, idx, block)
 }
 
 BlockCellFieldAddr(
@@ -76,7 +78,8 @@ BlockCellFieldAddr(
 ): ?uint {
     // All field widths here are constants. Fold alignment and bounds
     // at the caller, then validate the start once against both limits.
-    usable := if bt.obj_usable_size < c.ObjUsableSize() { bt.obj_usable_size } else { c.ObjUsableSize() }
+    cu := c.ObjUsableSize()
+    usable := if bt.obj_usable_size < cu { bt.obj_usable_size } else { cu }
     valid_width := width == 1 || width == 2 || width == 4 || width == 8
     if !valid_width || (offset & (width -% 1)) != 0 || offset > cell_size || width > cell_size -% offset ||
         !ValidExtent(idx, cell_size, usable) || !bt.LiveStart(idx) {

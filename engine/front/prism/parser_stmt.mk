@@ -368,7 +368,8 @@ Parser.ParseDeclarators(mut self, is_lexical: bool, flags: u16, in_stmt: bool): 
             pat = try self.ParseBindingPattern(is_lexical, false)
         }
         if self.ts {
-            try self.TsSkipBindingSuffix()
+            pat_pos := self.CurBody().nodes.Items()[int(pat)].pos
+            try self.TsSkipBindingSuffix(pat_pos)
         }
         var init_node: u32 = 0
         if self.cur.kind == TokenKind.Eq {

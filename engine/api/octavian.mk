@@ -318,7 +318,7 @@ export linear view struct Engine {
     reservations: mut vm.ReservationTable
     e_root_scope: &Scope
     reg_host: &ClusterRegistryHost
-    next_cluster_id: u32
+    next_cluster_id: &atomic.Atomic[u32]
     watchdog_state: &watchdog.WatchdogScope
     capi_watch: &CapiWatchSlot
     code_regions: u32
@@ -439,16 +439,26 @@ export Engine.NewCluster(mut self, a: &Arena, opts: ClusterOptions): EngineError
     return try self.NewClusterWithTable(a, opts, false)
 }
 
+// A shared counter assigns distinct IDs to concurrent task-local clusters.
+// IDs are names, not publication flags. The registry publishes the cluster.
+Engine.TakeClusterId(&self): u32 {
+    for {
+        // relaxed: cluster IDs are opaque names; publication happens via RegistryHost.Install Release store
+        id := self.next_cluster_id.Load(atomic.Relaxed)
+        next := if id + 1 >= ClusterSlotPending { 1 } else { id + 1 }
+        // relaxed: uniqueness requires only atomic RMW on the monotonic counter; no cross-thread data depends on it
+        if self.next_cluster_id.CompareExchange(id, next, atomic.Relaxed, atomic.Relaxed).ok {
+            return id
+        }
+    }
+}
+
 // The dedicated native and staged JIT witnesses opt into the prepared selector table.
 Engine.NewClusterWithTable(mut self, a: &Arena, opts: ClusterOptions, prepared: bool): EngineError!Cluster from a {
     policy_lockdown := native.JitLockdown()
     lockdown := opts.lockdown || policy_lockdown
     backstop := opts.backstop || lockdown || (self.e_options.checks.stress & halo.StressPrivateIntoPublic) != 0
-    cid := self.next_cluster_id
-    self.next_cluster_id = self.next_cluster_id +% 1
-    if self.next_cluster_id == 0 || self.next_cluster_id >= ClusterSlotPending {
-        self.next_cluster_id = 1
-    }
+    cid := self.TakeClusterId()
 
     // The process first cluster adds the fault filter, and every cluster opens its fault sink.
     fault.InstallFilter()
@@ -716,6 +726,7 @@ RunInternal[S](
             dispatch_scope.go ClusterDispatcher(io, h_opt, &reg_host, &wd_state)
 
             scope root_scope := io.Scope() {
+                next_cluster_id := atomic.Atomic[u32].New(1)
                 var eng := Engine(
                     e_io: io,
                     e_heap: h_opt,
@@ -723,7 +734,7 @@ RunInternal[S](
                     reservations: mut reservations,
                     e_root_scope: &root_scope,
                     reg_host: &reg_host,
-                    next_cluster_id: 1,
+                    next_cluster_id: &next_cluster_id,
                     watchdog_state: &wd_state,
                     capi_watch: &capi_watch,
                     code_regions: 0,

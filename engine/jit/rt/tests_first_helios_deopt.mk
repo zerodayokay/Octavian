@@ -317,6 +317,7 @@ test "L3 FirstHeliosDeopt installed exit link rejects DepUnvalidated, wrong exit
     fns: [0]runtime.NativeFn = []
     natives := try runtime.RegisterNatives(mut table, &fns)
     var out := List[u8].New(a)
+    var embed_buf := List[u8].New(a)
     var jobs := runtime.JobQueue.New(a)
     var rem := halo.TrustedRemembered.New(a)
     defer rem.Close()
@@ -328,7 +329,7 @@ test "L3 FirstHeliosDeopt installed exit link rejects DepUnvalidated, wrong exit
     try closure.RegisterClosureTypes(mut types)
     var env := runtime.Env(s: mut s, pk: h.pk, cycle: mut cycle, ss: &ss, agent: none, atoms: h.atoms,
         realm: mut r, names: names, call: FirstGlintFixtureNoCall, vs: mut vs, code: mut table,
-        ray: none, tier: none, first_glint_budget: none, natives: natives, out: mut out, script: none,
+        ray: none, tier: none, first_glint_budget: none, natives: natives, out: mut out, embed_buf: mut embed_buf, script: none,
         scratch: &env_scratch, jobs: mut jobs, trusted_rem: mut rem, types: &types, after_collect: none, proxy: none, clock: none, symbol_reg: none, hash_gen: none, pinned_syms: none, random_state: runtime.RandomState.Default(), global_object: word.Undefined, root_scope: none, interrupt_hooks: trusted.NoInterruptHooks, host_event_loop: none, module_hooks: none)
 
     alloc_heap := a.Alloc()
@@ -632,6 +633,7 @@ test "V2 CT4.3 AdmitExitWithRemat + ReconstructExitFrameWithRemat + MaterializeE
     fns: [0]runtime.NativeFn = []
     natives := try runtime.RegisterNatives(mut table, &fns)
     var out := List[u8].New(a)
+    var embed_buf := List[u8].New(a)
     var jobs := runtime.JobQueue.New(a)
     var rem := halo.TrustedRemembered.New(a)
     defer rem.Close()
@@ -643,7 +645,7 @@ test "V2 CT4.3 AdmitExitWithRemat + ReconstructExitFrameWithRemat + MaterializeE
     try closure.RegisterClosureTypes(mut types)
     var env := runtime.Env(s: mut s, pk: h.pk, cycle: mut cycle, ss: &ss, agent: none, atoms: h.atoms,
         realm: mut r, names: names, call: FirstGlintFixtureNoCall, vs: mut vs, code: mut table,
-        ray: none, tier: none, first_glint_budget: none, natives: natives, out: mut out, script: none,
+        ray: none, tier: none, first_glint_budget: none, natives: natives, out: mut out, embed_buf: mut embed_buf, script: none,
         scratch: &env_scratch, jobs: mut jobs, trusted_rem: mut rem, types: &types, after_collect: none, proxy: none, clock: none, symbol_reg: none, hash_gen: none, pinned_syms: none, random_state: runtime.RandomState.Default(), global_object: word.Undefined, root_scope: none, interrupt_hooks: trusted.NoInterruptHooks, host_event_loop: none, module_hooks: none)
 
     // Create two ordinary 2-property inline shapes `s0` ({a, b}) and `s1` ({back, num}), plus a 1-prop nursery cell.
@@ -871,6 +873,7 @@ test "V2 B2 CollectAddInlineProtoCells rejects cross-realm prototype and non-pla
     fns: [0]runtime.NativeFn = []
     natives := try runtime.RegisterNatives(mut table, &fns)
     var out := List[u8].New(a)
+    var embed_buf := List[u8].New(a)
     var jobs := runtime.JobQueue.New(a)
     var rem := halo.TrustedRemembered.New(a)
     defer rem.Close()
@@ -879,7 +882,7 @@ test "V2 B2 CollectAddInlineProtoCells rejects cross-realm prototype and non-pla
     try cell.PopulateInstanceTypeTable(mut types)
     var env := runtime.Env(s: mut s, pk: h.pk, cycle: mut cycle, ss: &ss, agent: none, atoms: h.atoms,
         realm: mut r, names: names, call: FirstGlintFixtureNoCall, vs: mut vs, code: mut table,
-        ray: none, tier: none, first_glint_budget: none, natives: natives, out: mut out, script: none,
+        ray: none, tier: none, first_glint_budget: none, natives: natives, out: mut out, embed_buf: mut embed_buf, script: none,
         scratch: &env_scratch, jobs: mut jobs, trusted_rem: mut rem, types: &types, after_collect: none, proxy: none, clock: none, symbol_reg: none, hash_gen: none, pinned_syms: none, random_state: runtime.RandomState.Default(), global_object: word.Undefined, root_scope: none, interrupt_hooks: trusted.NoInterruptHooks, host_event_loop: none, module_hooks: none)
 
     // Create a foreign-realm prototype object (`realm_subspace = env.realm.Subspace() + 1`, proto = null).

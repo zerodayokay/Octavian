@@ -628,6 +628,36 @@ SafepointDue(env: &Env): bool {
         (env.cycle.FullRequested() || env.cycle.Phase() != halo.PhaseIdle || env.cycle.DueWithLarge(&*env.s.old, some(&*env.s.large), env.s.agent_cx.stress)))
 }
 
+/// Records mutator activity on the cluster `PublicGC` if a public cycle is currently active, ensuring
+/// quiescent cluster shape reclamation cannot run concurrently with active host-driven JS execution.
+export NotePublicMutatorActivity(env: &Env) {
+    pgc := env.cycle.PublicGC() else {
+        return
+    }
+    var sy := sync.EngineSync.New()
+    if pgc.proto.ActiveCycle(mut sy) != 0 {
+        pgc.proto.NoteMutatorActive(mut sy)
+    }
+}
+
+/// Invalidates agent-local shape caches (`slack_sites`, `ray_ic`, `builtin_shapes`, `record_ctor`, JSON caches,
+/// realm `proto_cache`s, and compiled JIT code) whenever quiescent cluster shape reclamation has freed shapes.
+export SyncShapeSweepEpoch(env: mut Env) {
+    pgc := env.cycle.PublicGC() else {
+        return
+    }
+    ep := pgc.ShapeSweepEpoch()
+    if ep == env.jobs.seen_shape_sweep_epoch {
+        return
+    }
+    env.jobs.seen_shape_sweep_epoch = ep
+    env.jobs.ClearShapeCaches()
+    env.realm.ClearAllProtoCaches()
+    if t := env.tier {
+        t.OnShapeSweep(env)
+    }
+}
+
 /// PC6: Sweeps this agent's unmarked public large cells ONLY while the public coordinator holds
 /// `PubPhaseSweeping && cycle == sw_c`, at most once per cycle per agent slot, protected by
 /// `busy_large_sweepers` Dekker synchronization (`B-1`) so `BeginPublicCycle` cannot wipe mark bits mid-sweep.
@@ -913,6 +943,7 @@ export Safepoint(env: mut Env) {
         env.s.agent_cx.collect_due = 0
         return
     }
+    SyncShapeSweepEpoch(env)
     // Sweep unmarked public large cells BEFORE DriveOldSpace acks SlotAckMixedSweep so the coordinator
     // is guaranteed to remain in PubPhaseSweeping for sw_c throughout the sweep.
     SweepPublicLargeIfDue(env)
@@ -955,6 +986,7 @@ export Safepoint(env: mut Env) {
     }
     // Also sweep public large cells if coordinator entered PubPhaseSweeping during this safepoint.
     SweepPublicLargeIfDue(env)
+    SyncShapeSweepEpoch(env)
 
     // L2-23 / NU1: feed measured nursery pause duration + survival metrics into pause-based adaptive nursery sizing (< 1 ms p99).
     if env.s.nursery.CollectionCount() != before {

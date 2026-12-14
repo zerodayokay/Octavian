@@ -120,6 +120,7 @@ L615S12Worker(io: Io, heap: &Heap, shared_cfg: &L615S12Shared, worker_idx: int) 
         defer { _ = nursery.Release(shared_cfg.c, tbl, mut *raw.FromAddr[trusted.BlockTable](shared_cfg.bt_addr), mut w_chunks, mut *agent_cx, none) }
         names := runtime.InternNames(mut s, shared_cfg.atoms) else { return }
         var out := List[u8].New(&a)
+        var embed_buf := List[u8].New(&a)
         var jobs := runtime.JobQueue.New(&a)
         var rem := halo.TrustedRemembered.New(&a)
         defer rem.Close()
@@ -127,7 +128,7 @@ L615S12Worker(io: Io, heap: &Heap, shared_cfg: &L615S12Shared, worker_idx: int) 
             s: mut s, pk: pk, cycle: mut cycle, ss: shared_cfg.ss, agent: none, atoms: shared_cfg.atoms,
             realm: mut r, names: names, call: runtime.Call, vs: mut vs, code: code,
             ray: some(runtime.RayEntry(step: L615TestRayStep, frame: L615TestRayFrame, run_env: none)),
-            tier: some(shared_cfg.hooks), first_glint_budget: none, natives: natives, out: mut out, script: none,
+            tier: some(shared_cfg.hooks), first_glint_budget: none, natives: natives, out: mut out, embed_buf: mut embed_buf, script: none,
             scratch: &env_scratch, jobs: mut jobs, trusted_rem: mut rem, types: shared_cfg.types, after_collect: none, proxy: none,
             clock: none, symbol_reg: none, hash_gen: none, pinned_syms: none,
             random_state: runtime.RandomState.Default(), global_object: word.Undefined, root_scope: none,
@@ -286,6 +287,7 @@ test "L6-15 S12 8-agent: 8 concurrent agents reach Helios O1 via CallJs overlay 
     fns: [0]runtime.NativeFn = []
     natives_h := try runtime.RegisterNatives(mut table, &fns)
     var out_h := List[u8].New(a)
+    var embed_buf_h := List[u8].New(a)
     var jobs_h := runtime.JobQueue.New(a)
     var rem_h := halo.TrustedRemembered.New(a)
     defer rem_h.Close()
@@ -307,7 +309,7 @@ test "L6-15 S12 8-agent: 8 concurrent agents reach Helios O1 via CallJs overlay 
         s: mut s_h, pk: pkh, cycle: mut cycle_h, ss: &ss, agent: none, atoms: &atoms,
         realm: mut r_h, names: names_h, call: runtime.Call, vs: mut vs_h, code: mut table,
         ray: some(runtime.RayEntry(step: L615TestRayStep, frame: L615TestRayFrame, run_env: none)),
-        tier: some(hooks), first_glint_budget: none, natives: natives_h, out: mut out_h, script: none,
+        tier: some(hooks), first_glint_budget: none, natives: natives_h, out: mut out_h, embed_buf: mut embed_buf_h, script: none,
         scratch: &env_sc_h, jobs: mut jobs_h, trusted_rem: mut rem_h, types: &types, after_collect: none, proxy: none,
         clock: none, symbol_reg: none, hash_gen: none, pinned_syms: none,
         random_state: runtime.RandomState.Default(), global_object: word.Undefined, root_scope: none,

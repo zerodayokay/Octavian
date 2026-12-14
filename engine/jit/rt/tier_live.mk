@@ -154,8 +154,8 @@ struct LiveHotEntry {
     helios_entry_failed: bool
 }
 
-const OsrDirectSlots: int = 2048
-const OsrDirectMask: u32 = 2047
+const OsrDirectSlots: int = 256
+const OsrDirectMask: u32 = 255
 const RetiredBitWords: int = 128
 const MaxBgQueue: int = 64
 
@@ -570,6 +570,7 @@ export LiveTierRuntime.Hooks(mut self): runtime.TierHooks {
         LiveTierWriteBackNativeRoots,
     )
     hooks.sample_call_fn = some(LiveSampleCall)
+    hooks.on_shape_sweep_fn = some(LiveTierOnShapeSweep)
     // Ray samples call targets that Glint or Helios can specialize before
     // the function has run any native code of its own.
     ords := helios.LowBuiltinOrdinals()

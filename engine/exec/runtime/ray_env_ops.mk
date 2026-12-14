@@ -583,6 +583,7 @@ ComputedPropertyAtom(cells: string.Cells, key: word.Value): ?u32 {
 /// Allocates an ordinary object at `(fn_index, pc)` using a per-site `shape.SlackTracker`.
 /// Caller MUST have flushed `regs` to `env.vs` at `fp` before calling.
 export RayEnvOps.FastNewObject(env: mut Env, fn_index: u32, pc: u32): word.Value {
+    SyncShapeSweepEpoch(env)
     rid := env.realm.Id()
     sub := env.realm.Subspace()
     key := shape.MakeRootShapeKey(cell.InstanceOrdinary, realm.EncodeIntrinsicProto(realm.IntrinsicId.ObjectProto), 0, 0, sub, 0)
@@ -605,7 +606,14 @@ export RayEnvOps.FastNewObject(env: mut Env, fn_index: u32, pc: u32): word.Value
     } else if !sites[slot].tracker.IsSettled() {
         _ = sites[slot].tracker.RecordObservation(env.ss, none, sites[slot].pending_max) else {}
     }
-    alloc := sites[slot].tracker.BeginAlloc()
+    var alloc := sites[slot].tracker.BeginAlloc()
+    if env.ss.Table().RefExact(alloc.root_shape).IsNone() {
+        tr := shape.SlackTracker.New(env.ss, none, key) else err {
+            return Fault(env, err)
+        }
+        sites[slot] = SlackAllocSite(valid: true, fn_index: fn_index, pc: pc, realm_id: rid, pending_max: 0, tracker: tr)
+        alloc = sites[slot].tracker.BeginAlloc()
+    }
     env.jobs.ray_ic.RecordNewObjShape(fn_index, pc, rid, alloc.root_shape)
     env.jobs.ray_ic.last_alloc_site = Trunc[u32](slot)
     if sites[slot].tracker.IsSettled() {

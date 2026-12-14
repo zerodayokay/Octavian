@@ -52,6 +52,7 @@ export Inside.TrimIdle(mut self): OutOfMemory!TrimIdleStats {
     }
     // A no-op after the collection's own release; the one release when the collection could not run.
     _ = self.env.s.large.ReleaseUnused(self.env.s.c, self.env.s.tbl, mut *self.env.s.bt, none)
+    _ = self.env.s.chunks.DecommitCachedBlocks(self.env.s.c, self.env.s.tbl, &*self.env.s.bt)
     self.env.s.chunks.SetLargeBytes(self.env.s.large.LivePageBytes())
     var sc := try self.env.scratch.Sub()
     defer sc.Free()

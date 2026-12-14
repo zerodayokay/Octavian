@@ -15,7 +15,13 @@ Keep the input source and build settings alongside either artifact. Use bytes pr
 
 `octavian.CompileToLuma` takes an arena, a source name, source text, a module flag and JSX settings. You can compile without starting an engine. Use the same parse goal and transform settings as a source run.
 
+When a compile fails on its source, the error's kind is `ParseFailed` or `CompileFailed`, and `err.diag` says where and why. Print it as `{err.diag.ModuleName()}:{err.diag.line}:{err.diag.column}: {err.diag.message}`. For `ParseFailed`, these are the name, position and message a source run's SyntaxError gives. For `CompileFailed`, the message is the code generator's. As in a source run, a source name that is empty or holds a control character or line break shows as `<script>`. The column counts UTF-16 code units, and `line` is 0 when there is no position. The name keeps at most the first `LumaDiagNameBytes` bytes.
+
 `VerifyLuma` checks the envelope, including its version, build ID, lengths and checksum. The loader also verifies the instructions before executing them. `EvalLuma` returns a script's completion value or a module's namespace. `LoadLumaModule` requires module bytecode and takes the host's module ID.
+
+`CompileToLumaWithTypeIndex` also lowers `schema<T>()` calls whose types live in other files. It reads their summaries from a `TypeSummaryIndex`. The envelope's cache key covers only what that lowering read: the module IDs it resolved and the summaries it loaded. You can give every compile one index for the whole project. Adding or editing a file that a module never consulted leaves the module's bytes unchanged. That key is known only after the source is parsed, and the envelope stores only its digest, so a host cannot tell whether a cached compile against an index is still current without parsing the source again.
+
+To share that index between threads, build it once and call `Freeze`. The `FrozenTypeSummaryIndex` it returns can't change and is `Share`, so tasks on any thread can compile against it at once with `CompileToLumaWithFrozenIndex`. Its bytes live in the arena you passed to `Freeze`. `TypeSummaryIndex.Over` layers a per-compile builder over a frozen index, and the builder's own registrations take precedence.
 
 Keep the bytes in a host arena while loading. On a cache miss or incompatible envelope, compile the original source. On a JavaScript exception, report the failure. Retrying the source after the program started could run its side effects twice.
 

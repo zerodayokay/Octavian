@@ -145,7 +145,7 @@ TryAsyncRequestCall(
     env: mut Env, callee: &trusted.CellReader, fn_index: u32, receiver: word.Value,
     fp: u64, first: u32, argc: u32,
 ): ?word.Value {
-    if !word.IsObject(receiver) || env.host_event_loop.IsSome() ||
+    if !word.IsObject(receiver) || !HostAllowsFastQueue(&*env) ||
         env.realm.SecondaryRealmCount() != 0 || env.pk.Pending() ||
         env.s.agent_cx.js_depth >= env.s.agent_cx.js_depth_limit ||
         stack.LumenFrameBytes(0, 0, u64(argc)) > Room(&*env.s.agent_cx, env.s.agent_cx.vm_sp) {

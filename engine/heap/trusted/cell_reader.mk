@@ -27,7 +27,8 @@ export const NoCellReader: CellReader = CellReader(addr: 0, room: 0, size: 0)
 export BlockTable.ReadCell(&self, c: &cage.Cage, idx: u32, cell_size: u64): ?CellReader {
     // ValidExtent also covers the aligned header at offset zero. Take
     // the smaller of the two bounds before doing the shared HV4 check.
-    usable := if self.obj_usable_size < c.ObjUsableSize() { self.obj_usable_size } else { c.ObjUsableSize() }
+    cu := c.ObjUsableSize()
+    usable := if self.obj_usable_size < cu { self.obj_usable_size } else { cu }
     if !ValidExtent(idx, cell_size, usable) || !self.LiveStart(idx) { return none }
     start := bits.CageOffset(idx)
     return some(CellReader(addr: Trunc[uint](c.DecodeOffset(idx, 0)), room: usable -% start, size: cell_size))

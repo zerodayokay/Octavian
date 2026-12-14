@@ -304,8 +304,13 @@ DefineNamed(env: mut Env, o: &ObjView, k: prop.PropKey, desc: &PropertyDescripto
         return try GlobalDefineStringProp(env, o.obj, k.Index(), p.value, p.attrs)
     }
     // 1. Let current be ? O.[[GetOwnProperty]](P).
-    var h := HeapOf(mut *env.s)
-    current := OwnNamed(&h, env.ss, env.names.length, o, k)
+    // Empty non-dictionary ordinary/array/promise/etc. shapes cannot hold own named properties (except lazy Function.prototype).
+    is_lazy_proto := o.rec.instance_type == cell.InstanceFunction && k.word == AtomWord(env.names.prototype)
+    var current: ?elements.Property = none
+    if o.rec.prop_count != 0 || (o.rec.flags & shape.ShapeFlagDictionary) != 0 || is_lazy_proto {
+        var h := HeapOf(mut *env.s)
+        current = OwnNamed(&h, env.ss, env.names.length, o, k)
+    }
     // Lazy closure `.prototype`: materialize before Validate whenever the define preserves the existing
     // value or needs SameValue against a non-writable `.prototype` slot; otherwise clear the lazy flag once the
     // explicit replacement value is stored.

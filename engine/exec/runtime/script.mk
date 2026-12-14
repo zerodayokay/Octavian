@@ -250,6 +250,7 @@ export ScriptParseOptionsIn(a: &Arena, env: &Env): OutOfMemory!prism.ParseOption
         velox_schema_lowering: env.jobs.VeloxSchemaLowering(),
         vx_type_index: none,
         vx_module_id: try a.Dup(""),
+        collect_ts_meta: false,
     )
 }
 
@@ -283,7 +284,7 @@ export PrepareEntry(
 }
 
 /// Like `ScriptEvaluation`, backed by `bcache` (`MemoryBytecodeCache` or `HostBytecodeCache` disk hook):
-///   - Computes `cache.KeyOf(source, kind, goal, opts, build_id)`.
+///   - Computes `cache.KeyOf(source, kind, goal, opts, prism.VxNoTypeDeps, build_id)` (its options hold no type index).
 ///   - On hit (classic JS/TS/TSX scripts): loads `"LUMA"` via `cache.LoadScript` (interning all atoms
 ///     into `env`'s atom table), verifies every record via `VerifyAndPublish` (never skipping verification,
 ///     LB7/SX19), and executes immediately without parsing or generating.
@@ -319,7 +320,7 @@ PrepareCachedScript[C: BytecodeCache](
             env.module_hooks.IsSome() && parse_opts.vx_type_index.IsNone() {
             return try ParseAndCompile(env, code, a, name, text, kind, goal, &parse_opts)
         }
-        key := cache.KeyOf(text.AsBytes(), kind, goal, &parse_opts, build_id)
+        key := cache.KeyOf(text.AsBytes(), kind, goal, &parse_opts, &prism.VxNoTypeDeps, build_id)
         if cached := try bcache.Get(a, &key) {
             if hit := try TryLoadVerifiedModuleCache(env, code, a, cached, &key, build_id, name, text) {
                 return hit.fn_index
@@ -328,7 +329,7 @@ PrepareCachedScript[C: BytecodeCache](
         }
         return try ParseCompileModuleAndCache(env, code, a, name, text, kind, goal, &parse_opts, bcache, &key, build_id)
     }
-    key := cache.KeyOf(text.AsBytes(), kind, goal, &parse_opts, build_id)
+    key := cache.KeyOf(text.AsBytes(), kind, goal, &parse_opts, &prism.VxNoTypeDeps, build_id)
     if cached := try bcache.Get(a, &key) {
         if hit_fn := try TryLoadVerifiedCache(env, code, a, cached, &key, build_id, name, text) {
             return hit_fn

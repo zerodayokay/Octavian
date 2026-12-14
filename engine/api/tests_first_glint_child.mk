@@ -166,7 +166,7 @@ FirstGlintChildRunBound(env: mut runtime.Env, table: &trusted.TierBudgetTable, i
         s: mut *env.s, pk: env.pk, cycle: mut *env.cycle, ss: env.ss, agent: env.agent, atoms: env.atoms,
         realm: mut *env.realm, names: env.names, call: env.call, vs: mut *env.vs, code: mut *env.code,
         ray: env.ray, tier: env.tier, first_glint_budget: some(runtime.FirstGlintBudget(table: table, function_index: input.function_index)),
-        natives: env.natives, out: mut *env.out, script: env.script, scratch: env.scratch, jobs: mut *env.jobs,
+        natives: env.natives, out: mut *env.out, embed_buf: mut *env.embed_buf, script: env.script, scratch: env.scratch, jobs: mut *env.jobs,
         trusted_rem: mut *env.trusted_rem, types: env.types, after_collect: env.after_collect, proxy: env.proxy,
         clock: env.clock, symbol_reg: env.symbol_reg, hash_gen: env.hash_gen, pinned_syms: none,
         random_state: env.random_state, global_object: env.global_object, root_scope: env.root_scope,

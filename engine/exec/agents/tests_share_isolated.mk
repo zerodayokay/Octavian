@@ -483,7 +483,7 @@ TestIsolatedApiBody(
         tier: env.tier,
         first_glint_budget: env.first_glint_budget,
         natives: natives,
-        out: mut *env.out,
+        out: mut *env.out, embed_buf: mut *env.embed_buf,
         script: env.script,
         scratch: env.scratch,
         jobs: mut *env.jobs,
@@ -763,6 +763,7 @@ Agent2VerifyH7(
         return false
     }
     var out2 := List[u8].New(a)
+    var embed_buf2 := List[u8].New(a)
     var trem2 := halo.TrustedRemembered.New(a)
     defer trem2.Close()
     var jobs2 := runtime.JobQueue.New(a)
@@ -783,6 +784,7 @@ Agent2VerifyH7(
         first_glint_budget: none,
         natives: natives2,
         out: mut out2,
+        embed_buf: mut embed_buf2,
         script: none,
         scratch: a,
         jobs: mut jobs2,
@@ -953,10 +955,11 @@ Agent1PublishToInbox(
         return none
     }
     var out1 := List[u8].New(a)
+    var embed_buf1 := List[u8].New(a)
     var trem1 := halo.TrustedRemembered.New(a)
     defer trem1.Close()
     var jobs1 := runtime.JobQueue.New(a)
-    var env1 := runtime.Env(s: mut sh1, pk: pk1, cycle: mut cyc1, ss: ss, agent: some(&ag1), atoms: atoms, realm: mut r1, names: names1, call: runtime.Call, vs: mut vs1, code: mut ct1, ray: none, tier: none, first_glint_budget: none, natives: natives1, out: mut out1, script: none, scratch: a, jobs: mut jobs1, trusted_rem: mut trem1, types: types, after_collect: none, proxy: none, clock: none, symbol_reg: none, hash_gen: none, pinned_syms: none, random_state: runtime.RandomState.Default(), global_object: word.Undefined, root_scope: none, interrupt_hooks: trusted.NoInterruptHooks, host_event_loop: none, module_hooks: none)
+    var env1 := runtime.Env(s: mut sh1, pk: pk1, cycle: mut cyc1, ss: ss, agent: some(&ag1), atoms: atoms, realm: mut r1, names: names1, call: runtime.Call, vs: mut vs1, code: mut ct1, ray: none, tier: none, first_glint_budget: none, natives: natives1, out: mut out1, embed_buf: mut embed_buf1, script: none, scratch: a, jobs: mut jobs1, trusted_rem: mut trem1, types: types, after_collect: none, proxy: none, clock: none, symbol_reg: none, hash_gen: none, pinned_syms: none, random_state: runtime.RandomState.Default(), global_object: word.Undefined, root_scope: none, interrupt_hooks: trusted.NoInterruptHooks, host_event_loop: none, module_hooks: none)
     intr_ok1 := InstallTestIntrinsics(mut env1) else { false }
     if !intr_ok1 {
         _ = nur1.Release(c, tbl, mut *bt, mut *chunks, mut *cx1, none)

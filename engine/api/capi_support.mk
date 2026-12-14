@@ -397,7 +397,14 @@ export Inside.ValueKind(mut self, w: word.Value): i32 {
 
 /// Invokes JS callable `f` with `this_val` and `args`, mapping EXC/TERM to `EvalError`.
 export Inside.CallValue(mut self, f: word.Value, this_val: word.Value, args: []word.Value): EvalError!word.Value {
-    res := runtime.Call(mut self.env, f, this_val, args)
+    var pair: [2]word.Value = [f, this_val]
+    t := runtime.ReserveTopWith(mut self.env, pair[..]) else {
+        fail OutOfMemory
+    }
+    defer runtime.Release(mut self.env, t)
+    runtime.NotePublicMutatorActivity(&self.env)
+    runtime.SyncShapeSweepEpoch(mut self.env)
+    res := runtime.Call(mut self.env, t.Load(&*self.env.vs, 0), t.Load(&*self.env.vs, 1), args)
     if res == word.Exc {
         fail runtime.ScriptThrow(phase: runtime.Phase.Runtime)
     }

@@ -2,6 +2,7 @@
 // What: CellFor, JoinCell, GetElement, GetOwnElement, SetElement, Growth, SetElementInPlace, AllocGrowth, InstallGrowth, Widen, DefineElement, DeleteElement, and ElementIndexes.
 // How: widens lattice kinds monotonically along Int32 -> Double -> Ref32 -> Any (and packed -> holey), switches to Dictionary on sparse gaps or non-default attributes, and splits allocation from installation so no raw reference spans a safepoint.
 
+import oct_heap.cage
 import oct_heap.word
 import oct_platform.vm
 import shape
@@ -105,12 +106,42 @@ ElementIn(h: &ObjectHeap, sv: &StoreView, index: u32): ?Property {
     return none
 }
 
+/// Reads object `obj`'s own element `index`, reusing the store header reader on lattice stores so only two
+/// `ReadCell` calls (`obj` and its store) happen instead of three; none for a hole or absent element.
+ReadOwnElementAt(h: &ObjectHeap, obj: u32, index: u32): ?Property {
+    oh := h.ReadCell(obj, cage.ObjectHeaderBytes)
+    kind := oh.U8(cage.OffAux8) & cage.KindMask
+    idx := oh.U32(cage.OffElements)
+    if idx == 0 {
+        return none
+    }
+    if kind == KindDictionary {
+        t := ViewTable(h, idx)
+        sv := DictStoreView(&t)
+        return DictFind(&*h, &sv, index)
+    }
+    if !IsLatticeKind(kind) {
+        return none
+    }
+    sh := h.ReadCell(idx, StoreHeaderBytes)
+    sv := LatticeView(&sh, idx, kind)
+    if index >= sv.len {
+        return none
+    }
+    sr := sh.Resize(sv.size) else {
+        return none
+    }
+    v := ReadStoreSlot(&sr, &sv, SlotOf(&sv, index)) else {
+        return none
+    }
+    return some(Property(value: v, attrs: shape.AttrDefaultData))
+}
+
 /// Returns object `obj`'s own element `index`, or none for a hole or an absent element (E8: the caller looks up the
 /// prototype chain, or reads `undefined` while the no-elements protector holds). No allocation; one header read and
 /// one slot read for a lattice kind, one probe sequence for a Dictionary store.
 export GetElement(h: &ObjectHeap, obj: u32, index: u32): ?word.Value {
-    sv := ReadStore(&*h, obj)
-    p := ElementIn(&*h, &sv, index) else {
+    p := ReadOwnElementAt(&*h, obj, index) else {
         return none
     }
     return some(p.value)
@@ -120,8 +151,7 @@ export GetElement(h: &ObjectHeap, obj: u32, index: u32): ?word.Value {
 /// a sealed or frozen object's elements are non-configurable, a frozen one's data elements non-writable; a lattice
 /// element's stored attributes are the defaults, E9). The storage half of OrdinaryGetOwnProperty for an element.
 export GetOwnElement(h: &ObjectHeap, obj: u32, index: u32, flags: u16): ?Property {
-    sv := ReadStore(&*h, obj)
-    p := ElementIn(&*h, &sv, index) else {
+    p := ReadOwnElementAt(&*h, obj, index) else {
         return none
     }
     return some(Property(value: p.value, attrs: shape.EffectiveAttrs(flags, p.attrs)))

@@ -5,8 +5,10 @@
 /// Parses `src` with full ECMA-262 grammar, static early errors, and scope/closure analysis.
 export ParseSource(a: &Arena, src: Source into a, opts: ParseOptions): ParseResultError!ParseUnit from a, src {
     if idx := opts.vx_type_index {
-        var adapter := VxIndexResolver(index: idx)
-        return try ParseSourceInternal(a, src, opts, mut adapter, false)
+        var adapter := VxIndexResolver.New(idx)
+        var unit := try ParseSourceInternal(a, src, opts, mut adapter, false)
+        unit.vx_type_deps = adapter.Deps()
+        return unit
     }
     var no_res := VxNoTypeResolver(unused: 0)
     return try ParseSourceInternal(a, src, opts, mut no_res, false)
@@ -86,7 +88,7 @@ ParseWithPrivates[R: VxTypeResolver](
     // The parser's tables become the unit's where they are, with no copy.
     line_table := try p.lex.SnapshotLineTable(a)
     guard := p.guard
-    var Parser(lex, out, bodies: builders, classes: metas, class_decls, scratch, jsx_auto_refs, jsx_ssr_templates, jsx_ssr_tpl_refs, const_enums, vx_type_decls, vx_type_imports, vx_type_reexports, vx_pending_schemas, ..) := p
+    var Parser(lex, out, bodies: builders, classes: metas, class_decls, scratch, jsx_auto_refs, jsx_ssr_templates, jsx_ssr_tpl_refs, const_enums, vx_type_decls, vx_type_imports, vx_type_reexports, vx_pending_schemas, ts_annots, ts_decls, ts_imports, ..) := p
     // Parse-time state, left to the arena.
     _ = lex
     _ = scratch
@@ -98,6 +100,18 @@ ParseWithPrivates[R: VxTypeResolver](
     _ = vx_type_imports
     _ = vx_type_reexports
     _ = vx_pending_schemas
+    ts_meta := if opts.collect_ts_meta {
+        TsUnitMeta(
+            annots: ts_annots.Done()[..],
+            decls: ts_decls.Done()[..],
+            imports: ts_imports.Done()[..],
+        )
+    } else {
+        _ = ts_annots
+        _ = ts_decls
+        _ = ts_imports
+        TsUnitMeta.Empty()
+    }
     bodies := try FreezeBodies(a, mut builders)
     classes := try FreezeClasses(a, &metas, mut class_decls)
     ParseOutput(atoms, lits, diags: diag_list) := out
@@ -116,5 +130,7 @@ ParseWithPrivates[R: VxTypeResolver](
         diagnostics: diags,
         canonical_error: SelectCanonicalError(diags),
         vx_type_summary: vx_summary,
+        vx_type_deps: VxNoTypeDeps,
+        ts_meta: ts_meta,
     )
 }

@@ -10,7 +10,6 @@ import oct_exec.builtins.table
 import builtin_string = oct_exec.builtins.string
 import oct_exec.runtime
 import oct_heap.cage
-import oct_heap.trusted
 import oct_heap.word
 import oct_object.cell
 import oct_object.closure
@@ -27,8 +26,10 @@ struct HeliosBuiltinDirectArg {
 // write barrier), then the store length and the array's `length` (ECMA-262 23.1.3.23 steps 5 to 7 for one item), and
 // the new length returned; none (nothing changed) for any other receiver, a full store or a length past 2^32 - 2.
 TryBuiltinPushDirect(env: mut runtime.Env, this_val: u64, v: u64): ?word.Value {
-    len := runtime.TryPushElement(env, this_val, v) else { return none }
-    return some(array.Num(u64(len)))
+    if len := runtime.TryPushElement(env, this_val, v) {
+        return some(array.Num(u64(len)))
+    }
+    return runtime.TryPushElementGrow(env, this_val, v)
 }
 
 // `String(v)` for a Number or a String `v` (ECMA-262 22.1.1.1 steps 2 and 4: ToString(v), returned as is when no
@@ -60,20 +61,13 @@ BuiltinIndex(env: &runtime.Env, callee: word.Value): ?u32 {
     if !cell.IsFunctionType(t) || t == cell.InstanceClassConstructor || t == cell.InstanceBoundFunction || (fn_rec.flags & shape.ShapeFlagCallable) == 0 {
         return none
     }
-    fn_index := fr.U32(closure.OffFunctionIndex)
-    entry := env.code.GetFunction(fn_index) else {
-        return none
-    }
-    if entry.Kind() != trusted.CodeKindNative {
-        return none
-    }
-    return some(fn_index)
+    return some(fr.U32(closure.OffFunctionIndex))
 }
 
 // A miss leaves the stage untouched so the ordinary call can retry safely.
 TryHeliosBuiltinDirectWords(env: mut runtime.Env, callee: u64, this_val: u64, arg0: u64): ?word.Value {
     fn_index := BuiltinIndex(&*env, callee) else { return none }
-    nat := env.natives.Lookup(fn_index) else {
+    nat := env.natives.LookupDirect(fn_index) else {
         return none
     }
     nat_addr := EntBodyAddr(&nat)

@@ -169,10 +169,6 @@ Marker.Trace(mut self, idx: u32, count_live: bool) {
         self.unsized = self.unsized +% 1
         return
     }
-    cell := hdr.Resize(plan.bytes) else {
-        self.unsized = (u32(self.bt.LoadState(idx >> 12)) << 28) | 3
-        return
-    }
     if plan.filler {
         // A filler holds no field and no reference names one (AL2): a marked filler is a corrupt reference.
         self.unsized = (u32(self.bt.LoadState(idx >> 12)) << 28) | 4
@@ -201,6 +197,13 @@ Marker.Trace(mut self, idx: u32, count_live: bool) {
     }
     if count_live {
         _ = self.bt.AddLiveBytes(idx >> 12, Trunc[u32](math.Min(plan.bytes, u64(0xFFFF_FFFF))))
+    }
+    if plan.IsPointerFree() {
+        return
+    }
+    cell := hdr.Resize(plan.bytes) else {
+        self.unsized = (u32(self.bt.LoadState(idx >> 12)) << 28) | 3
+        return
     }
     var mt := MarkerCellTracer(m: mut *self, cell: &cell, idx: idx)
     TraceCellWith(&plan, &hdr, &cell, idx, mut mt)

@@ -118,6 +118,7 @@ EnvOnHeap(input: []u8, a: &Arena, s: mut string.StrHeap, henv: &string.HeapEnv, 
     test_fn := PublishTestFn(mut ct, &cap, &ss_store, a) else { 0 }
     run.ck.That(test_fn == TestRayIndex)
     var out := List[u8].New(a)
+    var embed_buf := List[u8].New(a)
     var trem := halo.TrustedRemembered.New(a)
     defer trem.Close()
     var types := try trusted.InstanceTypeTable.NewDefault()
@@ -146,6 +147,7 @@ EnvOnHeap(input: []u8, a: &Arena, s: mut string.StrHeap, henv: &string.HeapEnv, 
         first_glint_budget: none,
         natives: natives,
         out: mut out,
+        embed_buf: mut embed_buf,
         script: none,
         scratch: a,
         jobs: mut jobs,

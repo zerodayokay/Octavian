@@ -8,6 +8,7 @@ import oct_front.lumen
 import oct_front.spectrum.ops
 import oct_heap.cage
 import oct_heap.cx
+import oct_heap.halo
 import oct_heap.trusted
 import oct_heap.stack
 import oct_heap.word
@@ -125,6 +126,60 @@ GenSlotGet(env: &Env, gen_idx: u32, slot: u32): word.Value {
         return word.Undefined
     }
     return CaptureListAtIn(env, st, GenStateLen, slot)
+}
+
+const GenInitAsyncSlots: int = 14
+
+// Writes all initial AsyncFunction suspension slots in one state lookup (`CellInitWords` when nursery-resident,
+// single-lookup `StoreValue` fallback if `AllocGeneratorObj` promoted the state list).
+InitAsyncStartSlots(env: mut Env, t: &Temps, cells: u32, fn_idx: u32, dest_reg: u32, fp: u64): bool {
+    g_idx := word.RefIndex(t.Load(&*env.vs, 5))
+    st := env.s.bt.CellLoadRef32(env.s.c, g_idx, GenCellBytes, OffGenStateRef)
+    if st == 0 {
+        return false
+    }
+    st_sz := closure.CaptureListBytes(GenStateLen +% cells)
+    callee := t.Load(&*env.vs, 0)
+    nt := t.Load(&*env.vs, 1)
+    prom := t.Load(&*env.vs, 2)
+    res := t.Load(&*env.vs, 3)
+    rej := t.Load(&*env.vs, 4)
+    fn_w := BoxU64Num(u64(fn_idx))
+    reg_w := word.BoxInt32(Trunc[i32](dest_reg))
+    fp_w := BoxU64Num(fp)
+    if halo.IndexInNursery(&*env.s.bt, st) {
+        var words: [GenInitAsyncSlots]u64 = [
+            callee, nt, word.Undefined, prom, res, rej, word.Undefined, word.Undefined,
+            fn_w, word.Undefined, word.Undefined, word.Undefined, reg_w, fp_w,
+        ]
+        return env.s.bt.CellInitWords(env.s.c, st, st_sz, closure.OffCaptureListWords, words[0..GenInitAsyncSlots])
+    }
+    return StoreAsyncStartSlotFrom(env, t, st_sz, GenSlotPromise, 2) &&
+        StoreAsyncStartSlotFrom(env, t, st_sz, GenSlotResolve, 3) &&
+        StoreAsyncStartSlotFrom(env, t, st_sz, GenSlotReject, 4) &&
+        StoreAsyncStartSlotFrom(env, t, st_sz, GenSlotCallee, 0) &&
+        StoreAsyncStartSlotFrom(env, t, st_sz, GenSlotNewTarget, 1) &&
+        StoreAsyncStartSlotRaw(env, t, st_sz, GenSlotFnIndex, BoxU64Num(u64(fn_idx))) &&
+        StoreAsyncStartSlotRaw(env, t, st_sz, GenSlotGenReg, word.BoxInt32(Trunc[i32](dest_reg))) &&
+        StoreAsyncStartSlotRaw(env, t, st_sz, GenSlotActiveFp, BoxU64Num(fp))
+}
+
+StoreAsyncStartSlotFrom(env: mut Env, t: &Temps, st_sz: u64, slot: u32, val_slot: u64): bool {
+    var h := HeapOf(mut *env.s)
+    st := h.LoadU32(word.RefIndex(t.Load(&*env.vs, 5)), GenCellBytes, OffGenStateRef)
+    if st == 0 {
+        return false
+    }
+    return h.StoreValue(st, st_sz, closure.OffCaptureListWords +% (u64(slot) << 3), t.Load(&*env.vs, val_slot))
+}
+
+StoreAsyncStartSlotRaw(env: mut Env, t: &Temps, st_sz: u64, slot: u32, raw_w: u64): bool {
+    var h := HeapOf(mut *env.s)
+    st := h.LoadU32(word.RefIndex(t.Load(&*env.vs, 5)), GenCellBytes, OffGenStateRef)
+    if st == 0 {
+        return false
+    }
+    return h.StoreValue(st, st_sz, closure.OffCaptureListWords +% (u64(slot) << 3), raw_w)
 }
 
 // Writes a non-GC raw/immediate word (`Undefined`, boxed i32/f64) into `t[gen_slot]`'s state CaptureList.
@@ -373,9 +428,10 @@ GenStartAt(env: mut Env, fp: u64, x: &Exited): Resume {
             return Resume(fp: fp, pc: x.ins.pc, raise: g)
         }
         t.Store(mut *env.vs, 5, g)
-        _ = GenSlotSetFrom(env, &t, 5, GenSlotPromise, 2)
-        _ = GenSlotSetFrom(env, &t, 5, GenSlotResolve, 3)
-        _ = GenSlotSetFrom(env, &t, 5, GenSlotReject, 4)
+        env.jobs.active_gen_reg = dest_reg
+        _ = InitAsyncStartSlots(env, &t, cells, fn_idx, dest_reg, fp)
+        env.vs.WriteReg(fp, dest_reg, t.Load(&*env.vs, 5))
+        return Resume(fp: fp, pc: x.next, raise: word.Undefined)
     }
 
     _ = GenSlotSetFrom(env, &t, 5, GenSlotCallee, 0)

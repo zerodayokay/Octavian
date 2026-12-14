@@ -5,7 +5,7 @@
 //    + Halo GC-driven finalization under `StressVerifyHeap | StressEvacuateAll` (closing TECH_DEBT.md:63,67,70).
 // 3. Direct-to-wire `Inside.StringifyJsonUtf8To`: full ECMA-262 parity + ZERO Halo JS string/heap allocation proof.
 // 4. `PrebuildObjectShape` / `AllocShapedObject` / monomorphic JS IC reads / moving-GC stress (`StressEvacuateAll`)
-//    + `V-042` shape inspection & named projection (`ObjectShapeId`, `InspectObjectShapeLayout`, `ReadObjectSlotDirect`,
+//    + shape inspection & named projection (`ObjectShapeId`, `InspectObjectShapeLayout`, `ReadObjectSlotDirect`,
 //    `ReadObjectOwnDataPropertyFast`, `ReadObjectOwnPropertyByName`) across inline, overflow, getter, dict, Proxy.
 
 import oct_exec.agents
@@ -299,7 +299,7 @@ Vx06ExtEngine(e: mut Engine, sc: &Scope, c: &Vx06ExtCase into sc) {
     cl.Close(e)
 }
 
-test "OCT-VX-06.1: zero-copy ExternalMem AdoptBuffer, WithHost, Wasm, and lockdown parity" (sys: &System) {
+test "zero-copy ExternalMem AdoptBuffer, WithHost, Wasm, and lockdown parity" (sys: &System) {
     for mode in 0..2 {
         is_lockdown := mode == 1
         probe := Vx06NewProbe()
@@ -317,7 +317,7 @@ test "OCT-VX-06.1: zero-copy ExternalMem AdoptBuffer, WithHost, Wasm, and lockdo
             return
         }
         if !probe.Passed() {
-            sys.PrintErr("OCT-VX-06.1 FAIL (lockdown={l}): seen={s} failed={f} first_fail={ff}\n", (
+            sys.PrintErr("external buffer adoption failed (lockdown={l}): seen={s} failed={f} first_fail={ff}\n", (
                 l: is_lockdown,
                 s: probe.seen.Load(atomic.Relaxed),
                 f: probe.failed.Load(atomic.Relaxed),
@@ -457,7 +457,7 @@ Vx06CompactEngine(e: mut Engine, sc: &Scope, c: &Vx06CompactCase into sc) {
     cl.Close(e)
 }
 
-test "OCT-VX-06.2: 20,000-cycle ExternalMem slot compaction and GC-driven finalization under stress" (sys: &System) {
+test "20,000-cycle ExternalMem slot compaction and GC-driven finalization under stress" (sys: &System) {
     probe := Vx06NewProbe()
     host := Vx06HostState(
         fin_calls: atomic.Atomic[u32].New(0),
@@ -475,7 +475,7 @@ test "OCT-VX-06.2: 20,000-cycle ExternalMem slot compaction and GC-driven finali
         return
     }
     if !probe.Passed() {
-        sys.PrintErr("OCT-VX-06.2 FAIL: seen={s} failed={f} first_fail={ff} calls={c}\n", (
+        sys.PrintErr("slot compaction failed: seen={s} failed={f} first_fail={ff} calls={c}\n", (
             s: probe.seen.Load(atomic.Relaxed),
             f: probe.failed.Load(atomic.Relaxed),
             ff: probe.first_fail.Load(atomic.Relaxed),
@@ -657,7 +657,7 @@ Vx06SimpleEngine(e: mut Engine, sc: &Scope, c: &Vx06SimpleCase into sc) {
     cl.Close(e)
 }
 
-test "OCT-VX-06.3: Inside.StringifyJsonUtf8To spec parity and zero-allocation fast path" (sys: &System) {
+test "Inside.StringifyJsonUtf8To spec parity and zero-allocation fast path" (sys: &System) {
     probe := Vx06NewProbe()
     rc := Vx06SimpleCase(a: sys.arena, probe: &probe, body: Vx06JsonInside)
     Run[&Vx06SimpleCase](sys.arena, sys.io, Options.Default(), &rc, Vx06SimpleEngine) else {
@@ -665,7 +665,7 @@ test "OCT-VX-06.3: Inside.StringifyJsonUtf8To spec parity and zero-allocation fa
         return
     }
     if !probe.Passed() {
-        sys.PrintErr("OCT-VX-06.3 FAIL: seen={s} failed={f} first_fail={ff}\n", (
+        sys.PrintErr("JSON serialization failed: seen={s} failed={f} first_fail={ff}\n", (
             s: probe.seen.Load(atomic.Relaxed),
             f: probe.failed.Load(atomic.Relaxed),
             ff: probe.first_fail.Load(atomic.Relaxed),
@@ -676,7 +676,7 @@ test "OCT-VX-06.3: Inside.StringifyJsonUtf8To spec parity and zero-allocation fa
 }
 
 // ============================================================================
-// Test 4: PrebuildObjectShape, AllocShapedObject, monomorphic IC, moving-GC stress, V-042 inspection
+// Test 4: PrebuildObjectShape, AllocShapedObject, monomorphic IC, moving-GC stress, inspection
 // ============================================================================
 
 Vx06InspectOrFail(w: &Inside, p: &Vx06Probe, sid: u32, out: mut List[ShapedFieldDesc]): ?ObjectShapeLayout {
@@ -860,7 +860,7 @@ Vx06ShapedInside(w: mut Inside, p_ref: mut &Vx06Probe) {
     }
     p.Check(jok && Vx06BytesEq(jout.Items(), "{\"customerId\":\"cust_0\",\"totalCents\":100,\"paid\":true,\"note\":\"vip\"}".AsBytes()))
 
-    // 4. V-042 Shape Inspection & Named Response Projection (reordered keys, overflow slots, getters, dict, Proxy)!
+    // 4. Shape Inspection & Named Response Projection (reordered keys, overflow slots, getters, dict, Proxy)!
     atom_cid := w.InternAtom("customerId") else {
         p.Check(false)
         return
@@ -875,7 +875,7 @@ Vx06ShapedInside(w: mut Inside, p_ref: mut &Vx06Probe) {
         p.Check(false)
     }
 
-    // 4a. Reordered JS-returned object with extra secret field (V-042 projection by name, never raw slot order!).
+    // 4a. Reordered JS-returned object with extra secret field (projection by name, never raw slot order!).
     reord := Vx06Eval(w, p, "a042_reord.js", "({ extraSecret: 'hide', totalCents: 777, customerId: 'c_reord' })")
     reord_sid := w.ObjectShapeId(reord) else {
         p.Check(false)
@@ -979,7 +979,7 @@ Vx06ShapedInside(w: mut Inside, p_ref: mut &Vx06Probe) {
     p.Check(hv == 0 && !w.HeapLost())
 }
 
-test "OCT-VX-06.4: PrebuildObjectShape, AllocShapedObject, monomorphic IC, moving-GC stress, V-042 inspection" (sys: &System) {
+test "PrebuildObjectShape, AllocShapedObject, monomorphic IC, moving-GC stress, inspection" (sys: &System) {
     probe := Vx06NewProbe()
     rc := Vx06SimpleCase(a: sys.arena, probe: &probe, body: Vx06ShapedInside)
     var opts := Options.Default()
@@ -989,7 +989,7 @@ test "OCT-VX-06.4: PrebuildObjectShape, AllocShapedObject, monomorphic IC, movin
         return
     }
     if !probe.Passed() {
-        sys.PrintErr("OCT-VX-06.4 FAIL: seen={s} failed={f} first_fail={ff}\n", (
+        sys.PrintErr("object projection failed: seen={s} failed={f} first_fail={ff}\n", (
             s: probe.seen.Load(atomic.Relaxed),
             f: probe.failed.Load(atomic.Relaxed),
             ff: probe.first_fail.Load(atomic.Relaxed),

@@ -10,17 +10,21 @@ import tuning
 export const OffArrayLength: u64 = 16
 
 /// Bytes of an Array cell up to and including its `length` field.
-const ArrayLengthEnd: u64 = 24
+export const ArrayLengthEnd: u64 = 24
 
-/// Returns array `arr`'s `length` (E10): an Int32 or a Double word holding an integer in [0, 2^32 - 1]. A corrupted
-/// word gives a wrong length in range, never a panic (CS20).
-export ArrayLength(h: &ObjectHeap, arr: u32): u32 {
-    w := h.LoadValue(arr, ArrayLengthEnd, OffArrayLength)
+/// Decodes an array's `length` word (E10): an Int32 or a Double word holding an integer in [0, 2^32 - 1].
+export DecodeArrayLength(w: word.Value): u32 {
     if word.IsInt32(w) {
         return Trunc[u32](w)
     }
     d := word.UnboxDouble(w)
     return if d >= 0.0 && d <= 4294967295.0 { Trunc[u32](Cast[u64](d)) } else { 0 }
+}
+
+/// Returns array `arr`'s `length` (E10): an Int32 or a Double word holding an integer in [0, 2^32 - 1]. A corrupted
+/// word gives a wrong length in range, never a panic (CS20).
+export ArrayLength(h: &ObjectHeap, arr: u32): u32 {
+    return DecodeArrayLength(h.LoadValue(arr, ArrayLengthEnd, OffArrayLength))
 }
 
 /// Returns `len` as the `length` field holds it: an Int32 when it fits, else an exact Double (V8).

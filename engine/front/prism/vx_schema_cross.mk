@@ -421,7 +421,33 @@ VxEvaluator.EvalQualifiedTypeRef[R: VxTypeResolver](
         fail VxspLowerError(pos: pos, reason: "cyclic cross-file type re-export detected")
     }
     child_ctx := VxEvalCtx(a: ctx.a, scope_idx: resolved.scope_idx)
-    return try self.EvalLocalDecl(child_ctx, resolver, pos, resolved.decl_name, args, depth + 1)
+    return try self.EvalCrossDecl(ctx.scope_idx, child_ctx, resolver, pos, resolved.decl_name, args, depth + 1)
+}
+
+// Evaluates declaration `name` of `child`'s scope, reached from scope `from_scope` by the reference at `pos`. Positions
+// inside another module's declarations are offsets into that module, so an error raised there is reported, once it
+// leaves for the root module (scope 0), at `pos`: the root's reference that led to it.
+VxEvaluator.EvalCrossDecl[R: VxTypeResolver](
+    mut self,
+    from_scope: int,
+    child: VxEvalCtx into self,
+    resolver: mut R,
+    pos: u32,
+    name: str,
+    args: []u32,
+    depth: int,
+): VxspError!u32 {
+    if from_scope != 0 || child.scope_idx == 0 {
+        return try self.EvalLocalDecl(child, resolver, pos, name, args, depth)
+    }
+    return self.EvalLocalDecl(child, resolver, pos, name, args, depth) else err {
+        match err {
+            VxspLowerError(pos: _, reason) { fail VxspLowerError(pos: pos, reason: reason) }
+            LexError(kind, pos: _) { fail LexError(kind: kind, pos: pos) }
+            ParseError(kind, pos: _, phase) { fail ParseError(kind: kind, pos: pos, phase: phase) }
+            _ { fail err }
+        }
+    }
 }
 
 // Attempts to resolve `name` via `ctx.scope_idx`'s imports when not declared locally in `ctx.scope_idx`.
@@ -461,7 +487,7 @@ VxEvaluator.EvalImportedDecl[R: VxTypeResolver](
         fail VxspLowerError(pos: pos, reason: "cyclic cross-file type re-export detected")
     }
     child_ctx := VxEvalCtx(a: ctx.a, scope_idx: resolved.scope_idx)
-    return try self.EvalLocalDecl(child_ctx, resolver, pos, resolved.decl_name, args, depth + 1)
+    return try self.EvalCrossDecl(ctx.scope_idx, child_ctx, resolver, pos, resolved.decl_name, args, depth + 1)
 }
 
 VxLowerSpanToBytesWithResolver[R: VxTypeResolver](
@@ -510,7 +536,7 @@ export LowerTsSchemaToVxspWithIndex(
     var p := try Parser.New(&sub, psrc, opts)
     span_idx := try p.ParseBodyStatements(true, true, true)
     try p.EndBody(0, span_idx, psrc.Len())
-    var res_adapter := VxIndexResolver(index: index)
+    var res_adapter := VxIndexResolver.New(index)
     res := try VxLowerSpanToBytesWithResolver(
         a,
         norm_name,

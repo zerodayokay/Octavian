@@ -156,7 +156,8 @@ Parser.ParseTsParamElement(mut self): ParseResultError!u32 {
         }
         try self.CurBodyMut().ts_param_props.Push(TsParamProp(atom: pn.a, pos: pn.pos))
     }
-    try self.TsSkipParamSuffix()
+    pat_pos := self.CurBody().nodes.Items()[int(pat)].pos
+    try self.TsSkipParamSuffix(pat_pos)
     return try self.ParseBindingDefault(pat)
 }
 
@@ -184,7 +185,10 @@ Parser.ParseFormalParams(
     forbid_dups: bool,
 ): ParseResultError!void {
     if self.ts && self.cur.kind == TokenKind.Lt {
+        lt_start := self.cur.start
         try self.TsSkipTypeParams()
+        gt_end := self.prev_tok.start +% self.prev_tok.len
+        try self.TsRecordAnnot(TsAnnotKind.TypeParams, 0, self.CurBody().start_pos, lt_start, gt_end)
     }
     p_open := try self.Expect(TokenKind.LParen, LexGoal.Div)
     if self.ts {
@@ -224,7 +228,14 @@ Parser.ParseFormalParams(
             stok := try self.Advance(LexGoal.Div)
             target := try self.ParseBindingPattern(false, true)
             if self.ts {
-                try self.TsSkipAnnotation()
+                if self.cur.kind == TokenKind.Colon {
+                    _ = try self.Advance(LexGoal.Div)
+                    ts := self.cur.start
+                    try self.TsSkipType()
+                    te := self.prev_tok.start +% self.prev_tok.len
+                    tpos := self.CurBody().nodes.Items()[int(target)].pos
+                    try self.TsRecordAnnot(TsAnnotKind.Param, TsAnnotFlagRest, tpos, ts, te)
+                }
             }
             try self.CollectPatternParamNames(target, mut seen_names)
             try self.ScratchPush(try self.CurBodyMut().AddNode(AstNode(kind: NodeKind.RestElement, flags: 0, pos: stok.start, a: target, b: 0)))
@@ -264,7 +275,7 @@ Parser.ParseFormalParams(
     }
     end_p := try self.Expect(TokenKind.RParen, LexGoal.RegExp)
     if self.ts {
-        try self.TsSkipReturnAnnotation()
+        try self.TsSkipReturnAnnotation(self.CurBody().start_pos)
     }
     self.CurBodyMut().param_end_pos = end_p.start + end_p.len
     self.CurBodyMut().has_simple_params = is_simple

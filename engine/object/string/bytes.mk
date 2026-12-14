@@ -27,40 +27,38 @@ export Cells.Bytes(self, idx: u32, size: u64, off: u64, len: u64): ?[]u8 from se
     return self.bt.CellBytes(self.c, idx, size, off, len)
 }
 
-/// The bytes of flat string `idx` when it carries the exact valid-UTF-8 flag (T4), in place, through one HV4 check of
-/// its cell; none for any other form or a
-/// string without the flag, which take `Resolve` and `SpanIn`.
-export Cells.FlatUtf8Bytes(self, idx: u32): ?[]u8 from self {
-    r := self.bt.ReadCell(self.c, idx, FixedCellBytes) else {
-        return none
-    }
-    if r.U32(cage.OffShapeId) != FormFlat || (r.U8(cage.OffAux8) & FlagUtf8) == 0 {
-        return none
-    }
-    n := u64(r.U32(OffByteLen))
-    full := r.Resize(FlatCellSize(n)) else {
-        return none
-    }
-    return self.bt.ReaderBytes(&full, OffData, n)
-}
+const MaxThinHops: int = 3
 
-/// Bytes of ASCII text in a flat cell, possibly reached through the two
-/// thin links permitted by Resolve. Slices and ropes use SpanOf or Flatten.
-export Cells.AsciiBytes(self, idx: u32): ?[]u8 from self {
+/// The bytes of flat string `idx` when it carries `flag` (T4), following up to two `FormThin` links, in place,
+/// through HV4 checks; none for any other form or a string without the flag.
+Cells.FlatFlaggedBytes(self, idx: u32, flag: u8): ?[]u8 from self {
     var next := idx
-    for _ in 0..3 {
+    for _ in 0..MaxThinHops {
         r := self.bt.ReadCell(self.c, next, FixedCellBytes) else { return none }
         form := r.U32(cage.OffShapeId)
         if form == FormThin {
             next = r.U32(OffRef)
             continue
         }
-        if form != FormFlat || (r.U8(cage.OffAux8) & FlagAscii) == 0 { return none }
+        if form != FormFlat || (r.U8(cage.OffAux8) & flag) == 0 { return none }
         n := u64(r.U32(OffByteLen))
         full := r.Resize(FlatCellSize(n)) else { return none }
         return self.bt.ReaderBytes(&full, OffData, n)
     }
     return none
+}
+
+/// The bytes of flat string `idx` when it carries the exact valid-UTF-8 flag (T4), possibly reached through two thin
+/// links, in place, through HV4 checks; none for any other form or a string without the flag, which take `Resolve`
+/// and `SpanIn`.
+export Cells.FlatUtf8Bytes(self, idx: u32): ?[]u8 from self {
+    return self.FlatFlaggedBytes(idx, FlagUtf8)
+}
+
+/// Bytes of ASCII text in a flat cell, possibly reached through the two
+/// thin links permitted by Resolve. Slices and ropes use SpanOf or Flatten.
+export Cells.AsciiBytes(self, idx: u32): ?[]u8 from self {
+    return self.FlatFlaggedBytes(idx, FlagAscii)
 }
 
 /// The bytes of span `s`, in place; none when HV4 refuses its cell.

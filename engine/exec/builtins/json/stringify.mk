@@ -134,6 +134,41 @@ EstimateStringifyCap(env: &runtime.Env, v: word.Value): int {
                 if s_est > est {
                     est = s_est
                 }
+                if ema == 0 && rec.inline_cap > 0 {
+                    var probe_n := Cast[int](rec.prop_count)
+                    if Cast[int](rec.inline_cap) < probe_n {
+                        probe_n = Cast[int](rec.inline_cap)
+                    }
+                    if probe_n > 4 {
+                        probe_n = 4
+                    }
+                    if full_r := r0.Resize(cell.ObjectCellSize(u32(rec.internal_words), u32(rec.inline_cap))) {
+                        var nested_est := s_est
+                        for si in 0..probe_n {
+                            sv := full_r.Value(cell.InlineSlotOffset(u32(rec.internal_words), Cast[u32](si)))
+                            shi := Trunc[u32](sv >> 32)
+                            sidx := Trunc[u32](sv)
+                            if shi == word.HiString {
+                                nested_est +%= u64(env.s.Cells().ByteLen(sidx)) +% 16
+                            } else if shi == word.HiObject {
+                                if sr0 := bt.ReadCell(c, sidx, cage.ObjectHeaderBytes) {
+                                    srec := env.ss.GetShape(sr0.U32(0))
+                                    if srec.instance_type == cell.InstanceArray {
+                                        if sar := sr0.Resize(24) {
+                                            alen := u64(ReadArrayLenWord(sar.Value(elements.OffArrayLength)))
+                                            akind := sar.U8(cage.OffAux8) & cage.KindMask
+                                            aper: u64 = if akind == elements.KindPackedRef32 { 160 } else { 16 }
+                                            nested_est +%= if alen > 65536 { u64(1 << 20) } else { alen *% aper +% 16 }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if nested_est > est {
+                            est = nested_est
+                        }
+                    }
+                }
             }
         }
         if ema_est > est {

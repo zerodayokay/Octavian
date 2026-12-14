@@ -144,6 +144,70 @@ export ReadStoreSlot(reader: &trusted.CellReader, sv: &StoreView, s: u32): ?word
     return some(bits.TagWord(word.TagInt32, raw))
 }
 
+/// Copies `n` packed elements from lattice store cell `store_idx` of `kind` into `out[0..n]` in one cell check.
+/// Returns false for no store, non-packed kind, out-of-bounds length/capacity, or a hole.
+export CopyPackedLatticeElements(h: &ObjectHeap, kind: u8, store_idx: u32, n: u32, out: mut []word.Value): bool {
+    if n == 0 {
+        return true
+    }
+    packed := kind == KindPackedInt32 || kind == KindPackedDouble || kind == KindPackedRef32 || kind == KindPackedAny
+    if store_idx == 0 || !packed || Cast[int](n) > out.Len() {
+        return false
+    }
+    sh := h.bt.ReadCell(h.c, store_idx, StoreHeaderBytes) else {
+        return false
+    }
+    sv := LatticeView(&sh, store_idx, kind)
+    if n > sv.len || sv.start > sv.cap || n > sv.cap -% sv.start {
+        return false
+    }
+    r := sh.Resize(sv.size) else {
+        return false
+    }
+    if kind == KindPackedRef32 {
+        var off := StoreHeaderBytes +% 4 *% u64(sv.start)
+        for i in 0..Cast[int](n) {
+            raw := r.U32(off)
+            if raw == 0 {
+                return false
+            }
+            out[i] = word.EncodeObjectUnchecked(raw)
+            off +%= 4
+        }
+        return true
+    }
+    if kind == KindPackedAny {
+        var off := StoreHeaderBytes +% 8 *% u64(sv.start)
+        for i in 0..Cast[int](n) {
+            w := r.Value(off)
+            if w == word.Hole {
+                return false
+            }
+            out[i] = w
+            off +%= 8
+        }
+        return true
+    }
+    if kind == KindPackedInt32 {
+        var off := StoreHeaderBytes +% 4 *% u64(sv.start)
+        for i in 0..Cast[int](n) {
+            out[i] = bits.TagWord(word.TagInt32, r.U32(off))
+            off +%= 4
+        }
+        return true
+    }
+    var off := StoreHeaderBytes +% 8 *% u64(sv.start)
+    for i in 0..Cast[int](n) {
+        w := r.Value(off)
+        if w == HoleNaN {
+            return false
+        }
+        out[i] = w
+        off +%= 8
+    }
+    return true
+}
+
 /// Copies elements `0..n` of object `obj`'s packed lattice store into `out[0..n]` after one HV4 check of the store
 /// cell (a native's bulk read of a packed array, where `GetElement` per element repeats the store header
 /// read and the cell check). False, with `out` unspecified, for no store, a holey, Dictionary or non-lattice store,
@@ -153,23 +217,12 @@ export CopyPackedElements(h: &ObjectHeap, obj: u32, n: u32, out: mut []word.Valu
     if n == 0 {
         return true
     }
-    sv := ReadStore(&*h, obj)
-    packed := sv.kind == KindPackedInt32 || sv.kind == KindPackedDouble || sv.kind == KindPackedRef32 || sv.kind == KindPackedAny
-    if sv.idx == 0 || !packed || n > sv.len || Cast[int](n) > out.Len() {
+    oh := h.bt.ReadCell(h.c, obj, cage.ObjectHeaderBytes) else {
         return false
     }
-    r := h.bt.ReadCell(h.c, sv.idx, sv.size) else {
-        return false
-    }
-    if sv.start > sv.cap || n > sv.cap -% sv.start {
-        return false
-    }
-    for i in 0..n {
-        out[Cast[int](i)] = ReadStoreSlot(&r, &sv, SlotOf(&sv, i)) else {
-            return false
-        }
-    }
-    return true
+    kind := oh.U8(cage.OffAux8) & cage.KindMask
+    idx := oh.U32(cage.OffElements)
+    return CopyPackedLatticeElements(h, kind, idx, n, out)
 }
 
 /// Returns `v` as a Double store holds it: an Int32 converted exactly, any NaN replaced by FFF8_0000_0000_0000 so the

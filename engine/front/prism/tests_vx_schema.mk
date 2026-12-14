@@ -1,4 +1,4 @@
-// Comprehensive unit tests for (`V-042`):
+// Schema extraction and named field projection:
 // Phase-A single-unit Prism `schema<T>()` and `route.*<Req, Res>(...)` `"VXSP"` v1 lowering.
 
 // Test-only `"VXSP"` v1 binary decoder mirroring Velox `core/vx_base/shape_plan.mk` (`DecodeShapePlan`)

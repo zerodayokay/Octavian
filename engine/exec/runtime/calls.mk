@@ -67,6 +67,15 @@ export NativeTable.Lookup(&self, fn_index: u32): ?NativeFn {
     return none
 }
 
+/// The Mk function of native function entry `fn_index` (excluding `scope_fn`), or none when out of range.
+export NativeTable.LookupDirect(&self, fn_index: u32): ?NativeFn {
+    i := fn_index -% self.base
+    if fn_index >= self.base && Cast[int](i) < self.fns.Len() {
+        return some(self.fns[Cast[int](i)])
+    }
+    return none
+}
+
 /// The function index of native function `i` of the table (`fns[i]`), which a builtin function object names.
 export NativeTable.Index(&self, i: u32): u32 {
     return self.base +% i

@@ -465,6 +465,7 @@ test "L6-15 A-22 runtime: Helios O1 CheckShape exit compares rec.owner and suppr
     fns: [0]runtime.NativeFn = []
     natives := try runtime.RegisterNatives(mut table, &fns)
     var out := List[u8].New(a)
+    var embed_buf := List[u8].New(a)
     var jobs := runtime.JobQueue.New(a)
     var rem := halo.TrustedRemembered.New(a)
     defer rem.Close()
@@ -482,7 +483,7 @@ test "L6-15 A-22 runtime: Helios O1 CheckShape exit compares rec.owner and suppr
         s: mut s, pk: pk1, cycle: mut cycle, ss: &ss, agent: none, atoms: &atoms,
         realm: mut r, names: names, call: runtime.Call, vs: mut vs, code: mut table,
         ray: some(runtime.RayEntry(step: L615TestRayStep, frame: L615TestRayFrame, run_env: none)),
-        tier: some(hooks), first_glint_budget: none, natives: natives, out: mut out, script: none,
+        tier: some(hooks), first_glint_budget: none, natives: natives, out: mut out, embed_buf: mut embed_buf, script: none,
         scratch: &env_scratch, jobs: mut jobs, trusted_rem: mut rem, types: &types, after_collect: none, proxy: none,
         clock: none, symbol_reg: none, hash_gen: none, pinned_syms: none,
         random_state: runtime.RandomState.Default(), global_object: word.Undefined, root_scope: none,
@@ -683,7 +684,9 @@ test "L6-15 CallJs L-248 overlay isolation and live CodeGC retire/free on clear 
     fns: [0]runtime.NativeFn = []
     natives := try runtime.RegisterNatives(mut table, &fns)
     var out1 := List[u8].New(a)
+    var embed_buf1 := List[u8].New(a)
     var out2 := List[u8].New(a)
+    var embed_buf2 := List[u8].New(a)
     var jobs1 := runtime.JobQueue.New(a)
     var jobs2 := runtime.JobQueue.New(a)
     var rem1 := halo.TrustedRemembered.New(a)
@@ -704,7 +707,7 @@ test "L6-15 CallJs L-248 overlay isolation and live CodeGC retire/free on clear 
         s: mut s1, pk: pk1, cycle: mut cycle1, ss: &ss, agent: none, atoms: &atoms,
         realm: mut r1, names: names1, call: runtime.Call, vs: mut vs1, code: mut table,
         ray: some(runtime.RayEntry(step: L615TestRayStep, frame: L615TestRayFrame, run_env: none)),
-        tier: some(hooks), first_glint_budget: none, natives: natives, out: mut out1, script: none,
+        tier: some(hooks), first_glint_budget: none, natives: natives, out: mut out1, embed_buf: mut embed_buf1, script: none,
         scratch: &env_sc1, jobs: mut jobs1, trusted_rem: mut rem1, types: &types, after_collect: none, proxy: none,
         clock: none, symbol_reg: none, hash_gen: none, pinned_syms: none,
         random_state: runtime.RandomState.Default(), global_object: word.Undefined, root_scope: none,
@@ -727,7 +730,7 @@ test "L6-15 CallJs L-248 overlay isolation and live CodeGC retire/free on clear 
             realm: mut r2, names: names1, call: runtime.Call, vs: mut vs2,
             code: mut *raw.FromAddr[trusted.CodeTable](table2_addr),
             ray: some(runtime.RayEntry(step: L615TestRayStep, frame: L615TestRayFrame, run_env: none)),
-            tier: some(hooks), first_glint_budget: none, natives: natives, out: mut out2, script: none,
+            tier: some(hooks), first_glint_budget: none, natives: natives, out: mut out2, embed_buf: mut embed_buf2, script: none,
             scratch: &env_sc2, jobs: mut jobs2, trusted_rem: mut rem2, types: &types, after_collect: none, proxy: none,
             clock: none, symbol_reg: none, hash_gen: none, pinned_syms: none,
             random_state: runtime.RandomState.Default(), global_object: word.Undefined, root_scope: none,

@@ -155,6 +155,27 @@ EntDispatchEnv[A: Plain](cx_addr: uint, arg: A, body: fn(mut runtime.Env, A): u6
     })
 }
 
+view struct EntMutU64Call {
+    arg: u64
+    out: mut u64
+    body: fn(mut runtime.Env, u64): u64
+}
+
+/// Direct single-hop `runtime.Env` dispatch for hot `u64`-argument shims (`LiveShimCallNative`).
+EntDispatchEnvU64(cx_addr: uint, arg: u64, body: fn(mut runtime.Env, u64): u64): u64 {
+    env_addr := EntEnvAddr(cx_addr)
+    if env_addr == 0 || (env_addr & 7) != 0 {
+        return word.Exc
+    }
+    var out: u64 = word.Exc
+    call := EntMutU64Call(arg: arg, out: mut out, body: body)
+    RtWithMut[runtime.Env, EntMutU64Call](env_addr, call, fn(env: mut runtime.Env, c: EntMutU64Call) {
+        EntMutU64Call(arg: a, out: o, body: f) := c
+        *o = f(env, a)
+    })
+    return out
+}
+
 EntInterrupt(cx_addr: uint): u64 {
     return EntDispatchEnv[u64](cx_addr, 0, fn(env: mut runtime.Env, unused: u64): u64 {
         _ = unused
@@ -635,6 +656,16 @@ HeliosLeafConstructJs(cx_addr: uint, stage_ptr: uint, argc: u32): u64 {
         callee := *RtRef[word.Value](a.stage_ptr)
         new_target := *RtRef[word.Value](a.stage_ptr +% 8)
         nargs := Cast[int](a.argc)
+        if nargs == 0 {
+            return runtime.Construct(env, callee, &[], new_target)
+        }
+        if nargs <= 4 {
+            var small4: [4]word.Value = [0; 4]
+            for i in 0..nargs {
+                small4[i] = *RtRef[word.Value](a.stage_ptr +% Cast[uint]((i + 2) * 8))
+            }
+            return runtime.Construct(env, callee, small4[0..nargs], new_target)
+        }
         if nargs <= 16 {
             var small_args: [16]word.Value = [0; 16]
             for i in 0..nargs {
@@ -661,6 +692,16 @@ HeliosLeafCallJs(cx_addr: uint, stage_ptr: uint, argc: u32): u64 {
         callee := *RtRef[word.Value](a.stage_ptr)
         this_val := *RtRef[word.Value](a.stage_ptr +% 8)
         nargs := Cast[int](a.argc)
+        if nargs == 0 {
+            return runtime.Call(env, callee, this_val, &[])
+        }
+        if nargs <= 4 {
+            var small4: [4]word.Value = [0; 4]
+            for i in 0..nargs {
+                small4[i] = *RtRef[word.Value](a.stage_ptr +% Cast[uint]((i + 2) * 8))
+            }
+            return runtime.Call(env, callee, this_val, small4[0..nargs])
+        }
         if nargs <= 16 {
             var small_args: [16]word.Value = [0; 16]
             for i in 0..nargs {
@@ -719,6 +760,16 @@ HeliosLeafWasmDirect(cx_addr: uint, arg1: uint, argc: u32): u64 {
         callee := *RtRef[word.Value](a.stage_ptr)
         this_val := *RtRef[word.Value](a.stage_ptr +% 8)
         nargs := Cast[int](a.argc)
+        if nargs == 0 {
+            return runtime.Call(env, callee, this_val, &[])
+        }
+        if nargs <= 4 {
+            var small4: [4]word.Value = [0; 4]
+            for i in 0..nargs {
+                small4[i] = *RtRef[word.Value](a.stage_ptr +% Cast[uint]((i + 2) * 8))
+            }
+            return runtime.Call(env, callee, this_val, small4[0..nargs])
+        }
         if nargs <= 16 {
             var small_args: [16]word.Value = [0; 16]
             for i in 0..nargs {

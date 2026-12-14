@@ -80,9 +80,7 @@ FastSerializeObjOrArr(rc: &FastReadCtx, out: mut JsonBuf, s: mut FastState, obj:
     sid := r0.U32(0)
     // Member writers can emit a key speculatively. A callable bails here
     // and the caller discards that output before invoking any user code.
-    way := s.FindCleanShape(sid)
-    if way >= 0 {
-        meta := s.CleanMetaAt(way)
+    if meta := s.LookupCleanMeta(sid) {
         return FastSerializeCleanObject(rc, out, s, obj, &r0, meta)
     }
     rec := rc.ss.GetShape(sid)
@@ -230,15 +228,14 @@ FastSerializeCleanObject(
     if el_idx != 0 && !elements.IsLatticeKind(kind) {
         return FastOutcome.Bail
     }
+    if !s.has_gap && el_idx == 0 && meta.prop_count <= meta.inline_cap {
+        return FastSerializeCleanCompactInline(rc, out, s, obj, &or, meta)
+    }
     s.PushCycle(obj) else {
         return FastOutcome.Oom
     }
     s.depth += 1
-    out_r := if !s.has_gap && el_idx == 0 && meta.prop_count <= meta.inline_cap {
-        FastSerializeCleanCompactInline(rc, out, s, &or, meta)
-    } else {
-        FastSerializeCleanGeneral(rc, out, s, &or, kind, el_idx, meta)
-    }
+    out_r := FastSerializeCleanGeneral(rc, out, s, &or, kind, el_idx, meta)
     s.PopCycle()
     s.depth -= 1
     return out_r
@@ -246,15 +243,15 @@ FastSerializeCleanObject(
 
 /// Ultra-hot loop for compact JSON (`!has_gap`), element-free, all-inline cached plain objects:
 /// single object-level `out.Ensure(total_key_bytes + n * 16 + 2)` + `slots_identity` direct slot indexing.
+/// Leaf objects avoid `PushCycle`/`PopCycle` until a nested `HiObject` value is encountered.
 FastSerializeCleanCompactInline(
     rc: &FastReadCtx,
     out: mut JsonBuf,
     s: mut FastState,
+    obj: u32,
     or: &trusted.CellReader,
     meta: runtime.JsonCleanShapeMeta,
 ): FastOutcome {
-    c := rc.c
-    bt := rc.bt
     n := Cast[int](meta.prop_count)
     s.members = s.members +% u64(meta.prop_count) +% 1
     if s.members >= s.next_poll {
@@ -270,18 +267,44 @@ FastSerializeCleanCompactInline(
     }
     out.buf[out.len] = 0x7B
     out.len += 1
-    var fast_room := true
+    return FastSerializeCleanCompactBody(rc, out, s, obj, or, meta)
+}
+
+/// Shared body for `FastSerializeCleanCompactInline` and uniform `KindPackedRef32` array serialization:
+/// caller has already ensured `total_key_bytes + prop_count * 16 + 2` output headroom and written `{`.
+FastSerializeCleanCompactBody(
+    rc: &FastReadCtx,
+    out: mut JsonBuf,
+    s: mut FastState,
+    obj: u32,
+    or: &trusted.CellReader,
+    meta: runtime.JsonCleanShapeMeta,
+): FastOutcome {
+    c := rc.c
+    bt := rc.bt
+    n := Cast[int](meta.prop_count)
+    var pushed := false
+    defer {
+        if pushed {
+            s.PopCycle()
+            s.depth -= 1
+        }
+    }
     if n > 0 {
         ob := Cast[int](meta.offs_base)
         sb := Cast[int](meta.slots_base)
         base_off := u64(meta.base_off)
         id_slots := meta.slots_identity
+        var offs := if s.use_persist { s.pcache.clean_offs.Items() } else { s.local_offs.Items() }
+        var slots := if s.use_persist { s.pcache.clean_slots.Items() } else { s.local_slots.Items() }
+        var kbytes := if s.use_persist { s.pcache.clean_bytes.Items() } else { s.local_bytes.Items() }
+        keys_end := Cast[int](offs[ob + n])
         var any := false
         for i in 0..n {
             if n > 1024 && (i & 4095) == 4095 && rc.TermPending() {
                 return FastOutcome.Term
             }
-            slot := if id_slots { Cast[u64](i) } else { u64(s.CleanSlotAt(sb + i)) }
+            slot := if id_slots { Cast[u64](i) } else { u64(slots[sb + i]) }
             val := or.Value(base_off +% (slot << 3))
             hi := Trunc[u32](val >> 32)
             if val == word.Undefined || hi == word.HiSymbol {
@@ -290,67 +313,74 @@ FastSerializeCleanCompactInline(
             if hi == word.HiBigInt {
                 return FastOutcome.Bail
             }
-            k0 := Cast[int](s.CleanOffAt(ob + i))
-            k1 := Cast[int](s.CleanOffAt(ob + i + 1))
+            k0 := Cast[int](offs[ob + i])
+            k1 := Cast[int](offs[ob + i + 1])
             ks := if any { k0 } else { k0 + 1 }
             klen := k1 - ks
-            if !fast_room && klen > out.buf.Len() - out.len {
-                out.Grow(klen + 32) else {
-                    return FastOutcome.Oom
-                }
-            }
-            (mut out.buf[out.len..out.len + klen]).CopyFrom(s.CleanBytesSlice(ks, k1))
+            (mut out.buf[out.len..out.len + klen]).CopyFrom(kbytes[ks..k1])
             out.len += klen
             if !meta.key_ascii {
                 out.ascii = false
             }
             if hi == word.HiInt32 {
-                out.AppendInt32(Trunc[i32](Trunc[u32](val))) else {
-                    return FastOutcome.Oom
-                }
+                out.AppendInt32Unchecked(Trunc[i32](Trunc[u32](val)))
             } else if hi == word.HiString {
                 before_v := out.len
-                QuoteStringFast(out, c, bt, Trunc[u32](val)) else {
+                QuoteStringFastWithRoom(out, c, bt, Trunc[u32](val), 16) else {
                     return FastOutcome.Oom
                 }
                 if out.len - before_v > 16 {
-                    fast_room = false
+                    rem := (keys_end - k1) + (n - 1 - i) * 16 + 1
+                    if rem > out.buf.Len() - out.len {
+                        out.Ensure(rem) else {
+                            return FastOutcome.Oom
+                        }
+                    }
                 }
             } else if val == word.True {
-                out.AppendTrue() else {
-                    return FastOutcome.Oom
-                }
+                out.AppendTrueUnchecked()
             } else if val == word.False {
-                out.AppendFalse() else {
-                    return FastOutcome.Oom
-                }
+                out.AppendFalseUnchecked()
             } else if val == word.Null {
-                out.AppendNull() else {
-                    return FastOutcome.Oom
-                }
+                out.AppendNullUnchecked()
             } else if val < word.DoubleLimit {
                 before_v := out.len
                 out.AppendDouble(f64.FromBits(val)) else {
                     return FastOutcome.Oom
                 }
                 if out.len - before_v > 16 {
-                    fast_room = false
+                    rem := (keys_end - k1) + (n - 1 - i) * 16 + 1
+                    if rem > out.buf.Len() - out.len {
+                        out.Ensure(rem) else {
+                            return FastOutcome.Oom
+                        }
+                    }
                 }
             } else if hi == word.HiObject {
-                fast_room = false
+                if !pushed {
+                    s.PushCycle(obj) else {
+                        return FastOutcome.Oom
+                    }
+                    s.depth += 1
+                    pushed = true
+                }
                 r := FastSerializeObjOrArr(rc, out, s, Trunc[u32](val))
                 if r != FastOutcome.Ok {
                     return r
+                }
+                offs = if s.use_persist { s.pcache.clean_offs.Items() } else { s.local_offs.Items() }
+                slots = if s.use_persist { s.pcache.clean_slots.Items() } else { s.local_slots.Items() }
+                kbytes = if s.use_persist { s.pcache.clean_bytes.Items() } else { s.local_bytes.Items() }
+                rem := (keys_end - k1) + (n - 1 - i) * 16 + 1
+                if rem > out.buf.Len() - out.len {
+                    out.Ensure(rem) else {
+                        return FastOutcome.Oom
+                    }
                 }
             } else {
                 return FastOutcome.Bail
             }
             any = true
-        }
-    }
-    if !fast_room && out.len == out.buf.Len() {
-        out.Grow(1) else {
-            return FastOutcome.Oom
         }
     }
     out.buf[out.len] = 0x7D
@@ -624,6 +654,8 @@ FastSerializeObjectInner(
     return FastOutcome.Ok
 }
 
+const UniformRef32MinLen: u32 = 4
+
 /// Serializes a plain Array exotic object directly from its lattice elements store, skipping `IndexString` interning.
 FastSerializeArray(
     rc: &FastReadCtx,
@@ -658,27 +690,41 @@ FastSerializeArray(
     }
     el_idx := ar.U32(cage.OffElements)
     arr_len := ReadArrayLenWord(ar.Value(elements.OffArrayLength))
-    s.PushCycle(obj) else {
-        return FastOutcome.Oom
+    need_cycle := kind != elements.KindPackedInt32 && kind != elements.KindPackedDouble && kind != elements.KindPackedAny
+    if need_cycle {
+        s.PushCycle(obj) else {
+            return FastOutcome.Oom
+        }
     }
     s.depth += 1
-    out_r := FastSerializeArrayInner(rc, out, s, kind, el_idx, arr_len)
-    s.PopCycle()
+    out_r := FastSerializeArrayInner(rc, out, s, obj, kind, el_idx, arr_len, need_cycle)
     s.depth -= 1
+    if need_cycle {
+        s.PopCycle()
+    }
     return out_r
 }
 
-/// Body of `FastSerializeArray` while `obj` is pushed on `s.cycle`, with tight loops for packed Ref32/Int32 stores.
+/// Body of `FastSerializeArray` with tight loops for packed Ref32/Int32/Any stores and lazy cycle tracking for
+/// non-Ref32 arrays.
 FastSerializeArrayInner(
     rc: &FastReadCtx,
     out: mut JsonBuf,
     s: mut FastState,
+    obj: u32,
     kind: u8,
     el_idx: u32,
     arr_len: u32,
+    cycle_pushed: bool,
 ): FastOutcome {
     out.PushByte(0x5B) else {
         return FastOutcome.Oom
+    }
+    var pushed := false
+    defer {
+        if pushed {
+            s.PopCycle()
+        }
     }
     if arr_len > 0 {
         var sv_len: u32 = 0
@@ -703,9 +749,50 @@ FastSerializeArrayInner(
         // Specialized compact loops for the two most common homogeneous packed arrays: Ref32 (array of objects) and Int32.
         if !s.has_gap && sv_len >= arr_len {
             if kind == elements.KindPackedRef32 {
+                c := rc.c
+                bt := rc.bt
                 var off := elements.StoreHeaderBytes +% 4 *% u64(sv_start)
                 var k: u32 = 0
+                var u_sid: u32 = 0
+                var u_meta: ?runtime.JsonCleanShapeMeta = none
+                var u_need: int = 0
+                var u_step_members: u64 = 0
+                can_uniform := arr_len >= UniformRef32MinLen && s.depth < MaxNesting - 1 && rc.HasStackRoom(NestReserveBytes)
                 for k < arr_len {
+                    raw := sr.U32(off)
+                    if um := u_meta {
+                        if raw != 0 && !s.OnCycle(raw) {
+                            if ir := bt.ReadCell(c, raw, u64(um.obj_size)) {
+                                if ir.U32(cage.OffShapeId) == u_sid &&
+                                    ir.U32(cage.OffElements) == 0 &&
+                                    (ir.U8(cage.OffAux8) & cage.KindMask) != elements.KindDictionary {
+                                    s.members = s.members +% u_step_members
+                                    if s.members >= s.next_poll {
+                                        s.next_poll = s.members +% 4096
+                                        if rc.TermPending() {
+                                            return FastOutcome.Term
+                                        }
+                                    }
+                                    out.Ensure(u_need) else {
+                                        return FastOutcome.Oom
+                                    }
+                                    if k != 0 {
+                                        out.buf[out.len] = 0x2C
+                                        out.len += 1
+                                    }
+                                    out.buf[out.len] = 0x7B
+                                    out.len += 1
+                                    r := FastSerializeCleanCompactBody(rc, out, s, raw, &ir, um)
+                                    if r != FastOutcome.Ok {
+                                        return r
+                                    }
+                                    off = off +% 4
+                                    k = k +% 1
+                                    continue
+                                }
+                            }
+                        }
+                    }
                     s.members = s.members +% 1
                     if s.members >= s.next_poll {
                         s.next_poll = s.members +% 4096
@@ -718,7 +805,6 @@ FastSerializeArrayInner(
                             return FastOutcome.Oom
                         }
                     }
-                    raw := sr.U32(off)
                     if raw == 0 {
                         out.AppendNull() else {
                             return FastOutcome.Oom
@@ -727,6 +813,17 @@ FastSerializeArrayInner(
                         r := FastSerializeObjOrArr(rc, out, s, raw)
                         if r != FastOutcome.Ok {
                             return r
+                        }
+                        if can_uniform && u_sid == 0 {
+                            item_sid := bt.CellLoadShapeId(c, raw, cage.ObjectHeaderBytes)
+                            if item_meta := s.LookupCleanMeta(item_sid) {
+                                if item_meta.prop_count <= item_meta.inline_cap {
+                                    u_sid = item_sid
+                                    u_meta = some(item_meta)
+                                    u_need = Cast[int](item_meta.total_key_bytes) + Cast[int](item_meta.prop_count) * 16 + 3
+                                    u_step_members = u64(item_meta.prop_count) +% 2
+                                }
+                            }
                         }
                     }
                     off = off +% 4
@@ -741,6 +838,40 @@ FastSerializeArrayInner(
                 var off := elements.StoreHeaderBytes +% 4 *% u64(sv_start)
                 var k: u32 = 0
                 for k < arr_len {
+                    var chunk := arr_len -% k
+                    if chunk > 256 {
+                        chunk = 256
+                    }
+                    out.Ensure(Cast[int](chunk) * 12 + 1) else {
+                        return FastOutcome.Oom
+                    }
+                    var j: u32 = 0
+                    for j < chunk {
+                        if k != 0 {
+                            out.buf[out.len] = 0x2C
+                            out.len += 1
+                        }
+                        out.AppendInt32Unchecked(Trunc[i32](sr.U32(off)))
+                        off = off +% 4
+                        k = k +% 1
+                        j = j +% 1
+                    }
+                    s.members = s.members +% u64(chunk)
+                    if s.members >= s.next_poll {
+                        s.next_poll = s.members +% 4096
+                        if rc.TermPending() {
+                            return FastOutcome.Term
+                        }
+                    }
+                }
+                out.buf[out.len] = 0x5D
+                out.len += 1
+                return FastOutcome.Ok
+            }
+            if kind == elements.KindPackedAny {
+                var off := elements.StoreHeaderBytes +% 8 *% u64(sv_start)
+                var k: u32 = 0
+                for k < arr_len {
                     s.members = s.members +% 1
                     if s.members >= s.next_poll {
                         s.next_poll = s.members +% 4096
@@ -753,10 +884,53 @@ FastSerializeArrayInner(
                             return FastOutcome.Oom
                         }
                     }
-                    out.AppendInt32(Trunc[i32](sr.U32(off))) else {
-                        return FastOutcome.Oom
+                    elem := sr.Value(off)
+                    if elem == word.Hole || elem == word.Undefined {
+                        out.AppendNull() else {
+                            return FastOutcome.Oom
+                        }
+                    } else {
+                        hi := Trunc[u32](elem >> 32)
+                        if hi == word.HiString {
+                            QuoteStringFast(out, rc.c, rc.bt, Trunc[u32](elem)) else {
+                                return FastOutcome.Oom
+                            }
+                        } else if hi == word.HiInt32 {
+                            out.AppendInt32(Trunc[i32](Trunc[u32](elem))) else {
+                                return FastOutcome.Oom
+                            }
+                        } else if elem == word.True {
+                            out.AppendTrue() else {
+                                return FastOutcome.Oom
+                            }
+                        } else if elem == word.False {
+                            out.AppendFalse() else {
+                                return FastOutcome.Oom
+                            }
+                        } else if elem == word.Null || hi == word.HiSymbol {
+                            out.AppendNull() else {
+                                return FastOutcome.Oom
+                            }
+                        } else if elem < word.DoubleLimit {
+                            out.AppendDouble(f64.FromBits(elem)) else {
+                                return FastOutcome.Oom
+                            }
+                        } else if hi == word.HiObject {
+                            if !cycle_pushed && !pushed {
+                                s.PushCycle(obj) else {
+                                    return FastOutcome.Oom
+                                }
+                                pushed = true
+                            }
+                            r := FastSerializeObjOrArr(rc, out, s, Trunc[u32](elem))
+                            if r != FastOutcome.Ok {
+                                return r
+                            }
+                        } else {
+                            return FastOutcome.Bail
+                        }
                     }
-                    off = off +% 4
+                    off = off +% 8
                     k = k +% 1
                 }
                 out.PushByte(0x5D) else {
@@ -801,6 +975,12 @@ FastSerializeArrayInner(
             }
             if hi == word.HiBigInt {
                 return FastOutcome.Bail
+            }
+            if hi == word.HiObject && !cycle_pushed && !pushed {
+                s.PushCycle(obj) else {
+                    return FastOutcome.Oom
+                }
+                pushed = true
             }
             r := FastEmitValue(rc, out, s, elem)
             if r != FastOutcome.Ok {

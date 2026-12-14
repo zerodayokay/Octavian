@@ -45,7 +45,8 @@ const FirstRealm: u32 = 1
 const ShapesMax: u32 = 131_072
 const ShapesInit: u32 = 64
 const CodeEntriesMax: u32 = 1 << 20
-const CodeEntriesInit: u32 = 256
+const CodeEntriesInit: u32 = 128
+const RuntimeLargeCommittedCacheMaxBytes: u64 = 8 * 1024 * 1024
 const AgentTrustedBytes: u64 = 1 << 20
 
 // The key S1's checksum and HS1 derive the cluster secret from when no seed is given.
@@ -109,6 +110,8 @@ export Inside.EnvMut(mut self): mut runtime.Env from self {
 /// Evaluates `src` (named `name`) as a classic script in the agent's current realm (`oct_eval`): its
 /// completion value, or a throw with phase parse (an early error, nothing ran) or runtime (uncaught).
 export Inside.Eval(mut self, name: str, src: str): EvalError!word.Value {
+    runtime.NotePublicMutatorActivity(&self.env)
+    runtime.SyncShapeSweepEpoch(mut self.env)
     return runtime.ScriptEvaluation(mut self.env, &self.code, self.a, name, src) else err {
         match err {
             runtime.ScriptTerminated { self.env.s.agent_cx.pending = word.Undefined }
@@ -122,6 +125,8 @@ export Inside.Eval(mut self, name: str, src: str): EvalError!word.Value {
 /// they were enqueued, a job's own jobs after it. The first job to throw stops the checkpoint with phase runtime,
 /// the later jobs kept queued.
 export Inside.MicrotaskCheckpoint(mut self): EvalError!void {
+    runtime.NotePublicMutatorActivity(&self.env)
+    runtime.SyncShapeSweepEpoch(mut self.env)
     try runtime.DrainJobs(mut self.env)
     _ = self.PollBufferFinalizers()
 }
@@ -178,6 +183,14 @@ Inside.HeapView(&self): walk.HeapView from self {
 /// The nursery collections the agent has run (a stressed run reports it, so a pass is known to have collected).
 export Inside.CollectionCount(&self): u32 {
     return runtime.CollectionCount(&self.env)
+}
+
+/// Monotonic counter incremented whenever quiescent cluster shape reclamation frees cluster shapes (`0` when unattached).
+export Inside.ShapeSweepEpoch(&self): u64 {
+    pgc := self.env.cycle.PublicGC() else {
+        return 0
+    }
+    return pgc.ShapeSweepEpoch()
 }
 
 /// Old-space blocks that were held back from evacuation by prototype pins.
@@ -490,6 +503,31 @@ CopyOutputText(a: &Arena, bytes: []u8): OutOfMemory!str from a {
 export Inside.ClearOutput(mut self) {
     self.env.out.Clear()
     self.env.jobs.console_errors.Clear()
+}
+
+/// Returns the per-agent embedder byte buffer, separate from `Output` (`print`).
+export Inside.EmbedBuf(&self): []u8 from self {
+    return self.env.embed_buf.Items()
+}
+
+/// Clears the per-agent embedder byte buffer while keeping its backing capacity.
+export Inside.ClearEmbedBuf(mut self) {
+    self.env.embed_buf.Clear()
+}
+
+/// Ensures the per-agent embedder byte buffer holds capacity for at least `cap` total bytes.
+export Inside.ReserveEmbedBuf(mut self, cap: int): bool {
+    if cap < 0 {
+        return false
+    }
+    if cap <= self.env.embed_buf.Cap() {
+        return true
+    }
+    need := cap - self.env.embed_buf.Len()
+    self.env.embed_buf.Reserve(need) else {
+        return false
+    }
+    return true
 }
 
 /// Reports whether this agent's `[[CanBlock]]` flag is true (`04 11`, `06 2`).

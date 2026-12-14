@@ -54,7 +54,7 @@ export NumberToString(a: &Arena, x: f64): OutOfMemory!str from a {
 export const NumberStringCap: int = 32
 
 /// Copies ASCII `s` into `out` at 0 and returns its length.
-PutAscii(out: mut [NumberStringCap]u8, s: str): int {
+PutAscii(out: mut []u8, s: str): int {
     b := s.AsBytes()
     for i in 0..b.Len() {
         out[i] = b[i]
@@ -69,7 +69,7 @@ const NumAsciiMinus: u8 = 0x2D
 /// Writes `-` when `neg`, then the decimal digits of `v`, into `out` at 0 and returns the byte count (Number::toString
 /// step 6 for an integral value below 2^53, so at most 17 bytes), two digits per read of the compile-time pair table
 /// (decimal.mk).
-PutIntegral(out: mut [NumberStringCap]u8, neg: bool, v: u64): int {
+PutIntegral(out: mut []u8, neg: bool, v: u64): int {
     var pos := 0
     if neg {
         out[0] = NumAsciiMinus
@@ -80,16 +80,28 @@ PutIntegral(out: mut [NumberStringCap]u8, neg: bool, v: u64): int {
     return end
 }
 
+/// Number::toString(x, 10) written into caller's slice `out[0..NumberStringCap]` with no allocation; returns byte count.
+export NumberToStringSlice(out: mut []u8, x: f64): int {
+    if out.Len() < NumberStringCap {
+        return 0
+    }
+    return NumberToStringInner(mut out[0..NumberStringCap], x)
+}
+
 /// Number::toString(x, 10) written into the caller's buffer `out`, with no allocation; returns the byte count.
 // ECMA-262 6.1.6.1.20 Number::toString ( x, 10 ) (sec-numeric-types-number-tostring)
 export NumberToStringInto(out: mut [NumberStringCap]u8, x: f64): int {
+    return NumberToStringInner(mut out[0..NumberStringCap], x)
+}
+
+NumberToStringInner(buf: mut []u8, x: f64): int {
     // 1. If x is NaN, return "NaN".
     if x != x {
-        return PutAscii(mut *out, "NaN")
+        return PutAscii(buf, "NaN")
     }
     // 2. If x is +0 or -0, return "0".
     if x == 0.0 {
-        return PutAscii(mut *out, "0")
+        return PutAscii(buf, "0")
     }
     // 3-4. Handle negative values and infinities.
     var mag := x
@@ -99,7 +111,7 @@ export NumberToStringInto(out: mut [NumberStringCap]u8, x: f64): int {
         mag = -mag
     }
     if math.IsInf(mag) {
-        return PutAscii(mut *out, if neg { "-Infinity" } else { "Infinity" })
+        return PutAscii(buf, if neg { "-Infinity" } else { "Infinity" })
     }
     // an integral magnitude below 2^53 is its own shortest digits (neighbouring doubles are at most 1
     // apart, so no decimal with fewer significant digits rounds to it), and below 10^21 step 6 prints it whole:
@@ -107,7 +119,7 @@ export NumberToStringInto(out: mut [NumberStringCap]u8, x: f64): int {
     if mag < NumExactIntLimit {
         iv := math.CastSat[i64](mag)
         if Cast[f64](iv) == mag {
-            return PutIntegral(mut *out, neg, Cast[u64](iv))
+            return PutIntegral(buf, neg, Cast[u64](iv))
         }
     }
     // 5. Shortest decimal digits via std.math.ShortestDigitsInto, into the 17 bytes an f64's shortest digits need at most
@@ -117,7 +129,6 @@ export NumberToStringInto(out: mut [NumberStringCap]u8, x: f64): int {
     k := d.len
     n := d.exp + 1
 
-    buf := mut out[0..NumberStringCap]
     var pos := 0
     if neg {
         buf[pos] = 0x2D

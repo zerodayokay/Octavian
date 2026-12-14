@@ -148,26 +148,24 @@ CompileToLumaInternal(
     parse_opts.velox_schema_lowering = velox_schema_lowering
     parse_opts.vx_type_index = type_index
     parse_opts.vx_module_id = source_name
-    kept := a.Dup(source_name) else { fail LumaError(kind: LumaErrorKind.OutOfMemory) }
+    kept := a.Dup(source_name) else { fail LumaError.Of(LumaErrorKind.OutOfMemory) }
     psrc := prism.Source.FromStr(a, kept, src, sk.kind, sk.goal) else err {
         return match err {
-            OutOfMemory { fail LumaError(kind: LumaErrorKind.OutOfMemory) }
-            _ { fail LumaError(kind: LumaErrorKind.ParseFailed) }
+            OutOfMemory { fail LumaError.Of(LumaErrorKind.OutOfMemory) }
+            _ { fail LumaTooLarge(source_name) }
         }
     }
+    parsed := psrc.bytes
     unit := prism.ParseSource(a, psrc, parse_opts) else err {
-        return match err {
-            OutOfMemory { fail LumaError(kind: LumaErrorKind.OutOfMemory) }
-            _ { fail LumaError(kind: LumaErrorKind.ParseFailed) }
-        }
+        fail LumaParseFailure(source_name, parsed, err)
     }
-    if unit.canonical_error.IsSome() {
-        fail LumaError(kind: LumaErrorKind.ParseFailed)
+    if d := unit.canonical_error {
+        fail LumaParseFailure(source_name, parsed, prism.ParseError(kind: d.kind, pos: d.pos, phase: d.phase))
     }
     (map, lookup) := BuildOfflineAtomMap(a, &unit) else {
-        fail LumaError(kind: LumaErrorKind.OutOfMemory)
+        fail LumaError.Of(LumaErrorKind.OutOfMemory)
     }
-    key := KeyOf(src.AsBytes(), sk.kind, sk.goal, &parse_opts, build)
+    key := KeyOf(src.AsBytes(), sk.kind, sk.goal, &parse_opts, &unit.vx_type_deps, build)
     inner_sink := OfflineVerifySink(
         a: a,
         recs: List[lumen.CodeRecord].New(a),
@@ -175,15 +173,12 @@ CompileToLumaInternal(
         caps: List[lumen.CaptureDesc].New(a),
     )
     var writer := LumaWriter.New(a, inner_sink, lookup) else {
-        fail LumaError(kind: LumaErrorKind.OutOfMemory)
+        fail LumaError.Of(LumaErrorKind.OutOfMemory)
     }
 
     if sk.goal == prism.ParseGoal.ModuleGoal {
         cm := lumen.GenerateModuleWith(a, &unit, mut writer, &map) else err {
-            return match err {
-                OutOfMemory { fail LumaError(kind: LumaErrorKind.OutOfMemory) }
-                _ { fail LumaError(kind: LumaErrorKind.CompileFailed) }
-            }
+            fail LumaGenFailure(source_name, parsed, err)
         }
         (entry: sealed_opt, inner: sink) := writer.SealModuleWithVxts(&cm, &key, build, unit.vx_type_summary)
         limits := verify.Limits(
@@ -196,13 +191,13 @@ CompileToLumaInternal(
         for i in 0..sink.recs.Len() {
             verify.Verify(mut v, &sink.recs.Items()[i], &limits, &sink) else err {
                 return match err {
-                    OutOfMemory { fail LumaError(kind: LumaErrorKind.OutOfMemory) }
-                    _ { fail LumaError(kind: LumaErrorKind.VerifyFailed) }
+                    OutOfMemory { fail LumaError.Of(LumaErrorKind.OutOfMemory) }
+                    _ { fail LumaError.Of(LumaErrorKind.VerifyFailed) }
                 }
             }
         }
-        sealed := sealed_opt else { fail LumaError(kind: LumaErrorKind.OutOfMemory) }
-        out := a.Slice[u8](sealed.Len()) else { fail LumaError(kind: LumaErrorKind.OutOfMemory) }
+        sealed := sealed_opt else { fail LumaError.Of(LumaErrorKind.OutOfMemory) }
+        out := a.Slice[u8](sealed.Len()) else { fail LumaError.Of(LumaErrorKind.OutOfMemory) }
         if sealed.Len() > 0 {
             out.CopyFrom(sealed)
         }
@@ -210,10 +205,7 @@ CompileToLumaInternal(
     }
 
     fn_idx := lumen.GenerateScriptWith(a, &unit, mut writer, &map) else err {
-        return match err {
-            OutOfMemory { fail LumaError(kind: LumaErrorKind.OutOfMemory) }
-            _ { fail LumaError(kind: LumaErrorKind.CompileFailed) }
-        }
+        fail LumaGenFailure(source_name, parsed, err)
     }
     (entry: sealed_opt, inner: sink) := writer.Seal(fn_idx, &key, build)
     limits := verify.Limits(
@@ -226,13 +218,13 @@ CompileToLumaInternal(
     for i in 0..sink.recs.Len() {
         verify.Verify(mut v, &sink.recs.Items()[i], &limits, &sink) else err {
             return match err {
-                OutOfMemory { fail LumaError(kind: LumaErrorKind.OutOfMemory) }
-                _ { fail LumaError(kind: LumaErrorKind.VerifyFailed) }
+                OutOfMemory { fail LumaError.Of(LumaErrorKind.OutOfMemory) }
+                _ { fail LumaError.Of(LumaErrorKind.VerifyFailed) }
             }
         }
     }
-    sealed := sealed_opt else { fail LumaError(kind: LumaErrorKind.OutOfMemory) }
-    out := a.Slice[u8](sealed.Len()) else { fail LumaError(kind: LumaErrorKind.OutOfMemory) }
+    sealed := sealed_opt else { fail LumaError.Of(LumaErrorKind.OutOfMemory) }
+    out := a.Slice[u8](sealed.Len()) else { fail LumaError.Of(LumaErrorKind.OutOfMemory) }
     if sealed.Len() > 0 {
         out.CopyFrom(sealed)
     }

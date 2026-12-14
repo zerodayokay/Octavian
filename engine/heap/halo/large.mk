@@ -74,6 +74,13 @@ export linear view struct LargeAllocator {
     backstop: bool
     /// WK7 hold: true while `OldCycle` is in `PhaseWk7Wait` so new private large allocs stay alive until sweep.
     marking_hold: bool
+    /// Per-allocator committed free-run cache cap (defaults to `LargeCommittedCacheMaxBytes`).
+    cache_max_bytes: u64
+}
+
+/// Updates the per-allocator committed free-run cache budget (`bytes`).
+export LargeAllocator.SetCommittedCacheMax(mut self, max_bytes: u64) {
+    self.cache_max_bytes = max_bytes
 }
 
 /// Updates the sweep epoch used for allocation-black marks.
@@ -116,6 +123,7 @@ export LargeAllocator.New(a: &Arena, owner_id: u32, sweep_epoch: u8): LargeAlloc
         l_live_page_bytes: 0,
         backstop: false,
         marking_hold: false,
+        cache_max_bytes: LargeCommittedCacheMaxBytes,
     )
 }
 
@@ -632,7 +640,7 @@ LargeAllocator.CoalesceAndReturnRun(
         // : check the committed cache budget BEFORE coalescing with adjacent committed runs so an over-budget
         // return decommits ONLY the incoming run and never evicts already-cached warm neighbors.
         in_bytes := u64(cur_count) *% LargePageBytes
-        if cur_count >= LargeDecommitPages && (self.l_committed_free_bytes +% in_bytes) > LargeCommittedCacheMaxBytes {
+        if cur_count >= LargeDecommitPages && (self.l_committed_free_bytes +% in_bytes) > self.cache_max_bytes {
             off := (u64(chunk_idx) *% cage.ChunkSize) +% (u64(cur_start) *% LargePageBytes)
             c.DecommitObjectRange(tbl, off, in_bytes) else {
                 return false
@@ -669,7 +677,7 @@ LargeAllocator.CoalesceAndReturnRun(
             // B1: re-check cache budget after coalescing so sub-64KiB (< LargeDecommitPages) runs that
             // coalesce past 64 KiB still enforce LargeCommittedCacheMaxBytes and AL6 decommit.
             coalesced_bytes := u64(cur_count) *% LargePageBytes
-            if cur_count >= LargeDecommitPages && (self.l_committed_free_bytes +% coalesced_bytes) > LargeCommittedCacheMaxBytes {
+            if cur_count >= LargeDecommitPages && (self.l_committed_free_bytes +% coalesced_bytes) > self.cache_max_bytes {
                 off := (u64(chunk_idx) *% cage.ChunkSize) +% (u64(cur_start) *% LargePageBytes)
                 c.DecommitObjectRange(tbl, off, coalesced_bytes) else {
                     _ = self.InsertFreeRun(
@@ -872,6 +880,7 @@ export LargeAllocator.Close(self) {
         l_live_page_bytes,
         backstop,
         marking_hold,
+        cache_max_bytes,
     ) := self
     _ = owner_id
     _ = sweep_epoch
@@ -883,6 +892,7 @@ export LargeAllocator.Close(self) {
     _ = l_live_page_bytes
     _ = backstop
     _ = marking_hold
+    _ = cache_max_bytes
     _ = bin0.Done()
     _ = bin1.Done()
     _ = bin2.Done()

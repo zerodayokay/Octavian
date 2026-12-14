@@ -136,7 +136,7 @@ const TwoFns: str = "function f(x) { return x + 1 } f(2)"
 
 // The key of `src` as a classic script under `opts`, by `build`.
 ScriptKey(src: str, opts: &prism.ParseOptions, build: &BuildId): Key {
-    return KeyOf(src.AsBytes(), prism.SourceKind.Script, prism.ParseGoal.ScriptGoal, opts, build)
+    return KeyOf(src.AsBytes(), prism.SourceKind.Script, prism.ParseGoal.ScriptGoal, opts, &prism.VxNoTypeDeps, build)
 }
 
 // An entry and the images the compile that wrote it made.
@@ -266,8 +266,8 @@ test "cache: the key changes with the source, every option, the kind, the goal a
     o = base
     o.in_class_field_init = true
     Assert(!simd.Equal(&k, &ScriptKey(src, &o, &BuildA)))
-    Assert(!simd.Equal(&k, KeyOf(src.AsBytes(), prism.SourceKind.TypeScript, prism.ParseGoal.ScriptGoal, &base, &BuildA)[..]))
-    Assert(!simd.Equal(&k, KeyOf(src.AsBytes(), prism.SourceKind.Script, prism.ParseGoal.EvalGoal, &base, &BuildA)[..]))
+    Assert(!simd.Equal(&k, KeyOf(src.AsBytes(), prism.SourceKind.TypeScript, prism.ParseGoal.ScriptGoal, &base, &prism.VxNoTypeDeps, &BuildA)[..]))
+    Assert(!simd.Equal(&k, KeyOf(src.AsBytes(), prism.SourceKind.Script, prism.ParseGoal.EvalGoal, &base, &prism.VxNoTypeDeps, &BuildA)[..]))
 }
 
 test "cache: the option bits differ for every source kind, goal and set of flags" (sys: &System) {

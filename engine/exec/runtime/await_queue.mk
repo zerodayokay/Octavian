@@ -5,13 +5,34 @@
 import oct_heap.word
 import oct_object.closure
 
+/// True when no host microtask hook requires materialized job closures or host-owned queue draining.
+HostAllowsFastQueue(env: &Env): bool {
+    if hel := env.host_event_loop {
+        if hel.drain_microtasks.IsSome() || hel.on_enqueue_microtask.IsSome() {
+            return false
+        }
+    }
+    return true
+}
+
 CanQueueAwait(env: &Env): bool {
-    return env.host_event_loop.IsNone() && env.realm.SecondaryRealmCount() == 0 && !env.pk.Has(InterruptStepBit)
+    return HostAllowsFastQueue(env) && env.realm.SecondaryRealmCount() == 0 && !env.pk.Has(InterruptStepBit)
+}
+
+PushFastJob(env: mut Env, job: word.Value, kind: JobKind, handler: word.Value, derived: word.Value): OutOfMemory!void {
+    var tok: u64 = 0
+    if hel := env.host_event_loop {
+        tok = hel.SnapshotAsyncContext()
+    }
+    entry := JobMeta(token: tok, kind: kind, handler: handler, derived: derived)
+    try PushJob(env, job, entry)
+    if hel := env.host_event_loop {
+        hel.Wake()
+    }
 }
 
 QueueAwait(env: mut Env, generator: word.Value, value: word.Value): word.Value {
-    entry := JobMeta(token: 0, kind: JobKind.AwaitValue, handler: value, derived: word.Undefined)
-    PushJob(env, generator, entry) else err {
+    PushFastJob(env, generator, JobKind.AwaitValue, value, word.Undefined) else err {
         return Fault(env, err)
     }
     return word.Undefined

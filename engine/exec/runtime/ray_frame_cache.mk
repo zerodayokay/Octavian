@@ -9,7 +9,7 @@ import oct_front.lumen
 import oct_heap.word
 import std.build
 
-const CodeCacheSlots: int = 4
+const CodeCacheSlots: int = 8
 
 view struct CodeEntry {
     valid: bool
@@ -59,7 +59,10 @@ export view struct RayCodeCache {
 
 /// Shared caches must revalidate an image even in release builds.
 RayCodeCache.New(a: &Arena, shared: bool): RayCodeCache from a {
-    return RayCodeCache(entries: [CodeEntry.New(a), CodeEntry.New(a), CodeEntry.New(a), CodeEntry.New(a)], next: 0, recent: 0, shared: shared)
+    return RayCodeCache(entries: [
+        CodeEntry.New(a), CodeEntry.New(a), CodeEntry.New(a), CodeEntry.New(a),
+        CodeEntry.New(a), CodeEntry.New(a), CodeEntry.New(a), CodeEntry.New(a),
+    ], next: 0, recent: 0, shared: shared)
 }
 
 /// The caller or most recent native continuation normally hits immediately.

@@ -97,6 +97,8 @@ view struct FastState {
     depth: u64
     members: u64
     next_poll: u64
+    last_clean_sid: u32
+    last_clean_meta: ?runtime.JsonCleanShapeMeta
 }
 
 /// Initializes a `FastState` with zero eager `aux` allocations: compact (`!has_gap`) calls reuse `pcache` directly,
@@ -129,6 +131,8 @@ NewFastState(
         depth: depth,
         members: members,
         next_poll: members +% 4096,
+        last_clean_sid: 0,
+        last_clean_meta: none,
     )
 }
 
@@ -420,6 +424,23 @@ FastState.OnCycle(&self, obj: u32): bool {
         }
     }
     return false
+}
+
+/// Looks up `sid` in the 1-entry MRU cache first, then the active 2-way `JsonCleanShapeMeta` table.
+FastState.LookupCleanMeta(mut self, sid: u32): ?runtime.JsonCleanShapeMeta {
+    if self.last_clean_sid == sid {
+        if m := self.last_clean_meta {
+            return some(m)
+        }
+    }
+    way := self.FindCleanShape(sid)
+    if way < 0 {
+        return none
+    }
+    meta := self.CleanMetaAt(way)
+    self.last_clean_sid = sid
+    self.last_clean_meta = some(meta)
+    return some(meta)
 }
 
 /// Looks up `sid` in the active 2-way `JsonCleanShapeMeta` table, verifying prototype cleanliness on persistent hits.

@@ -127,6 +127,53 @@ export AllocateArrayBuffer(
     has_max: bool,
     max_byte_len: u64,
 ): word.Value {
+    return AllocateArrayBufferCore(env, t, ctor_slot, out_slot, proto_slot, byte_len, has_max, max_byte_len, true)
+}
+
+/// Allocates an `ArrayBuffer` initialized with `data` using a single bulk copy, skipping redundant full zero-fill
+/// and zeroing only a partial final 4-byte tail word when `data.Len()` is not 4-byte aligned.
+export AllocateArrayBufferFromBytes(
+    env: mut runtime.Env,
+    t: &runtime.Temps,
+    ctor_slot: u64,
+    out_slot: u64,
+    proto_slot: u64,
+    data: []u8,
+): word.Value {
+    n := Cast[u64](data.Len())
+    ab := AllocateArrayBufferCore(env, t, ctor_slot, out_slot, proto_slot, n, false, n, false)
+    if word.IsSentinel(ab) {
+        return ab
+    }
+    if n > 0 {
+        ab_idx := word.RefIndex(t.Load(&*env.vs, out_slot))
+        store_idx := BufferStoreIdx(&*env, ab_idx)
+        store_size := BufferStoreSize(&*env, store_idx)
+        if (n & 3) != 0 {
+            len_words := BufferStoreWords(n)
+            tail_off := u64(len_words - 1) << 2
+            if !env.s.bt.CellWriteBytes(env.s.c, store_idx, store_size, elements.StoreHeaderBytes +% tail_off, ZeroFillChunk[0..4]) {
+                return runtime.InternalIn(env)
+            }
+        }
+        if !env.s.bt.CellWriteBytes(env.s.c, store_idx, store_size, elements.StoreHeaderBytes, data) {
+            return runtime.InternalIn(env)
+        }
+    }
+    return t.Load(&*env.vs, out_slot)
+}
+
+AllocateArrayBufferCore(
+    env: mut runtime.Env,
+    t: &runtime.Temps,
+    ctor_slot: u64,
+    out_slot: u64,
+    proto_slot: u64,
+    byte_len: u64,
+    has_max: bool,
+    max_byte_len: u64,
+    zero_fill: bool,
+): word.Value {
     // 1-2. If maxByteLength is not empty and byteLength > maxByteLength, throw RangeError before creating object.
     if has_max && byte_len > max_byte_len {
         return runtime.ThrowIn(env, runtime.ErrorKind.RangeError, "ArrayBuffer byteLength exceeds maxByteLength")
@@ -140,7 +187,7 @@ export AllocateArrayBuffer(
     if !AllocWithProto(env, t, out_slot, proto_slot, cell.InstanceArrayBuffer, 2, realm.IntrinsicId.ArrayBufferProto) {
         return runtime.FailSentinel(&*env)
     }
-    // 4-8. Initialize [[ArrayBufferByteLength]], [[ArrayBufferMaxByteLength]], OffBufferExt = 0, and zeroed [[ArrayBufferData]].
+    // 4-8. Initialize [[ArrayBufferByteLength]], [[ArrayBufferMaxByteLength]], OffBufferExt = 0, and optionally zeroed [[ArrayBufferData]].
     // The implementation's storage limit is checked after the observable
     // prototype lookup, unlike the explicit maxByteLength constraint.
     effective_max := if has_max { max_byte_len } else { byte_len }
@@ -158,7 +205,7 @@ export AllocateArrayBuffer(
         sv := AllocBufferStore(env, cap_words, len_words) else {
             return runtime.FailSentinel(&*env)
         }
-        if !ZeroStoreWords(&*env, &sv, len_words) {
+        if zero_fill && !ZeroStoreWords(&*env, &sv, len_words) {
             return runtime.InternalIn(env)
         }
         if !LinkBufferStore(env, t, out_slot, &sv) {

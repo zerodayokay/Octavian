@@ -783,6 +783,7 @@ EnterSnapshotWithSpace[C](
     tmp_restore.Free()
 
     var out := List[u8].New(a)
+    var embed_buf := List[u8].New(a)
     var ext_alloc_backing := trusted.AgentTrustedAlloc.New(&pool, trusted.UnlimitedTrustedBytes)
     defer {
         _ = ext_alloc_backing.Release()
@@ -823,6 +824,7 @@ EnterSnapshotWithSpace[C](
             first_glint_budget: none,
             natives: natives,
             out: mut out,
+            embed_buf: mut embed_buf,
             script: some(runtime.HostScript(code: code, a: a)),
             scratch: a,
             jobs: mut jobs,

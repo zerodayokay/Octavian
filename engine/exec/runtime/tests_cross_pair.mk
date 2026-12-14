@@ -48,7 +48,7 @@ CrossPairChecks(env: mut Env, tb: trusted.AgentPoke, ck: mut string.Checks) {
         tier: none,
         first_glint_budget: none,
         natives: env.natives,
-        out: mut *env.out,
+        out: mut *env.out, embed_buf: mut *env.embed_buf,
         script: none,
         scratch: env.scratch,
         jobs: mut *env.jobs,

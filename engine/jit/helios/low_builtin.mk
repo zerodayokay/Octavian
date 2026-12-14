@@ -289,13 +289,21 @@ LowEmitStringCall[V: ValidityCells](
 ): layout.CompileError!bool {
     try LowEmitCheck1(b, g, cells, helios_ir.CheckKind.Function, helios_ir.Op.CheckFunction, callee, u64(fn_index))
     blk := b.Block()
-    is_i32 := try g.AddImm(blk, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Int32)), &[v])
+    is_str := try g.AddImm(blk, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.String)), &[v])
+    str_blk := try g.AddBlock()
+    non_str_blk := try g.AddBlock()
+    _ = try g.SetBranch(blk, is_str, str_blk, non_str_blk)
+
+    is_i32 := try g.AddImm(non_str_blk, helios_ir.Op.TagTest, helios_ir.Rep.Bit, u64(u8(helios_ir.TagKind.Int32)), &[v])
     i32_blk := try g.AddBlock()
     other_blk := try g.AddBlock()
-    _ = try g.SetBranch(blk, is_i32, i32_blk, other_blk)
+    _ = try g.SetBranch(non_str_blk, is_i32, i32_blk, other_blk)
 
     st.preds.Clear()
     st.dest = dest
+
+    b.SetBlock(str_blk)
+    try LowAddPred(st, str_blk, v)
 
     b.SetBlock(i32_blk)
     st.args.Clear()

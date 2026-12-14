@@ -155,6 +155,7 @@ RunScriptO05BChecks(input: []u8, a: &Arena, s: mut string.StrHeap, henv: &string
     fns := TestNatives
     natives := try RegisterNatives(mut ct, &fns)
     var out := List[u8].New(a)
+    var embed_buf := List[u8].New(a)
     var trem := halo.TrustedRemembered.New(a)
     defer trem.Close()
     var types := try trusted.InstanceTypeTable.NewDefault()
@@ -183,6 +184,7 @@ RunScriptO05BChecks(input: []u8, a: &Arena, s: mut string.StrHeap, henv: &string
         first_glint_budget: none,
         natives: natives,
         out: mut out,
+        embed_buf: mut embed_buf,
         script: none,
         scratch: a,
         jobs: mut jobs,
@@ -285,7 +287,7 @@ RunScriptO05BChecks(input: []u8, a: &Arena, s: mut string.StrHeap, henv: &string
 
     // 5. HostBytecodeCache (zero-Io disk hook adapter) reads a pre-sealed entry via function pointer hook.
     sk := SourceKindForName("gen.ts")
-    k_gen := cache.KeyOf(src.AsBytes(), sk.kind, sk.goal, &po1, &bid)
+    k_gen := cache.KeyOf(src.AsBytes(), sk.kind, sk.goal, &po1, &prism.VxNoTypeDeps, &bid)
     sealed_copy := try bcache.Get(a, &k_gen)
     ck.That(sealed_copy.IsSome())
     if sb := sealed_copy {

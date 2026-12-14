@@ -445,6 +445,7 @@ EnvOnHeap(input: []u8, a: &Arena, s: mut string.StrHeap, henv: &string.HeapEnv, 
     fns := TestNatives
     natives := try runtime.RegisterNatives(mut ct, &fns)
     var out := List[u8].New(a)
+    var embed_buf := List[u8].New(a)
     var trem := halo.TrustedRemembered.New(a)
     defer trem.Close()
     var types := try trusted.InstanceTypeTable.NewDefault()
@@ -476,6 +477,7 @@ EnvOnHeap(input: []u8, a: &Arena, s: mut string.StrHeap, henv: &string.HeapEnv, 
         first_glint_budget: none,
         natives: natives,
         out: mut out,
+        embed_buf: mut embed_buf,
         script: some(runtime.HostScript(
             code: runtime.ScriptCode(cap: &cap, store: &ss_store),
             a: &script_a,

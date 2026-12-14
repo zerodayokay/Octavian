@@ -502,6 +502,11 @@ export view struct ParseUnit {
     export canonical_error: ?ParseDiagnostic
     /// Optional serialized `"VXTS"` v1 portable TypeScript type summary.
     export vx_type_summary: []u8
+    /// What the parse read through `ParseOptions.vx_type_index` (`VxTypeDeps`); `VxNoTypeDeps` when it read
+    /// nothing, had no index, or resolved types through `ParseSourceWithTypeResolver`.
+    export vx_type_deps: VxTypeDeps
+    /// Opt-in TypeScript annotation, declaration, and type-only import metadata.
+    export ts_meta: TsUnitMeta
 }
 
 /// The id of the scope that `opener` (`ScopeOpener`) opens, or `none`: a binary search over the

@@ -128,6 +128,7 @@ RunSpawnedAgentBody(
 
     var large := halo.LargeAllocator.New(agent_a, owner_id, 3)
     large.SetBackstop(sup.backstop)
+    large.SetCommittedCacheMax(RuntimeLargeCommittedCacheMaxBytes)
     var public := halo.PublicBlockAllocator.NewWithPool(agent_a, 3, sup.pub_pool)
     public.SetBackstop(sup.backstop)
     var nursery := halo.Nursery.New(agent_a, owner_id)
@@ -298,6 +299,7 @@ RunSpawnedAgentBody(
     }
 
     var out := List[u8].New(agent_a)
+    var embed_buf := List[u8].New(agent_a)
 
     var child_name: str = ""
     var child_src: str = ""
@@ -381,6 +383,7 @@ RunSpawnedAgentBody(
             first_glint_budget: none,
             natives: natives,
             out: mut out,
+            embed_buf: mut embed_buf,
             script: some(runtime.HostScript(code: code, a: agent_a)),
             scratch: agent_a,
             jobs: mut jobs,

@@ -144,7 +144,7 @@ test "names and capture descriptors carry the TDZ-capable bit, through the encod
     Assert((try HasOp(&arrow, ops.Op.LdCellChecked)) && (try HasOp(&arrow, ops.Op.LdCell)))
 }
 
-test "names carry the immutable-binding bit for const and its captures, through the encoding and the image (OCT-VX-11 D3)" (sys: &System) {
+test "names carry the immutable-binding bit for const and its captures, through the encoding and the image" (sys: &System) {
     a := sys.arena
     src := "function f() { let x = 1; var y = 2; const z = 3; g = () => x + y + z; x = 2; y = 3; return z }"
     unit := prism.ParseScript(a, "t.js", src, prism.ParseOptions.Default()).Must()

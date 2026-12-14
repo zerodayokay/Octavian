@@ -662,3 +662,25 @@ export RayIcCache.LookupNewObjShape(&self, fn_index: u32, pc: u32, realm_id: u32
     }
     return some(ent.shape_id)
 }
+
+/// Clears all shape-keyed inline caches (`push`, `props`, `keyed`, `mega_props`, `new_objs`) in place when
+/// quiescent cluster shape reclamation frees and recycles cluster shape IDs, retaining allocated capacity.
+export RayIcCache.ClearShapeCaches(mut self) {
+    self.push = none
+    ps := self.props.ItemsMut()
+    for i in 0..ps.Len() {
+        ps[i] = EmptyPropIcSite
+    }
+    ks := self.keyed.ItemsMut()
+    for i in 0..ks.Len() {
+        ks[i] = EmptyKeyedIcSite
+    }
+    ms := self.mega_props.ItemsMut()
+    for i in 0..ms.Len() {
+        ms[i] = EmptyMegaPropEntry
+    }
+    ns := self.new_objs.ItemsMut()
+    for i in 0..ns.Len() {
+        ns[i] = EmptyNewObjIcEntry
+    }
+}

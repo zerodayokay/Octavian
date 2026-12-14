@@ -8,6 +8,7 @@
 // only `__mod_` writers (module link, snapshot restore) and are revalidated on every hit, so a miss or a stale entry
 // costs exactly the previous slow path and never changes the observable result.
 
+import oct_heap.cage
 import oct_heap.word
 import oct_object.closure
 
@@ -114,15 +115,24 @@ export TryLoadModuleVarFast(env: mut Env, fn_idx: u32, slot: u32): ?word.Value {
         return none
     }
     c_idx := word.RefIndex(cells_w)
-    n := CaptureListLenIn(&*env, c_idx)
+    c_hdr := env.s.bt.ReadCell(env.s.c, c_idx, closure.OffCaptureListWords) else {
+        return none
+    }
+    n := c_hdr.U32(closure.OffCaptureListCount)
     if slot >= n {
         return none
     }
-    raw_w := CaptureListAtIn(&*env, c_idx, n, slot)
+    c_full := c_hdr.Resize(closure.CaptureListBytes(n)) else {
+        return none
+    }
+    raw_w := c_full.Value(closure.OffCaptureListWords +% (u64(slot) << 3))
     if word.IsObject(raw_w) {
         idx := word.RefIndex(raw_w)
-        if env.s.bt.CellLoadShapeId(env.s.c, idx, closure.CellBytes) == closure.CellLayout {
-            v := env.s.bt.CellLoadValue(env.s.c, idx, closure.CellBytes, closure.OffCellValue)
+        cr := env.s.bt.ReadCell(env.s.c, idx, closure.CellBytes) else {
+            return none
+        }
+        if cr.U32(cage.OffShapeId) == closure.CellLayout {
+            v := cr.Value(closure.OffCellValue)
             return if closure.IsTdz(v) { none } else { some(v) }
         }
     }

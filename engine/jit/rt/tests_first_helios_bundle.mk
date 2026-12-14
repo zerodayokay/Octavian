@@ -462,6 +462,7 @@ test "L-505 first Helios blinded bundle seals protected pages, publishes O1, val
     fns: [0]runtime.NativeFn = []
     natives := try runtime.RegisterNatives(mut unseeded_table, &fns)
     var out := List[u8].New(a)
+    var embed_buf := List[u8].New(a)
     var jobs := runtime.JobQueue.New(a)
     var rem := halo.TrustedRemembered.New(a)
     defer rem.Close()
@@ -471,7 +472,7 @@ test "L-505 first Helios blinded bundle seals protected pages, publishes O1, val
     // 1. Unseeded table must refuse StageActiveHeliosRealmDep with Unsupported.
     var unseeded_env := runtime.Env(s: mut s, pk: h.pk, cycle: mut cycle, ss: &ss, agent: none, atoms: h.atoms,
         realm: mut r, names: names, call: FirstGlintFixtureNoCall, vs: mut vs, code: mut unseeded_table,
-        ray: none, tier: none, first_glint_budget: none, natives: natives, out: mut out, script: none,
+        ray: none, tier: none, first_glint_budget: none, natives: natives, out: mut out, embed_buf: mut embed_buf, script: none,
         scratch: &env_scratch, jobs: mut jobs, trusted_rem: mut rem, types: &types, after_collect: none, proxy: none,
         clock: none, symbol_reg: none, hash_gen: none, pinned_syms: none,
         random_state: runtime.RandomState.Default(), global_object: word.Undefined, root_scope: none,
@@ -492,14 +493,14 @@ test "L-505 first Helios blinded bundle seals protected pages, publishes O1, val
 
     // Reconstruct Env with the seeded CodeTable.
     runtime.Env(s: s_live, pk: _, cycle: cycle_live, ss: _, agent: _, atoms: _, realm: r_live, names: _,
-        call: _, vs: vs_live, code: _, ray: _, tier: _, first_glint_budget: _, natives: _, out: out_live,
+        call: _, vs: vs_live, code: _, ray: _, tier: _, first_glint_budget: _, natives: _, out: out_live, embed_buf: embed_buf_live,
         script: _, scratch: _, jobs: jobs_live, trusted_rem: rem_live, types: _, after_collect: _, proxy: _,
         clock: _, symbol_reg: _, hash_gen: _, pinned_syms: _, random_state: _, global_object: _, root_scope: _,
         interrupt_hooks: _, host_event_loop: _, module_hooks: _) := unseeded_env
     seeded_natives := try runtime.RegisterNatives(mut table, &fns)
     var env := runtime.Env(s: s_live, pk: h.pk, cycle: cycle_live, ss: &ss, agent: none, atoms: h.atoms,
         realm: r_live, names: names, call: FirstGlintFixtureNoCall, vs: vs_live, code: mut table,
-        ray: none, tier: none, first_glint_budget: none, natives: seeded_natives, out: out_live, script: none,
+        ray: none, tier: none, first_glint_budget: none, natives: seeded_natives, out: out_live, embed_buf: embed_buf_live, script: none,
         scratch: &env_scratch, jobs: jobs_live, trusted_rem: rem_live, types: &types, after_collect: none, proxy: none,
         clock: none, symbol_reg: none, hash_gen: none, pinned_syms: none,
         random_state: runtime.RandomState.Default(), global_object: word.Undefined, root_scope: none,

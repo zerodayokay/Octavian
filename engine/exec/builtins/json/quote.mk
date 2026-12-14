@@ -42,22 +42,28 @@ view struct JsonBuf {
     len: int
     a: &Arena
     ascii: bool
+    grew: bool
 }
 
 /// Use the caller's buffer for small values and as the fallback if the larger size estimate cannot be reserved.
 NewOutputBuf(a: &Arena, inline_buf: mut []u8, estimate: int): JsonBuf from a, inline_buf {
     if estimate > inline_buf.Len() {
         return NewJsonBuf(a, estimate) else {
-            JsonBuf(buf: inline_buf, len: 0, a: a, ascii: true)
+            JsonBuf(buf: inline_buf, len: 0, a: a, ascii: true, grew: false)
         }
     }
-    return JsonBuf(buf: inline_buf, len: 0, a: a, ascii: true)
+    return JsonBuf(buf: inline_buf, len: 0, a: a, ascii: true, grew: false)
+}
+
+/// Wraps a caller-provided mutable byte slice as a `JsonBuf` without allocating in `a` unless growth is needed.
+NewSliceBuf(a: &Arena, slice: mut []u8): JsonBuf from a, slice {
+    return JsonBuf(buf: slice, len: 0, a: a, ascii: true, grew: false)
 }
 
 /// Creates a new `JsonBuf` backed by arena `a` with initial capacity `init_cap`.
 NewJsonBuf(a: &Arena, init_cap: int): OutOfMemory!JsonBuf from a {
     b := try a.Slice[u8](init_cap)
-    return JsonBuf(buf: b, len: 0, a: a, ascii: true)
+    return JsonBuf(buf: b, len: 0, a: a, ascii: true, grew: false)
 }
 
 /// Current byte length.
@@ -98,6 +104,7 @@ JsonBuf.Grow(mut self, need: int): OutOfMemory!void {
         (mut nb[0..self.len]).CopyFrom(self.buf[0..self.len])
     }
     self.buf = nb
+    self.grew = true
 }
 
 /// Ensures at least `need` free bytes remain at the end of `self.buf`.
@@ -134,11 +141,8 @@ JsonBuf.AppendAscii(mut self, s: str): OutOfMemory!void {
     try self.AppendAsciiBytes(s.AsBytes())
 }
 
-/// Appends `"true"` in 4 direct byte stores.
-JsonBuf.AppendTrue(mut self): OutOfMemory!void {
-    if 4 > self.buf.Len() - self.len {
-        try self.Grow(4)
-    }
+/// Appends `"true"` in 4 direct byte stores; caller must ensure >= 4 free bytes.
+JsonBuf.AppendTrueUnchecked(mut self) {
     p := self.len
     self.buf[p] = 0x74
     self.buf[p + 1] = 0x72
@@ -147,11 +151,16 @@ JsonBuf.AppendTrue(mut self): OutOfMemory!void {
     self.len = p + 4
 }
 
-/// Appends `"false"` in 5 direct byte stores.
-JsonBuf.AppendFalse(mut self): OutOfMemory!void {
-    if 5 > self.buf.Len() - self.len {
-        try self.Grow(5)
+/// Appends `"true"` in 4 direct byte stores.
+JsonBuf.AppendTrue(mut self): OutOfMemory!void {
+    if 4 > self.buf.Len() - self.len {
+        try self.Grow(4)
     }
+    self.AppendTrueUnchecked()
+}
+
+/// Appends `"false"` in 5 direct byte stores; caller must ensure >= 5 free bytes.
+JsonBuf.AppendFalseUnchecked(mut self) {
     p := self.len
     self.buf[p] = 0x66
     self.buf[p + 1] = 0x61
@@ -161,17 +170,30 @@ JsonBuf.AppendFalse(mut self): OutOfMemory!void {
     self.len = p + 5
 }
 
-/// Appends `"null"` in 4 direct byte stores.
-JsonBuf.AppendNull(mut self): OutOfMemory!void {
-    if 4 > self.buf.Len() - self.len {
-        try self.Grow(4)
+/// Appends `"false"` in 5 direct byte stores.
+JsonBuf.AppendFalse(mut self): OutOfMemory!void {
+    if 5 > self.buf.Len() - self.len {
+        try self.Grow(5)
     }
+    self.AppendFalseUnchecked()
+}
+
+/// Appends `"null"` in 4 direct byte stores; caller must ensure >= 4 free bytes.
+JsonBuf.AppendNullUnchecked(mut self) {
     p := self.len
     self.buf[p] = 0x6E
     self.buf[p + 1] = 0x75
     self.buf[p + 2] = 0x6C
     self.buf[p + 3] = 0x6C
     self.len = p + 4
+}
+
+/// Appends `"null"` in 4 direct byte stores.
+JsonBuf.AppendNull(mut self): OutOfMemory!void {
+    if 4 > self.buf.Len() - self.len {
+        try self.Grow(4)
+    }
+    self.AppendNullUnchecked()
 }
 
 /// Appends canonical WTF-8 bytes `bs`, rejoining a lone high surrogate at the end of `self` with a lone low surrogate
@@ -220,10 +242,11 @@ JsonBuf.AppendRawString(mut self, cl: string.Cells, idx: u32): OutOfMemory!void 
 }
 
 /// Appends unsigned decimal `x0` directly into `self.buf` using a 2-digit table (zero stack buffer zeroing).
-JsonBuf.AppendU32(mut self, x0: u32): OutOfMemory!void {
-    if 10 > self.buf.Len() - self.len {
-        try self.Grow(10)
-    }
+const MaxU32DecimalBytes: int = 10
+const MaxI32DecimalBytes: int = 11
+
+/// Appends unsigned 32-bit integer `x0`; caller must ensure >= 10 free bytes.
+JsonBuf.AppendU32Unchecked(mut self, x0: u32) {
     p := self.len
     if x0 < 10 {
         self.buf[p] = 0x30 + Trunc[u8](x0)
@@ -273,39 +296,35 @@ JsonBuf.AppendU32(mut self, x0: u32): OutOfMemory!void {
         self.len = p + 5
         return
     }
-    var tmp: [10]u8 = [0; 10]
-    var pos := 10
-    var x := x0
-    for x >= 100 {
-        q := x / 100
-        r := Cast[int](x -% q *% 100) * 2
-        x = q
-        pos -= 2
-        tmp[pos] = pairs[r]
-        tmp[pos + 1] = pairs[r + 1]
+    n := num.DecimalLen32(x0)
+    num.WriteDecimalDigits(mut self.buf[p..p + n], n, u64(x0))
+    self.len = p + n
+}
+
+JsonBuf.AppendU32(mut self, x0: u32): OutOfMemory!void {
+    if MaxU32DecimalBytes > self.buf.Len() - self.len {
+        try self.Grow(MaxU32DecimalBytes)
     }
-    if x >= 10 {
-        r := Cast[int](x) * 2
-        pos -= 2
-        tmp[pos] = pairs[r]
-        tmp[pos + 1] = pairs[r + 1]
-    } else {
-        pos -= 1
-        tmp[pos] = 0x30 + Trunc[u8](x)
+    self.AppendU32Unchecked(x0)
+}
+
+/// Appends signed 32-bit integer `n`; caller must ensure >= 11 free bytes.
+JsonBuf.AppendInt32Unchecked(mut self, n: i32) {
+    if n >= 0 {
+        self.AppendU32Unchecked(Cast[u32](n))
+        return
     }
-    cnt := 10 - pos
-    (mut self.buf[p..p + cnt]).CopyFrom(tmp[pos..10])
-    self.len = p + cnt
+    self.buf[self.len] = 0x2D
+    self.len += 1
+    self.AppendU32Unchecked(Cast[u32](0 - i64(n)))
 }
 
 /// Appends signed 32-bit integer `n` directly into `self.buf` (100% identical to ECMA-262 `Number::toString`).
 JsonBuf.AppendInt32(mut self, n: i32): OutOfMemory!void {
-    if n >= 0 {
-        try self.AppendU32(Cast[u32](n))
-        return
+    if MaxI32DecimalBytes > self.buf.Len() - self.len {
+        try self.Grow(MaxI32DecimalBytes)
     }
-    try self.PushByte(0x2D)
-    try self.AppendU32(Cast[u32](0 - i64(n)))
+    self.AppendInt32Unchecked(n)
 }
 
 /// Appends IEEE-754 double `n` per SerializeJSONProperty step 9 (`NaN` and infinities serialize as `"null"`).
@@ -314,9 +333,11 @@ JsonBuf.AppendDouble(mut self, n: f64): OutOfMemory!void {
         try self.AppendNull()
         return
     }
-    var tmp: [num.NumberStringCap]u8 = [0; num.NumberStringCap]
-    len := num.NumberToStringInto(mut tmp, n)
-    try self.AppendAsciiBytes(tmp[0..len])
+    if num.NumberStringCap > self.buf.Len() - self.len {
+        try self.Grow(num.NumberStringCap)
+    }
+    wrote := num.NumberToStringSlice(mut self.buf[self.len..self.len + num.NumberStringCap], n)
+    self.len += wrote
 }
 
 /// Materializes the accumulated JSON output as one flat JS string via `NewFlatTrustedAscii` / `NewFlatTrustedWtf8`.
@@ -406,11 +427,24 @@ AppendAsciiEscape(buf: mut JsonBuf, c: u8): OutOfMemory!void {
     try AppendUnicodeEscape(buf, u32(c))
 }
 
-/// Scans `raw[from..]` with 16-lane `std.simd` vectors for the first byte needing a JSON escape (`< 0x20`, `"`, `\`).
+/// Scans `raw[from..]` with 32/16-lane `std.simd` vectors and 64-bit SWAR for the first byte needing a JSON escape (`< 0x20`, `"`, `\`).
 /// Returns `raw.Len` when no escape is needed. Valid for both ASCII and valid-UTF-8 strings (no lone surrogates).
 ScanAsciiClean(raw: []u8, from: int): int {
     n := raw.Len()
     var i := from
+    if i + 32 <= n {
+        v32_20 := simd.Vec[u8, 32].Splat(0x20)
+        v32_q := simd.Vec[u8, 32].Splat(0x22)
+        v32_b := simd.Vec[u8, 32].Splat(0x5C)
+        for i + 32 <= n {
+            v := simd.Vec[u8, 32].FromSlice(raw, i)
+            m := (v < v32_20) | (v == v32_q) | (v == v32_b)
+            if hit := m.FirstSet() {
+                return i + hit
+            }
+            i += 32
+        }
+    }
     if i + 16 <= n {
         v20 := simd.Vec[u8, 16].Splat(0x20)
         vquot := simd.Vec[u8, 16].Splat(0x22)
@@ -422,6 +456,21 @@ ScanAsciiClean(raw: []u8, from: int): int {
                 return i + hit
             }
             i += 16
+        }
+    }
+    if i + 8 <= n {
+        w := u64(raw[i]) |
+            (u64(raw[i + 1]) << 8) |
+            (u64(raw[i + 2]) << 16) |
+            (u64(raw[i + 3]) << 24) |
+            (u64(raw[i + 4]) << 32) |
+            (u64(raw[i + 5]) << 40) |
+            (u64(raw[i + 6]) << 48) |
+            (u64(raw[i + 7]) << 56)
+        xq := w ^ SwarQt8
+        xb := w ^ SwarBs8
+        if (((w -% SwarSp8) | ((xq -% SwarLo8) & ~xq) | ((xb -% SwarLo8) & ~xb)) & SwarHi8) == 0 {
+            i += 8
         }
     }
     for i < n {
@@ -560,64 +609,129 @@ Quoter.Piece(mut self, buf: mut JsonBuf, p: []u8): OutOfMemory!void {
 }
 
 // ECMA-262 25.5.4.3 QuoteJSONString (sec-quotejsonstring)
-/// Fast-path quoting of JS string cell `idx`: handles `FormFlat` ASCII strings <= 8 bytes with ONE 32-byte `ReadCell`
-/// + single 64-bit data word load (zero `Resolve`/`SpanIn`/`CellBytes` calls), and `FormFlat` ASCII > 8 bytes with
-/// one `CellBytes` + SIMD scan; falls back to full `QuoteStringSlow` for thin/slice/rope/non-ASCII strings.
+const MaxQuoteThinHops: int = 3
+const QuoteSwar1WordBuf: int = 10
+const QuoteSwar2WordBuf: int = 18
+
+/// Fast-path quoting of JS string cell `idx`: handles `FormFlat` (including via up to 2 `FormThin` links) ASCII
+/// strings <= 16 bytes with SWAR + direct word stores, and `FormFlat` ASCII or valid-UTF-8 strings with `r.Resize`
+/// + `ReaderBytes` (one HV4 check total) + SIMD scan; falls back to full `QuoteString` for slices/ropes/WTF-8.
 QuoteStringFast(buf: mut JsonBuf, c: &cage.Cage, bt: &trusted.BlockTable, idx: u32): OutOfMemory!void {
-    if r := bt.ReadCell(c, idx, string.FixedCellBytes) {
+    try QuoteStringFastWithRoom(buf, c, bt, idx, 0)
+}
+
+QuoteStringFastWithRoom(buf: mut JsonBuf, c: &cage.Cage, bt: &trusted.BlockTable, idx: u32, known_room: int): OutOfMemory!void {
+    var cur := idx
+    for _ in 0..MaxQuoteThinHops {
+        r := bt.ReadCell(c, cur, string.FixedCellBytes) else {
+            break
+        }
         form := r.U32(0)
+        if form == string.FormThin {
+            cur = r.U32(string.OffRef)
+            continue
+        }
         flags := r.U8(4)
-        if form == string.FormFlat && (flags & string.FlagAscii) != 0 {
+        is_ascii := (flags & string.FlagAscii) != 0
+        if form == string.FormFlat && (is_ascii || (flags & string.FlagUtf8) != 0) {
             blen := r.U32(string.OffByteLen)
-            if blen <= 8 {
-                if blen == 0 {
-                    if 2 > buf.buf.Len() - buf.len {
-                        try buf.Grow(2)
+            if blen == 0 {
+                if known_room < 2 && 2 > buf.buf.Len() - buf.len {
+                    try buf.Grow(2)
+                }
+                p := buf.len
+                buf.buf[p] = 0x22
+                buf.buf[p + 1] = 0x22
+                buf.len = p + 2
+                return
+            }
+            if !is_ascii {
+                buf.ascii = false
+            }
+            if is_ascii && blen <= 16 {
+                if blen <= 8 {
+                    w := r.Value(string.OffData)
+                    // Pad unused upper bytes `blen..7` with 0x40 ('@') so zero-tail padding never false-triggers `< 0x20`.
+                    wc := if blen < 8 {
+                        mask := (u64(1) << (u64(blen) << 3)) -% 1
+                        (w & mask) | (SwarAt8 & ~mask)
+                    } else {
+                        w
                     }
-                    p := buf.len
-                    buf.buf[p] = 0x22
-                    buf.buf[p + 1] = 0x22
-                    buf.len = p + 2
-                    return
-                }
-                w := r.Value(string.OffData)
-                // Pad unused upper bytes `blen..7` with 0x40 ('@') so zero-tail padding never false-triggers `< 0x20`.
-                wc := if blen < 8 {
-                    mask := (u64(1) << (u64(blen) << 3)) -% 1
-                    (w & mask) | (SwarAt8 & ~mask)
-                } else {
-                    w
-                }
-                xq := wc ^ SwarQt8
-                xb := wc ^ SwarBs8
-                // 4-op 64-bit SWAR check: detects any byte `< 0x20`, `"` (0x22), or `\` (0x5C) in one word.
-                dirty := ((wc -% SwarSp8) | ((xq -% SwarLo8) & ~xq) | ((xb -% SwarLo8) & ~xb)) & SwarHi8
-                if dirty == 0 {
-                    if 10 > buf.buf.Len() - buf.len {
-                        try buf.Grow(10)
+                    xq := wc ^ SwarQt8
+                    xb := wc ^ SwarBs8
+                    // 4-op 64-bit SWAR check: detects any byte `< 0x20`, `"` (0x22), or `\` (0x5C) in one word.
+                    dirty := ((wc -% SwarSp8) | ((xq -% SwarLo8) & ~xq) | ((xb -% SwarLo8) & ~xb)) & SwarHi8
+                    if dirty == 0 {
+                        if known_room < QuoteSwar1WordBuf && QuoteSwar1WordBuf > buf.buf.Len() - buf.len {
+                            try buf.Grow(QuoteSwar1WordBuf)
+                        }
+                        start := buf.len
+                        buf.buf[start] = 0x22
+                        buf.buf[start + 1] = Trunc[u8](w)
+                        buf.buf[start + 2] = Trunc[u8](w >> 8)
+                        buf.buf[start + 3] = Trunc[u8](w >> 16)
+                        buf.buf[start + 4] = Trunc[u8](w >> 24)
+                        buf.buf[start + 5] = Trunc[u8](w >> 32)
+                        buf.buf[start + 6] = Trunc[u8](w >> 40)
+                        buf.buf[start + 7] = Trunc[u8](w >> 48)
+                        buf.buf[start + 8] = Trunc[u8](w >> 56)
+                        buf.buf[start + 1 + Cast[int](blen)] = 0x22
+                        buf.len = start + 2 + Cast[int](blen)
+                        return
                     }
-                    start := buf.len
-                    buf.buf[start] = 0x22
-                    buf.buf[start + 1] = Trunc[u8](w)
-                    buf.buf[start + 2] = Trunc[u8](w >> 8)
-                    buf.buf[start + 3] = Trunc[u8](w >> 16)
-                    buf.buf[start + 4] = Trunc[u8](w >> 24)
-                    buf.buf[start + 5] = Trunc[u8](w >> 32)
-                    buf.buf[start + 6] = Trunc[u8](w >> 40)
-                    buf.buf[start + 7] = Trunc[u8](w >> 48)
-                    buf.buf[start + 8] = Trunc[u8](w >> 56)
-                    buf.buf[start + 1 + Cast[int](blen)] = 0x22
-                    buf.len = start + 2 + Cast[int](blen)
-                    return
+                } else if rs16 := r.Resize(string.FlatCellSize(u64(blen))) {
+                    w0 := u64(rs16.U32(string.OffData)) | (u64(rs16.U32(string.OffData +% 4)) << 32)
+                    w1 := u64(rs16.U32(string.OffData +% 8)) | (u64(rs16.U32(string.OffData +% 12)) << 32)
+                    rem := blen -% 8
+                    wc1 := if rem < 8 {
+                        mask := (u64(1) << (u64(rem) << 3)) -% 1
+                        (w1 & mask) | (SwarAt8 & ~mask)
+                    } else {
+                        w1
+                    }
+                    xq0 := w0 ^ SwarQt8
+                    xb0 := w0 ^ SwarBs8
+                    xq1 := wc1 ^ SwarQt8
+                    xb1 := wc1 ^ SwarBs8
+                    dirty := (((w0 -% SwarSp8) | ((xq0 -% SwarLo8) & ~xq0) | ((xb0 -% SwarLo8) & ~xb0))
+                        | ((wc1 -% SwarSp8) | ((xq1 -% SwarLo8) & ~xq1) | ((xb1 -% SwarLo8) & ~xb1))) & SwarHi8
+                    if dirty == 0 {
+                        if known_room < QuoteSwar2WordBuf && QuoteSwar2WordBuf > buf.buf.Len() - buf.len {
+                            try buf.Grow(QuoteSwar2WordBuf)
+                        }
+                        start := buf.len
+                        buf.buf[start] = 0x22
+                        buf.buf[start + 1] = Trunc[u8](w0)
+                        buf.buf[start + 2] = Trunc[u8](w0 >> 8)
+                        buf.buf[start + 3] = Trunc[u8](w0 >> 16)
+                        buf.buf[start + 4] = Trunc[u8](w0 >> 24)
+                        buf.buf[start + 5] = Trunc[u8](w0 >> 32)
+                        buf.buf[start + 6] = Trunc[u8](w0 >> 40)
+                        buf.buf[start + 7] = Trunc[u8](w0 >> 48)
+                        buf.buf[start + 8] = Trunc[u8](w0 >> 56)
+                        buf.buf[start + 9] = Trunc[u8](w1)
+                        buf.buf[start + 10] = Trunc[u8](w1 >> 8)
+                        buf.buf[start + 11] = Trunc[u8](w1 >> 16)
+                        buf.buf[start + 12] = Trunc[u8](w1 >> 24)
+                        buf.buf[start + 13] = Trunc[u8](w1 >> 32)
+                        buf.buf[start + 14] = Trunc[u8](w1 >> 40)
+                        buf.buf[start + 15] = Trunc[u8](w1 >> 48)
+                        buf.buf[start + 16] = Trunc[u8](w1 >> 56)
+                        buf.buf[start + 1 + Cast[int](blen)] = 0x22
+                        buf.len = start + 2 + Cast[int](blen)
+                        return
+                    }
                 }
-            } else {
-                n := u64(blen)
-                sz := string.OffData +% ((n +% 7) & ~u64(7))
-                if raw := bt.CellBytes(c, idx, sz, string.OffData, n) {
+            }
+            n := u64(blen)
+            sz := string.FlatCellSize(n)
+            if rs := r.Resize(sz) {
+                if raw := bt.ReaderBytes(&rs, string.OffData, n) {
                     first := ScanAsciiClean(raw, 0)
                     if first == raw.Len() {
                         need := raw.Len() + 2
-                        if need > buf.buf.Len() - buf.len {
+                        if need > known_room && need > buf.buf.Len() - buf.len {
                             try buf.Grow(need)
                         }
                         p := buf.len
@@ -634,8 +748,9 @@ QuoteStringFast(buf: mut JsonBuf, c: &cage.Cage, bt: &trusted.BlockTable, idx: u
                 }
             }
         }
+        break
     }
-    try QuoteString(buf, string.Cells(c: c, bt: bt), idx)
+    try QuoteString(buf, string.Cells(c: c, bt: bt), cur)
 }
 
 // ECMA-262 25.5.4.3 QuoteJSONString (sec-quotejsonstring)

@@ -338,6 +338,35 @@ export SpawnAgentSession.PollShared(&self, w: &Inside): bool {
     return false
 }
 
+/// Marks a custom persistent worker loop active (`Running` + `PublicGC` mutator activity) without appending a
+/// boundary record, so quiescent cluster shape sweeps never race live JS execution.
+export SpawnAgentSession.SetActive(&self): bool {
+    var spins := 0
+    for {
+        if self.slot.SetRunning(native.MonotonicNowNs()) {
+            var pub_m := sync.EngineSync.New()
+            self.sup.pub_gc.proto.NoteMutatorActive(mut pub_m)
+            return true
+        }
+        st := self.slot.ReadState()
+        if st != agents.AgentState.Starting && st != agents.AgentState.Idle && st != agents.AgentState.Blocked && st != agents.AgentState.Running {
+            return false
+        }
+        spins += 1
+        if spins < 64 {
+            atomic.Pause()
+        } else {
+            spins = 0
+            _ = self.io.Yield() else { return false }
+        }
+    }
+}
+
+/// Marks a custom persistent worker loop parked (`Idle`) before waiting for new work.
+export SpawnAgentSession.SetIdle(&self): bool {
+    return self.slot.SetIdle()
+}
+
 /// Yields the carrier cooperatively (`Io.Yield`).
 export SpawnAgentSession.Yield(mut self) {
     _ = self.io.Yield() else {}
@@ -916,7 +945,7 @@ export Cluster.PublicFreedBlocks(&self, e: &Engine): ?int {
     return some(res.i_val)
 }
 
-/// Returns the total number of cluster shapes freed during `PC6` `S20` sweeps.
+/// Returns the total number of cluster shapes freed during shape sweeps.
 export Cluster.PublicShapesFreed(&self, e: &Engine): ?int {
     if !self.sup_started { return none }
     mb := e.MailboxOf(self.c_id) else { return none }

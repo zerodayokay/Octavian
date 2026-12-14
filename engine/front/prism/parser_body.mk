@@ -29,6 +29,8 @@ Parser.BeginBody(mut self, kind: FunctionKind, head_start: u32, strict: bool): O
     var nb := try ChildBodyBuilder(self.a, self.CurBody(), new_id, kind, head_start, strict)
     nb.saved_const_enums = self.const_enums.Len()
     nb.saved_jsx = self.MarkJsxDeferred()
+    nb.saved_ts_annots = self.ts_annots.Len()
+    nb.saved_ts_decls = self.ts_decls.Len()
     try self.OpenBody(nb)
     return new_id
 }

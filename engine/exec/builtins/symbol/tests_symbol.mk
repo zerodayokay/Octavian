@@ -86,7 +86,7 @@ EnvWiredSymbolBody(env: mut runtime.Env, a: &Arena, ck: mut string.Checks) {
         tier: env.tier,
         first_glint_budget: env.first_glint_budget,
         natives: env.natives,
-        out: mut *env.out,
+        out: mut *env.out, embed_buf: mut *env.embed_buf,
         script: env.script,
         scratch: env.scratch,
         jobs: mut *env.jobs,

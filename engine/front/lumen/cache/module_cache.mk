@@ -68,8 +68,14 @@ export enum LumaErrorKind {
     OutOfMemory
 }
 
-/// Error returned by `"LUMA"` verification and offline compilation.
-export error LumaError(kind: LumaErrorKind)
+/// Error returned by `"LUMA"` verification and offline compilation. `diag` says where and why the source failed, for
+/// `ParseFailed` and `CompileFailed`; every other kind carries `LumaNoDiagnostic`.
+export error LumaError(kind: LumaErrorKind, diag: LumaDiagnostic)
+
+/// A `LumaError` of `kind` that says nothing about the source.
+export LumaError.Of(kind: LumaErrorKind): LumaError {
+    return LumaError(kind: kind, diag: LumaNoDiagnostic)
+}
 
 /// Verified header metadata extracted by `VerifyLuma` / `VerifyLumaWithBuild`.
 export struct LumaHeader {
@@ -116,11 +122,11 @@ struct LumaLayout {
 // without allocating.
 CheckLumaLayout(bytes: []u8, expected_build: ?&BuildId, expected_key: ?&Key): LumaError!LumaLayout {
     if bytes.Len() < AtomHeaderBytes + TrailerBytes {
-        fail LumaError(kind: LumaErrorKind.Truncated)
+        fail LumaError.Of(LumaErrorKind.Truncated)
     }
     magic := U32At(bytes, OffMagic)
     if magic != LumaMagic {
-        fail LumaError(kind: LumaErrorKind.BadMagic)
+        fail LumaError.Of(LumaErrorKind.BadMagic)
     }
     ver := U32At(bytes, OffVersion)
     is_module := if ver == lumen.LumenFormatVersion {
@@ -128,44 +134,44 @@ CheckLumaLayout(bytes: []u8, expected_build: ?&BuildId, expected_key: ?&Key): Lu
     } else if ver == LumaModuleVersion {
         true
     } else {
-        fail LumaError(kind: LumaErrorKind.BadVersion)
+        fail LumaError.Of(LumaErrorKind.BadVersion)
     }
     hdr_bytes := if is_module { ModuleHeaderBytes } else { AtomHeaderBytes }
     if bytes.Len() < hdr_bytes + TrailerBytes {
-        fail LumaError(kind: LumaErrorKind.Truncated)
+        fail LumaError.Of(LumaErrorKind.Truncated)
     }
     if eb := expected_build {
         if !simd.Equal(bytes[OffBuild..OffBuild + 32], eb) {
-            fail LumaError(kind: LumaErrorKind.BuildMismatch)
+            fail LumaError.Of(LumaErrorKind.BuildMismatch)
         }
     }
     if ek := expected_key {
         if !simd.Equal(bytes[OffKey..OffKey + 32], ek) {
-            fail LumaError(kind: LumaErrorKind.CorruptPayload)
+            fail LumaError.Of(LumaErrorKind.CorruptPayload)
         }
     }
     body := bytes.Len() - TrailerBytes
     sum := hash.Blake3(bytes[0..body])
     if !simd.Equal(&sum, bytes[body..]) {
-        fail LumaError(kind: LumaErrorKind.ChecksumMismatch)
+        fail LumaError.Of(LumaErrorKind.ChecksumMismatch)
     }
     count := int(U32At(bytes, OffCount))
     root := int(U32At(bytes, OffRoot))
     atoms_len := int(U32At(bytes, OffAtomSecLen))
     mod_len := if is_module { int(U32At(bytes, OffModSecLen)) } else { 0 }
     if count <= 0 || root < 0 || root >= count {
-        fail LumaError(kind: LumaErrorKind.CorruptPayload)
+        fail LumaError.Of(LumaErrorKind.CorruptPayload)
     }
     if atoms_len < 4 || atoms_len > body - hdr_bytes {
-        fail LumaError(kind: LumaErrorKind.CorruptPayload)
+        fail LumaError.Of(LumaErrorKind.CorruptPayload)
     }
     if is_module && (mod_len < 32 || mod_len > body - hdr_bytes - atoms_len) {
-        fail LumaError(kind: LumaErrorKind.CorruptPayload)
+        fail LumaError.Of(LumaErrorKind.CorruptPayload)
     }
     mod_at := body - mod_len
     atoms_at := mod_at - atoms_len
     if count > (atoms_at - hdr_bytes) / IndexEntryBytes {
-        fail LumaError(kind: LumaErrorKind.CorruptPayload)
+        fail LumaError.Of(LumaErrorKind.CorruptPayload)
     }
     index_at := atoms_at - IndexEntryBytes * count
     images := index_at - hdr_bytes
@@ -174,16 +180,16 @@ CheckLumaLayout(bytes: []u8, expected_build: ?&BuildId, expected_key: ?&Key): Lu
         at := index_at + IndexEntryBytes * i
         id := U32At(bytes, at + BodyIdOffset)
         if id != lumen.NoSourceBody && int(id) >= count {
-            fail LumaError(kind: LumaErrorKind.CorruptPayload)
+            fail LumaError.Of(LumaErrorKind.CorruptPayload)
         }
         n := int(U32At(bytes, at))
         if n < lumen.ImageCodeOffset || n > images - total {
-            fail LumaError(kind: LumaErrorKind.CorruptPayload)
+            fail LumaError.Of(LumaErrorKind.CorruptPayload)
         }
         total += n
     }
     if total != images {
-        fail LumaError(kind: LumaErrorKind.CorruptPayload)
+        fail LumaError.Of(LumaErrorKind.CorruptPayload)
     }
     atom_count := try ValidateAtomTableFraming(bytes[atoms_at..atoms_at + atoms_len])
     var has_vxts := false
@@ -216,29 +222,29 @@ CheckLumaLayout(bytes: []u8, expected_build: ?&BuildId, expected_key: ?&Key): Lu
 
 ValidateAtomTableFraming(sec: []u8): LumaError!int {
     if sec.Len() < 4 {
-        fail LumaError(kind: LumaErrorKind.CorruptPayload)
+        fail LumaError.Of(LumaErrorKind.CorruptPayload)
     }
     count := int(U32At(sec, 0))
     if count > (sec.Len() - 4) / 4 {
-        fail LumaError(kind: LumaErrorKind.CorruptPayload)
+        fail LumaError.Of(LumaErrorKind.CorruptPayload)
     }
     var pos := 4
     for _ in 0..count {
         if pos + 4 > sec.Len() {
-            fail LumaError(kind: LumaErrorKind.CorruptPayload)
+            fail LumaError.Of(LumaErrorKind.CorruptPayload)
         }
         n := int(U32At(sec, pos))
         pos += 4
         if n < 0 || n > sec.Len() - pos {
-            fail LumaError(kind: LumaErrorKind.CorruptPayload)
+            fail LumaError.Of(LumaErrorKind.CorruptPayload)
         }
         if !simd.ValidWtf8(sec[pos..pos + n]) {
-            fail LumaError(kind: LumaErrorKind.CorruptPayload)
+            fail LumaError.Of(LumaErrorKind.CorruptPayload)
         }
         pos += n
     }
     if pos != sec.Len() {
-        fail LumaError(kind: LumaErrorKind.CorruptPayload)
+        fail LumaError.Of(LumaErrorKind.CorruptPayload)
     }
     return count
 }
@@ -253,7 +259,7 @@ CheckRequiredAtomOrd(ord: u32, atom_count: int): bool {
 
 ValidateModuleMetaFraming(sec: []u8, atom_count: int): LumaError!(has_vxts: bool, vxts_off: int, vxts_len: int) {
     if sec.Len() < 12 {
-        fail LumaError(kind: LumaErrorKind.CorruptPayload)
+        fail LumaError.Of(LumaErrorKind.CorruptPayload)
     }
     var pos := 0
     mod_var_cnt := int(U32At(sec, pos))
@@ -261,55 +267,55 @@ ValidateModuleMetaFraming(sec: []u8, atom_count: int): LumaError!(has_vxts: bool
     flags := U32At(sec, pos)
     pos += 4
     if (flags & ~LumaModFlagsValidMask) != 0 {
-        fail LumaError(kind: LumaErrorKind.CorruptPayload)
+        fail LumaError.Of(LumaErrorKind.CorruptPayload)
     }
     has_vxts := (flags & LumaModFlagHasVxts) != 0
 
     // 1. requests
     if pos + 4 > sec.Len() {
-        fail LumaError(kind: LumaErrorKind.CorruptPayload)
+        fail LumaError.Of(LumaErrorKind.CorruptPayload)
     }
     req_cnt := int(U32At(sec, pos))
     pos += 4
     if req_cnt > (sec.Len() - pos) / 8 {
-        fail LumaError(kind: LumaErrorKind.CorruptPayload)
+        fail LumaError.Of(LumaErrorKind.CorruptPayload)
     }
     for _ in 0..req_cnt {
         if pos + 4 > sec.Len() {
-            fail LumaError(kind: LumaErrorKind.CorruptPayload)
+            fail LumaError.Of(LumaErrorKind.CorruptPayload)
         }
         slen := int(U32At(sec, pos))
         pos += 4
         if slen < 0 || slen > sec.Len() - pos {
-            fail LumaError(kind: LumaErrorKind.CorruptPayload)
+            fail LumaError.Of(LumaErrorKind.CorruptPayload)
         }
         if !simd.ValidUtf8(sec[pos..pos + slen]) {
-            fail LumaError(kind: LumaErrorKind.CorruptPayload)
+            fail LumaError.Of(LumaErrorKind.CorruptPayload)
         }
         pos += slen
         if pos + 4 > sec.Len() {
-            fail LumaError(kind: LumaErrorKind.CorruptPayload)
+            fail LumaError.Of(LumaErrorKind.CorruptPayload)
         }
         acnt := int(U32At(sec, pos))
         pos += 4
         if acnt > (sec.Len() - pos) / 8 {
-            fail LumaError(kind: LumaErrorKind.CorruptPayload)
+            fail LumaError.Of(LumaErrorKind.CorruptPayload)
         }
         for _ in 0..acnt {
             if pos + 8 > sec.Len() {
-                fail LumaError(kind: LumaErrorKind.CorruptPayload)
+                fail LumaError.Of(LumaErrorKind.CorruptPayload)
             }
             ka := U32At(sec, pos)
             if !CheckRequiredAtomOrd(ka, atom_count) {
-                fail LumaError(kind: LumaErrorKind.CorruptPayload)
+                fail LumaError.Of(LumaErrorKind.CorruptPayload)
             }
             vlen := int(U32At(sec, pos + 4))
             pos += 8
             if vlen < 0 || vlen > sec.Len() - pos {
-                fail LumaError(kind: LumaErrorKind.CorruptPayload)
+                fail LumaError.Of(LumaErrorKind.CorruptPayload)
             }
             if !simd.ValidUtf8(sec[pos..pos + vlen]) {
-                fail LumaError(kind: LumaErrorKind.CorruptPayload)
+                fail LumaError.Of(LumaErrorKind.CorruptPayload)
             }
             pos += vlen
         }
@@ -317,12 +323,12 @@ ValidateModuleMetaFraming(sec: []u8, atom_count: int): LumaError!(has_vxts: bool
 
     // 2. imports (17 bytes each)
     if pos + 4 > sec.Len() {
-        fail LumaError(kind: LumaErrorKind.CorruptPayload)
+        fail LumaError.Of(LumaErrorKind.CorruptPayload)
     }
     imp_cnt := int(U32At(sec, pos))
     pos += 4
     if imp_cnt > (sec.Len() - pos) / 17 {
-        fail LumaError(kind: LumaErrorKind.CorruptPayload)
+        fail LumaError.Of(LumaErrorKind.CorruptPayload)
     }
     for _ in 0..imp_cnt {
         ri := int(U32At(sec, pos))
@@ -336,18 +342,18 @@ ValidateModuleMetaFraming(sec: []u8, atom_count: int): LumaError!(has_vxts: bool
         is_def := (fl & 2) != 0
         ia_ok := if !is_ns && !is_def { CheckRequiredAtomOrd(ia, atom_count) } else { CheckAtomOrd(ia, atom_count) }
         if ri >= req_cnt || ls >= mod_var_cnt || !ia_ok || !CheckAtomOrd(la, atom_count) || (fl & 0xF0) != 0 || phase > 2 {
-            fail LumaError(kind: LumaErrorKind.CorruptPayload)
+            fail LumaError.Of(LumaErrorKind.CorruptPayload)
         }
     }
 
     // 3. local_exports (12 bytes each)
     if pos + 4 > sec.Len() {
-        fail LumaError(kind: LumaErrorKind.CorruptPayload)
+        fail LumaError.Of(LumaErrorKind.CorruptPayload)
     }
     lexp_cnt := int(U32At(sec, pos))
     pos += 4
     if lexp_cnt > (sec.Len() - pos) / 12 {
-        fail LumaError(kind: LumaErrorKind.CorruptPayload)
+        fail LumaError.Of(LumaErrorKind.CorruptPayload)
     }
     for _ in 0..lexp_cnt {
         ea := U32At(sec, pos)
@@ -355,18 +361,18 @@ ValidateModuleMetaFraming(sec: []u8, atom_count: int): LumaError!(has_vxts: bool
         ls := int(U32At(sec, pos + 8))
         pos += 12
         if ls >= mod_var_cnt || !CheckRequiredAtomOrd(ea, atom_count) || !CheckAtomOrd(la, atom_count) {
-            fail LumaError(kind: LumaErrorKind.CorruptPayload)
+            fail LumaError.Of(LumaErrorKind.CorruptPayload)
         }
     }
 
     // 4. indirect_exports (12 bytes each)
     if pos + 4 > sec.Len() {
-        fail LumaError(kind: LumaErrorKind.CorruptPayload)
+        fail LumaError.Of(LumaErrorKind.CorruptPayload)
     }
     iexp_cnt := int(U32At(sec, pos))
     pos += 4
     if iexp_cnt > (sec.Len() - pos) / 12 {
-        fail LumaError(kind: LumaErrorKind.CorruptPayload)
+        fail LumaError.Of(LumaErrorKind.CorruptPayload)
     }
     for _ in 0..iexp_cnt {
         ri := int(U32At(sec, pos))
@@ -374,36 +380,36 @@ ValidateModuleMetaFraming(sec: []u8, atom_count: int): LumaError!(has_vxts: bool
         ea := U32At(sec, pos + 8)
         pos += 12
         if ri >= req_cnt || !CheckRequiredAtomOrd(ia, atom_count) || !CheckRequiredAtomOrd(ea, atom_count) {
-            fail LumaError(kind: LumaErrorKind.CorruptPayload)
+            fail LumaError.Of(LumaErrorKind.CorruptPayload)
         }
     }
 
     // 5. star_exports (8 bytes each)
     if pos + 4 > sec.Len() {
-        fail LumaError(kind: LumaErrorKind.CorruptPayload)
+        fail LumaError.Of(LumaErrorKind.CorruptPayload)
     }
     sexp_cnt := int(U32At(sec, pos))
     pos += 4
     if sexp_cnt > (sec.Len() - pos) / 8 {
-        fail LumaError(kind: LumaErrorKind.CorruptPayload)
+        fail LumaError.Of(LumaErrorKind.CorruptPayload)
     }
     for _ in 0..sexp_cnt {
         ri := int(U32At(sec, pos))
         aa := U32At(sec, pos + 4)
         pos += 8
         if ri >= req_cnt || !CheckAtomOrd(aa, atom_count) {
-            fail LumaError(kind: LumaErrorKind.CorruptPayload)
+            fail LumaError.Of(LumaErrorKind.CorruptPayload)
         }
     }
 
     // 6. module_vars (9 bytes each, exact count == mod_var_cnt)
     if pos + 4 > sec.Len() {
-        fail LumaError(kind: LumaErrorKind.CorruptPayload)
+        fail LumaError.Of(LumaErrorKind.CorruptPayload)
     }
     var_cnt := int(U32At(sec, pos))
     pos += 4
     if var_cnt != mod_var_cnt || var_cnt > (sec.Len() - pos) / 9 {
-        fail LumaError(kind: LumaErrorKind.CorruptPayload)
+        fail LumaError.Of(LumaErrorKind.CorruptPayload)
     }
     for _ in 0..var_cnt {
         sl := int(U32At(sec, pos))
@@ -411,7 +417,7 @@ ValidateModuleMetaFraming(sec: []u8, atom_count: int): LumaError!(has_vxts: bool
         fl := sec[pos + 8]
         pos += 9
         if sl >= mod_var_cnt || !CheckAtomOrd(na, atom_count) || (fl & 0xF8) != 0 {
-            fail LumaError(kind: LumaErrorKind.CorruptPayload)
+            fail LumaError.Of(LumaErrorKind.CorruptPayload)
         }
     }
 
@@ -419,22 +425,22 @@ ValidateModuleMetaFraming(sec: []u8, atom_count: int): LumaError!(has_vxts: bool
     var vxts_len := 0
     if has_vxts {
         if pos + 4 > sec.Len() {
-            fail LumaError(kind: LumaErrorKind.CorruptPayload)
+            fail LumaError.Of(LumaErrorKind.CorruptPayload)
         }
         vxts_len = int(U32At(sec, pos))
         pos += 4
         if vxts_len <= 0 || vxts_len > prism.VxtsMaxBytes || vxts_len > sec.Len() - pos {
-            fail LumaError(kind: LumaErrorKind.CorruptPayload)
+            fail LumaError.Of(LumaErrorKind.CorruptPayload)
         }
         vxts_off = pos
         if !prism.ValidateVxtsBytes(sec[pos..pos + vxts_len]) {
-            fail LumaError(kind: LumaErrorKind.CorruptPayload)
+            fail LumaError.Of(LumaErrorKind.CorruptPayload)
         }
         pos += vxts_len
     }
 
     if pos != sec.Len() {
-        fail LumaError(kind: LumaErrorKind.CorruptPayload)
+        fail LumaError.Of(LumaErrorKind.CorruptPayload)
     }
     return (has_vxts: has_vxts, vxts_off: vxts_off, vxts_len: vxts_len)
 }

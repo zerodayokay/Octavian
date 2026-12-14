@@ -273,7 +273,7 @@ test "debug copies block quickening under budget interim, skip flush-all (LB12),
     clean_img_a := ExportCleanImage(&a, &ct, fn_a).Must()
     Assert(VerifyCleanCode(CodeSectionOf(clean_img_a).Must()))
     parse_opts := prism.ParseOptions.Default()
-    key := cache.KeyOf("test".AsBytes(), prism.SourceKind.Script, prism.ParseGoal.ScriptGoal, &parse_opts, &[7; 32])
+    key := cache.KeyOf("test".AsBytes(), prism.SourceKind.Script, prism.ParseGoal.ScriptGoal, &parse_opts, &prism.VxNoTypeDeps, &[7; 32])
     var build_id: cache.BuildId = [9; 32]
     lookup := cache.MapAtomLookup.New(&a)
     sink := CleanVerifySink(next_idx: 0, saw_dirty: false)

@@ -13,11 +13,11 @@ export const DefaultSatbBufferEntries: u32 = 1024
 /// Byte size of one SATB buffer (4096 bytes = 1 TrustedSpace page, BR3).
 export const SatbBufferBytes: u64 = 4096
 
-/// Default capacity of an agent's pre-reserved remembered set in entries (16 Ki entries, BR3).
-export const DefaultRememberedSetCap: u32 = 16_384
+/// Default capacity of an agent's pre-reserved remembered set in entries (4 Ki entries, BR3).
+export const DefaultRememberedSetCap: u32 = 4096
 
-/// Default capacity of a pre-reserved evacuation set in slot records (4096 entries, BR3, OS9).
-export const DefaultEvacSetCap: u32 = 4096
+/// Default capacity of a pre-reserved evacuation set in slot records (1024 entries, BR3, OS9).
+export const DefaultEvacSetCap: u32 = 1024
 
 /// One recorded slot `(obj_idx, field_off)` referencing an evacuation candidate block (BR2 (b), OS9).
 export struct EvacSlot {

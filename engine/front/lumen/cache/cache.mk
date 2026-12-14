@@ -40,7 +40,19 @@ const ConstTagAt: int = 28
 /// The cache key of `source` compiled as `kind` under `goal` and `opts` by build `build`: BLAKE3 over
 /// the Lumen format version, the options that change what Prism and the generator make, the build id and then
 /// the source. The source is hashed once, as it streams, with no copy. O(source length).
-export KeyOf(source: []u8, kind: prism.SourceKind, goal: prism.ParseGoal, opts: &prism.ParseOptions, build: &BuildId): Key {
+///
+/// With schema lowering against a type index (`opts.vx_type_index`), the key also covers `type_deps`, the parse's
+/// `ParseUnit.vx_type_deps`: what the lowering read from the index, not the whole index, so a summary the module
+/// never consulted cannot change its key. Such a key is known only after the parse. Without an index pass
+/// `prism.VxNoTypeDeps`, which the key then ignores.
+export KeyOf(
+    source: []u8,
+    kind: prism.SourceKind,
+    goal: prism.ParseGoal,
+    opts: &prism.ParseOptions,
+    type_deps: &prism.VxTypeDeps,
+    build: &BuildId,
+): Key {
     var pre: [40]u8 = [0; 40]
     _ = bits.WriteU32LE(mut pre, 0, lumen.LumenFormatVersion)
     _ = bits.WriteU32LE(mut pre, 4, OptionBits(kind, goal, opts))
@@ -56,9 +68,8 @@ export KeyOf(source: []u8, kind: prism.SourceKind, goal: prism.ParseGoal, opts: 
         st.Bytes(&[u8(0)])
     }
     if opts.velox_schema_lowering {
-        if idx := opts.vx_type_index {
-            fp := idx.Fingerprint()
-            st.Bytes(&fp)
+        if opts.vx_type_index.IsSome() {
+            st.Bytes(type_deps)
             var mod_len: [4]u8 = [0; 4]
             _ = bits.WriteU32LE(mut mod_len, 0, Trunc[u32](Cast[u64](opts.vx_module_id.Len())))
             st.Bytes(&mod_len)
@@ -75,7 +86,7 @@ export KeyOf(source: []u8, kind: prism.SourceKind, goal: prism.ParseGoal, opts: 
 // order (prism AtomTable.Intern). The options are taken apart whole, so a new parse option fails to compile here
 // until it is put in the key or named as changing no output.
 OptionBits(kind: prism.SourceKind, goal: prism.ParseGoal, opts: &prism.ParseOptions): u32 {
-    prism.ParseOptions(strict, stack_limit: _, stack_reserve: _, hash_key: _, allow_new_target, allow_super_prop, allow_super_call, in_class_field_init, experimental_structs, jsx, velox_schema_lowering, vx_type_index, vx_module_id: _) := *opts
+    prism.ParseOptions(strict, stack_limit: _, stack_reserve: _, hash_key: _, allow_new_target, allow_super_prop, allow_super_call, in_class_field_init, experimental_structs, jsx, velox_schema_lowering, vx_type_index, vx_module_id: _, collect_ts_meta: _) := *opts
     k: u32 = match kind {
         prism.SourceKind.Script { 0 }
         prism.SourceKind.Module { 1 }

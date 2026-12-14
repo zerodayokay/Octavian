@@ -66,12 +66,21 @@ TableFlagsWord(descs: &vm.TrustedTable[BlockDesc], block_idx: u32): ?&atomic.Ato
 }
 
 TableLoadState(descs: &vm.TrustedTable[BlockDesc], block_idx: u32): u8 {
-    return TableLoadByte(descs, block_idx, OffBlockState, BlockStateFree)
+    base := descs.ExactEntryAddr(block_idx) else {
+        return BlockStateFree
+    }
+    // acquire; pairs with the release store in TableStoreState
+    return RawAtomicU8(base +% Cast[u64](OffBlockState)).Load(atomic.Acquire)
 }
 
 TableLoadStateFlags(descs: &vm.TrustedTable[BlockDesc], block_idx: u32): (state: u8, flags: u8) {
-    state := TableLoadByte(descs, block_idx, OffBlockState, BlockStateFree)
-    flags := TableLoadByte(descs, block_idx, OffBlockFlags, 0)
+    base := descs.ExactEntryAddr(block_idx) else {
+        return (state: BlockStateFree, flags: 0)
+    }
+    // acquire; pairs with the release stores in TableStoreState and TableFetch*Flags
+    state := RawAtomicU8(base +% Cast[u64](OffBlockState)).Load(atomic.Acquire)
+    // acquire; pairs with the release stores in TableFetch*Flags
+    flags := RawAtomicU8(base +% Cast[u64](OffBlockFlags)).Load(atomic.Acquire)
     return (state: state, flags: flags)
 }
 

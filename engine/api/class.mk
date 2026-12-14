@@ -5,6 +5,7 @@
 import oct_exec.agents
 import oct_exec.runtime
 import oct_heap.cage
+import oct_heap.halo
 import oct_heap.trusted
 import oct_heap.word
 import oct_object.cell
@@ -256,7 +257,10 @@ NativeClassRegistry.RecomputeBrands(mut self, env: mut runtime.Env) {
 
 /// Reads the `class_id` stored in internal word 0 of `InstanceNativeClass` cell `obj_idx`.
 export NativeClassIdOfCell(env: &runtime.Env, obj_idx: u32): ?u32 {
-    sid := env.s.bt.CellLoadShapeId(env.s.c, obj_idx, cage.ObjectHeaderBytes)
+    or0 := env.s.bt.ReadCell(env.s.c, obj_idx, cage.ObjectHeaderBytes) else {
+        return none
+    }
+    sid := or0.U32(cage.OffShapeId)
     if sid < trusted.FirstDynamicShapeId {
         return none
     }
@@ -264,7 +268,10 @@ export NativeClassIdOfCell(env: &runtime.Env, obj_idx: u32): ?u32 {
     if rec.instance_type != cell.InstanceNativeClass {
         return none
     }
-    meta := env.s.bt.CellLoadValue(env.s.c, obj_idx, cell.ObjectCellSize(NativeClassInternalWords, u32(rec.inline_cap)), OffNativeClassMeta)
+    or1 := or0.Resize(cell.ObjectCellSize(NativeClassInternalWords, u32(rec.inline_cap))) else {
+        return none
+    }
+    meta := or1.Value(OffNativeClassMeta)
     return some(Trunc[u32](meta & 0xFFFF_FFFF))
 }
 
@@ -287,13 +294,21 @@ DerefWeakSlotValue(env: &runtime.Env, raw: word.Value): word.Value {
 
 /// Reads `Member` slot `slot_index` from `InstanceNativeClass` cell `obj_idx` (`06 B11`).
 export NativeReadSlotCell(env: &runtime.Env, obj_idx: u32, slot_index: u32): word.Value {
-    sid := env.s.bt.CellLoadShapeId(env.s.c, obj_idx, cage.ObjectHeaderBytes)
+    or0 := env.s.bt.ReadCell(env.s.c, obj_idx, cage.ObjectHeaderBytes) else {
+        return word.Undefined
+    }
+    sid := or0.U32(cage.OffShapeId)
+    if sid < trusted.FirstDynamicShapeId {
+        return word.Undefined
+    }
     rec := env.ss.GetShape(sid)
     if rec.instance_type != cell.InstanceNativeClass || slot_index >= u32(rec.inline_cap) {
         return word.Undefined
     }
-    sz := cell.ObjectCellSize(NativeClassInternalWords, u32(rec.inline_cap))
-    return env.s.bt.CellLoadValue(env.s.c, obj_idx, sz, NativeMemberSlotOffset(slot_index))
+    or1 := or0.Resize(cell.ObjectCellSize(NativeClassInternalWords, u32(rec.inline_cap))) else {
+        return word.Undefined
+    }
+    return or1.Value(NativeMemberSlotOffset(slot_index))
 }
 
 /// Writes `Member` slot `slot_index` on `InstanceNativeClass` cell `obj_idx` through Halo's write barrier (`06 N1`/`B11`).
@@ -514,26 +529,87 @@ BuildNativeClassShape(env: mut runtime.Env, t: &runtime.Temps, proto_slot: u64, 
 
 // Registration (`RegisterNativeClasses`, `RegisterNativeClass`, `SealNativeClassHierarchy`) lives in `class_reg.mk`.
 
+const MaxFastNativeInitSlots: u32 = 16
+
 // Initializes an `InstanceNativeClass` cell's header words and inline Member slots.
 InitNativeClassCell(env: mut runtime.Env, idx: u32, size: u64, class_id: u32, member_count: u32, inline_cap: u32, ext_handle: u64): bool {
-    if !env.s.bt.CellInitWord1(env.s.c, idx, size, 0, 0) {
-        return false
-    }
+    return InitNativeClassCellWith2(env, idx, size, class_id, member_count, inline_cap, ext_handle, false, word.Undefined, word.Undefined)
+}
+
+// Initializes an `InstanceNativeClass` cell's header words and inline Member slots, optionally writing slots 0 and 1
+// directly (and invoking Halo's initializing barrier when writing heap references into a pretenured old-space cell).
+InitNativeClassCellWith2(
+    env: mut runtime.Env,
+    idx: u32,
+    size: u64,
+    class_id: u32,
+    member_count: u32,
+    inline_cap: u32,
+    ext_handle: u64,
+    has_pair: bool,
+    s0: word.Value,
+    s1: word.Value,
+): bool {
     meta := u64(class_id) | (u64(member_count) << 32)
-    if !env.s.bt.CellInitValue(env.s.c, idx, size, OffNativeClassMeta, meta) {
-        return false
-    }
-    if !env.s.bt.CellInitValue(env.s.c, idx, size, OffNativeExternalHandle, ext_handle) {
-        return false
-    }
-    var i: u32 = 0
-    for i < inline_cap {
-        if !env.s.bt.CellInitValue(env.s.c, idx, size, NativeMemberSlotOffset(i), word.Undefined) {
+    in_nursery := halo.IndexInNursery(&*env.s.bt, idx)
+    pair_direct := !has_pair || in_nursery || (!word.IsReference(s0) && !word.IsReference(s1))
+    if inline_cap <= MaxFastNativeInitSlots {
+        var words: [3 + 16]u64 = [word.Undefined; 19]
+        words[0] = 0
+        words[1] = meta
+        words[2] = ext_handle
+        if has_pair && pair_direct {
+            words[3] = s0
+            words[4] = s1
+        }
+        nwords := 3 + Cast[int](inline_cap)
+        if !env.s.bt.CellInitWords(env.s.c, idx, size, cage.OffElements, words[0..nwords]) {
             return false
         }
-        i = i +% 1
+    } else {
+        if !env.s.bt.CellInitWord1(env.s.c, idx, size, 0, 0) {
+            return false
+        }
+        if !env.s.bt.CellInitValue(env.s.c, idx, size, OffNativeClassMeta, meta) {
+            return false
+        }
+        if !env.s.bt.CellInitValue(env.s.c, idx, size, OffNativeExternalHandle, ext_handle) {
+            return false
+        }
+        var i: u32 = 0
+        for i < inline_cap {
+            v := if has_pair && pair_direct && i == 0 {
+                s0
+            } else if has_pair && pair_direct && i == 1 {
+                s1
+            } else {
+                word.Undefined
+            }
+            if !env.s.bt.CellInitValue(env.s.c, idx, size, NativeMemberSlotOffset(i), v) {
+                return false
+            }
+            i = i +% 1
+        }
+    }
+    if has_pair && !pair_direct {
+        var pair: [2]word.Value = [s0, s1]
+        t := runtime.ReserveTopWith(env, pair[..]) else {
+            return false
+        }
+        defer runtime.Release(env, t)
+        if !InitNativeOldMemberSlot(env, idx, size, 0, &t, 0) {
+            return false
+        }
+        if !InitNativeOldMemberSlot(env, idx, size, 1, &t, 1) {
+            return false
+        }
     }
     return true
+}
+
+InitNativeOldMemberSlot(env: mut runtime.Env, idx: u32, size: u64, member: u32, t: &runtime.Temps, t_slot: u64): bool {
+    var h := runtime.HeapOf(mut *env.s)
+    return h.InitValue(idx, size, NativeMemberSlotOffset(member), t.Load(&*env.vs, t_slot))
 }
 
 /// Allocates a new `InstanceNativeClass` instance of `class_id` in the agent's nursery (`06 N1`).

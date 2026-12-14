@@ -92,7 +92,7 @@ ContractsBody(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
         tier: some(th),
         first_glint_budget: none,
         natives: env.natives,
-        out: mut *env.out,
+        out: mut *env.out, embed_buf: mut *env.embed_buf,
         script: none,
         scratch: env.scratch,
         jobs: mut *env.jobs,

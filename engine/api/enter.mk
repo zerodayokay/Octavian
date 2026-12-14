@@ -273,6 +273,7 @@ EnterWithSpace[C](
     var large := halo.LargeAllocator.New(a, InsideAgent, 3)
     defer large.Close()
     large.SetBackstop(cfg.backstop)
+    large.SetCommittedCacheMax(RuntimeLargeCommittedCacheMaxBytes)
     var public := halo.PublicBlockAllocator.New(a, 3)
     defer public.Close()
     public.SetBackstop(cfg.backstop)
@@ -408,6 +409,7 @@ EnterWithSpace[C](
     var ih := InstallHeap(s: mut s, ss: &ss, atoms: &atoms, names: &names, well_known: &wk, natives: natives, types: &types, subspace: r1.Subspace())
     try install.Install(mut ih, &ss, &types, mut r1)
     var out := List[u8].New(a)
+    var embed_buf := List[u8].New(a)
     var ext_alloc_backing := trusted.AgentTrustedAlloc.New(&pool, trusted.UnlimitedTrustedBytes)
     defer {
         _ = ext_alloc_backing.Release()
@@ -448,6 +450,7 @@ EnterWithSpace[C](
             first_glint_budget: none,
             natives: natives,
             out: mut out,
+            embed_buf: mut embed_buf,
             script: some(runtime.HostScript(code: code, a: a)),
             scratch: a,
             jobs: mut jobs,

@@ -432,7 +432,14 @@ Parser.ParseTryStmt(mut self): ParseResultError!u32 {
             _ = try self.Advance(LexGoal.Div)
             param = try self.ParseBindingPattern(true, false)
             if self.ts {
-                try self.TsSkipAnnotation()
+                if self.cur.kind == TokenKind.Colon {
+                    _ = try self.Advance(LexGoal.Div)
+                    ts := self.cur.start
+                    try self.TsSkipType()
+                    te := self.prev_tok.start +% self.prev_tok.len
+                    ppos := self.CurBody().nodes.Items()[int(param)].pos
+                    try self.TsRecordAnnot(TsAnnotKind.CatchParam, 0, ppos, ts, te)
+                }
             }
             _ = try self.Expect(TokenKind.RParen, LexGoal.RegExp)
         }

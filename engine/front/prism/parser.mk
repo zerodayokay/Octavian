@@ -38,6 +38,8 @@ export plain view struct ParseOptions {
     export vx_type_index: ?&VxTypeSummaryIndex
     /// Optional canonical module identifier of the unit being parsed for relative `import type` resolution.
     export vx_module_id: str
+    /// Opt-in TypeScript annotation, declaration, and type-only import metadata on `ParseUnit.ts_meta`.
+    export collect_ts_meta: bool
 }
 
 /// Returns default `ParseOptions`: a parse task's check with a 64 KiB reserve
@@ -57,6 +59,7 @@ export ParseOptions.Default(): ParseOptions {
         velox_schema_lowering: false,
         vx_type_index: none,
         vx_module_id: "",
+        collect_ts_meta: false,
     )
 }
 
@@ -181,6 +184,9 @@ struct BodyBuilder {
     saved_const_enums: int
     // The deferred JSX reference lists' lengths when this body began, restored if it is dropped (`B-2`).
     saved_jsx: JsxDeferredMark
+    // Opt-in TS metadata list lengths when this body began, restored if it is dropped.
+    saved_ts_annots: int
+    saved_ts_decls: int
 }
 
 BodyBuilder.New(
@@ -247,6 +253,8 @@ BodyBuilder.New(
         ts_param_props: List[TsParamProp].New(a),
         saved_const_enums: 0,
         saved_jsx: JsxDeferredMark.Empty(),
+        saved_ts_annots: 0,
+        saved_ts_decls: 0,
     )
 }
 
@@ -468,6 +476,10 @@ struct Parser {
     vx_type_imports: List[VxTypeImport]
     vx_type_reexports: List[VxTypeReExport]
     vx_pending_schemas: List[VxPendingSchema]
+    // Opt-in TypeScript side-tables populated when `opts.collect_ts_meta` is true.
+    ts_annots: List[TsAnnotSpan]
+    ts_decls: List[TsDeclSpan]
+    ts_imports: List[TsImportRecord]
 }
 
 // No TypeScript-only parameter syntax in the list being parsed.
@@ -500,6 +512,7 @@ Parser.New(a: &Arena, src: Source, opts: ParseOptions): ParseResultError!Parser 
         velox_schema_lowering: opts.velox_schema_lowering,
         vx_type_index: none,
         vx_module_id: try a.Dup(opts.vx_module_id),
+        collect_ts_meta: opts.collect_ts_meta,
     )
     eval_atom := try out.atoms.Intern("eval")
     arguments_atom := try out.atoms.Intern("arguments")
@@ -567,6 +580,9 @@ Parser.New(a: &Arena, src: Source, opts: ParseOptions): ParseResultError!Parser 
         vx_type_imports: List[VxTypeImport].New(a),
         vx_type_reexports: List[VxTypeReExport].New(a),
         vx_pending_schemas: List[VxPendingSchema].New(a),
+        ts_annots: List[TsAnnotSpan].New(a),
+        ts_decls: List[TsDeclSpan].New(a),
+        ts_imports: List[TsImportRecord].New(a),
     )
 }
 
@@ -677,16 +693,29 @@ struct ParserMark {
     lex: LexerCheckpoint
     cur: Token
     prev: Token
+    ts_annots_len: int
+    ts_decls_len: int
+    ts_imports_len: int
 }
 
 Parser.Mark(&self): ParserMark {
-    return ParserMark(lex: self.lex.Save(), cur: self.cur, prev: self.prev_tok)
+    return ParserMark(
+        lex: self.lex.Save(),
+        cur: self.cur,
+        prev: self.prev_tok,
+        ts_annots_len: self.ts_annots.Len(),
+        ts_decls_len: self.ts_decls.Len(),
+        ts_imports_len: self.ts_imports.Len(),
+    )
 }
 
 Parser.Rewind(mut self, m: ParserMark) {
     self.lex.Restore(m.lex)
     self.cur = m.cur
     self.prev_tok = m.prev
+    self.ts_annots.Truncate(m.ts_annots_len)
+    self.ts_decls.Truncate(m.ts_decls_len)
+    self.ts_imports.Truncate(m.ts_imports_len)
 }
 
 // The kind of the token after `self.cur` (Eof on a lexical error there, which

@@ -265,32 +265,32 @@ export Inside.WriteBufferBytes(mut self, val: word.Value, offset: u64, src: []u8
     )
 }
 
-/// Allocates a zero-initialized JS `ArrayBuffer` of `byte_len` bytes (`O13`).
-export Inside.NewArrayBuffer(mut self, byte_len: u64): EvalError!word.Value {
-    t := runtime.ReserveTop(mut self.env, 3) else { fail OutOfMemory }
-    defer runtime.Release(mut self.env, t)
-    t.Store(mut *self.env.vs, 0, self.env.realm.GetIntrinsic(realm.IntrinsicId.ArrayBuffer))
-    ab := buffer.AllocateArrayBuffer(mut self.env, &t, 0, 1, 2, byte_len, false, byte_len)
+FinishNewArrayBuffer(env: mut runtime.Env, t: &runtime.Temps, ab: word.Value): EvalError!word.Value {
     if ab == word.Exc {
         fail runtime.ScriptThrow(phase: Phase.Runtime)
     }
     if ab == word.Term {
         fail runtime.ScriptTerminated
     }
-    return t.Load(&*self.env.vs, 1)
+    return t.Load(&*env.vs, 1)
 }
 
-/// Allocates a JS `ArrayBuffer` initialized with `data` using a single bulk `CellWriteBytes` copy (`O13`).
+/// Allocates a zero-initialized JS `ArrayBuffer` of `byte_len` bytes (`O13`).
+export Inside.NewArrayBuffer(mut self, byte_len: u64): EvalError!word.Value {
+    t := runtime.ReserveTop(mut self.env, 3) else { fail OutOfMemory }
+    defer runtime.Release(mut self.env, t)
+    t.Store(mut *self.env.vs, 0, self.env.realm.GetIntrinsic(realm.IntrinsicId.ArrayBuffer))
+    ab := buffer.AllocateArrayBuffer(mut self.env, &t, 0, 1, 2, byte_len, false, byte_len)
+    return try FinishNewArrayBuffer(mut self.env, &t, ab)
+}
+
+/// Allocates a JS `ArrayBuffer` initialized with `data` using a single bulk copy without redundant zero-fill (`O13`).
 export Inside.NewArrayBufferFromBytes(mut self, data: []u8): EvalError!word.Value {
-    n := Cast[u64](data.Len())
-    ab := try self.NewArrayBuffer(n)
-    if n > 0 {
-        ab_idx := word.RefIndex(ab)
-        store_idx := buffer.BufferStoreIdx(&self.env, ab_idx)
-        store_size := buffer.BufferStoreSize(&self.env, store_idx)
-        _ = self.env.s.bt.CellWriteBytes(self.env.s.c, store_idx, store_size, elements.StoreHeaderBytes, data)
-    }
-    return ab
+    t := runtime.ReserveTop(mut self.env, 3) else { fail OutOfMemory }
+    defer runtime.Release(mut self.env, t)
+    t.Store(mut *self.env.vs, 0, self.env.realm.GetIntrinsic(realm.IntrinsicId.ArrayBuffer))
+    ab := buffer.AllocateArrayBufferFromBytes(mut self.env, &t, 0, 1, 2, data)
+    return try FinishNewArrayBuffer(mut self.env, &t, ab)
 }
 
 /// Allocates a JS `Uint8Array` of `byte_len` bytes (`O13`).

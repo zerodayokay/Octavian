@@ -589,6 +589,7 @@ test "W2C B1: RetireDepInvalidOsrLocked restores CodeKindFnGlint before Glint OS
     fns: [0]runtime.NativeFn = []
     natives := try runtime.RegisterNatives(mut table, &fns)
     var out := List[u8].New(a)
+    var embed_buf := List[u8].New(a)
     var jobs := runtime.JobQueue.New(a)
     var rem := halo.TrustedRemembered.New(a)
     defer rem.Close()
@@ -606,7 +607,7 @@ test "W2C B1: RetireDepInvalidOsrLocked restores CodeKindFnGlint before Glint OS
         s: mut s, pk: pk1, cycle: mut cycle, ss: &ss, agent: none, atoms: &atoms,
         realm: mut r, names: names, call: runtime.Call, vs: mut vs, code: mut table,
         ray: some(runtime.RayEntry(step: L615TestRayStep, frame: L615TestRayFrame, run_env: none)),
-        tier: some(hooks), first_glint_budget: none, natives: natives, out: mut out, script: none,
+        tier: some(hooks), first_glint_budget: none, natives: natives, out: mut out, embed_buf: mut embed_buf, script: none,
         scratch: &env_scratch, jobs: mut jobs, trusted_rem: mut rem, types: &types, after_collect: none, proxy: none,
         clock: none, symbol_reg: none, hash_gen: none, pinned_syms: none,
         random_state: runtime.RandomState.Default(), global_object: word.Undefined, root_scope: none,
@@ -776,6 +777,7 @@ test "W2C B2: DepInvalid OSR returns word.Fallback with no Glint and never clobb
     fns: [0]runtime.NativeFn = []
     natives := try runtime.RegisterNatives(mut table, &fns)
     var out := List[u8].New(a)
+    var embed_buf := List[u8].New(a)
     var jobs := runtime.JobQueue.New(a)
     var rem := halo.TrustedRemembered.New(a)
     defer rem.Close()
@@ -793,7 +795,7 @@ test "W2C B2: DepInvalid OSR returns word.Fallback with no Glint and never clobb
         s: mut s, pk: pk1, cycle: mut cycle, ss: &ss, agent: none, atoms: &atoms,
         realm: mut r, names: names, call: runtime.Call, vs: mut vs, code: mut table,
         ray: some(runtime.RayEntry(step: L615TestRayStep, frame: L615TestRayFrame, run_env: none)),
-        tier: some(hooks), first_glint_budget: none, natives: natives, out: mut out, script: none,
+        tier: some(hooks), first_glint_budget: none, natives: natives, out: mut out, embed_buf: mut embed_buf, script: none,
         scratch: &env_scratch, jobs: mut jobs, trusted_rem: mut rem, types: &types, after_collect: none, proxy: none,
         clock: none, symbol_reg: none, hash_gen: none, pinned_syms: none,
         random_state: runtime.RandomState.Default(), global_object: word.Undefined, root_scope: none,

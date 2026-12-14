@@ -705,7 +705,7 @@ Parser.ParseTsNamespaceItem(mut self, ns_atom: u32): ParseResultError!void {
     if self.cur.kind == TokenKind.At {
         try self.TsSkipDecorators()
     }
-    if try self.TsExportFormErased() {
+    if try self.TsExportFormErased(etok.start) {
         try self.ScratchPush(try self.TsErased(etok.start))
         return
     }

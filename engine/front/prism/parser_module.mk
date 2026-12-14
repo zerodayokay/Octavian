@@ -18,7 +18,7 @@ Parser.ParseImportDecl(mut self): ParseResultError!u32 {
         if self.cur.kind == TokenKind.Ident && self.PeekToken().kind == TokenKind.Eq {
             return try self.ParseTsImportEquals(itok.start, false)
         }
-        if try self.TsTypeOnlyImport() {
+        if try self.TsTypeOnlyImport(itok.start) {
             return try self.TsErased(itok.start)
         }
     }
@@ -302,7 +302,7 @@ Parser.ParseExportDecl(mut self): ParseResultError!u32 {
             _ = try b.PushExtra(0)
             return try b.AddNode(AstNode(kind: NodeKind.ExportDecl, flags: 0, pos: etok.start, a: ex, b: 0))
         }
-        if try self.TsExportFormErased() {
+        if try self.TsExportFormErased(etok.start) {
             return try self.TsErased(etok.start)
         }
     }
@@ -332,7 +332,14 @@ Parser.ParseExportDefault(mut self, pos: u32): ParseResultError!u32 {
     if self.ts && self.IsContextual(self.cur, "interface") && self.PeekToken().kind == TokenKind.Ident {
         _ = try self.Advance(LexGoal.Div)
         was_decls := self.vx_type_decls.Len()
+        was_ts_decls := self.ts_decls.Len()
         try self.TsSkipInterfaceRest()
+        if self.opts.collect_ts_meta {
+            for i in was_ts_decls..self.ts_decls.Len() {
+                self.ts_decls.ItemsMut()[i].exported = true
+                self.ts_decls.ItemsMut()[i].is_default = true
+            }
+        }
         if self.opts.velox_schema_lowering && self.vx_type_decls.Len() > was_decls {
             dname := self.vx_type_decls.Items()[was_decls].name
             try self.vx_type_reexports.Push(VxTypeReExport(
@@ -536,6 +543,7 @@ Parser.ParseExportNamed(mut self, pos: u32): ParseResultError!u32 {
 Parser.ParseExportDeclaration(mut self, pos: u32): ParseResultError!u32 {
     dpos := self.cur.start
     was_decls := self.vx_type_decls.Len()
+    was_ts_decls := self.ts_decls.Len()
     decl := try self.ParseStatementListItem(false, false)
     dn := self.CurBody().nodes.Items()[int(decl)]
     // `export type`, `export interface`, `export declare`, an exported overload: erased, they export nothing.
@@ -543,6 +551,11 @@ Parser.ParseExportDeclaration(mut self, pos: u32): ParseResultError!u32 {
         if self.opts.velox_schema_lowering && self.cur_body_idx == 0 {
             for i in was_decls..self.vx_type_decls.Len() {
                 self.vx_type_decls.ItemsMut()[i].is_exported = true
+            }
+        }
+        if self.opts.collect_ts_meta {
+            for i in was_ts_decls..self.ts_decls.Len() {
+                self.ts_decls.ItemsMut()[i].exported = true
             }
         }
         return decl

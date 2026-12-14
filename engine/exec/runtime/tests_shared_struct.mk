@@ -346,7 +346,7 @@ BodyPerformSharedStructOps(env: mut Env, fx: &Fixture, ck: mut string.Checks): v
         tier: env.tier,
         first_glint_budget: none,
         natives: env.natives,
-        out: mut *env.out,
+        out: mut *env.out, embed_buf: mut *env.embed_buf,
         script: env.script,
         scratch: env.scratch,
         jobs: mut local_jobs,

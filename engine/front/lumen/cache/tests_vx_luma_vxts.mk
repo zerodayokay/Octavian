@@ -262,8 +262,8 @@ test "B-1 & B-6: cache.KeyOf separates vx_type_index/vx_module_id and empty-spec
     o2.vx_type_index = some(&idx)
     o2.vx_module_id = str.From(m2.Done()[..]).Must()
 
-    k1 := KeyOf("b".AsBytes(), prism.SourceKind.TypeScriptModule, prism.ParseGoal.ModuleGoal, &o1, &b)
-    k2 := KeyOf("".AsBytes(), prism.SourceKind.TypeScriptModule, prism.ParseGoal.ModuleGoal, &o2, &b)
+    k1 := KeyOf("b".AsBytes(), prism.SourceKind.TypeScriptModule, prism.ParseGoal.ModuleGoal, &o1, &prism.VxNoTypeDeps, &b)
+    k2 := KeyOf("".AsBytes(), prism.SourceKind.TypeScriptModule, prism.ParseGoal.ModuleGoal, &o2, &prism.VxNoTypeDeps, &b)
     Assert(!simd.Equal(&k1, &k2))
 
     // B-1b: OptionBits MUST include `Bit(opts.vx_type_index.IsSome(), 13)`.
@@ -272,8 +272,8 @@ test "B-1 & B-6: cache.KeyOf separates vx_type_index/vx_module_id and empty-spec
     var o_some := prism.ParseOptions.Default()
     o_some.velox_schema_lowering = false
     o_some.vx_type_index = some(&idx)
-    kn := KeyOf("const x = 1;".AsBytes(), prism.SourceKind.TypeScriptModule, prism.ParseGoal.ModuleGoal, &o_none, &b)
-    ks := KeyOf("const x = 1;".AsBytes(), prism.SourceKind.TypeScriptModule, prism.ParseGoal.ModuleGoal, &o_some, &b)
+    kn := KeyOf("const x = 1;".AsBytes(), prism.SourceKind.TypeScriptModule, prism.ParseGoal.ModuleGoal, &o_none, &prism.VxNoTypeDeps, &b)
+    ks := KeyOf("const x = 1;".AsBytes(), prism.SourceKind.TypeScriptModule, prism.ParseGoal.ModuleGoal, &o_some, &prism.VxNoTypeDeps, &b)
     Assert(!simd.Equal(&kn, &ks))
 
     // B-6: `export type * from "";` compiles to valid `"LUMA"` with `ExtractLumaTypeSummary == none` (not OutOfMemory!).

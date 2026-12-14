@@ -13,7 +13,7 @@ import std.mem
 export const DefaultCodeTableMaxEntries: u32 = 1_048_576
 
 /// Default initial committed entries in a cluster's code table (power of two).
-export const DefaultCodeTableInitEntries: u32 = 1024
+export const DefaultCodeTableInitEntries: u32 = 256
 
 /// Maximum code-table entries representable in a 28-bit frame descriptor index.
 export const MaxCodeTableEntries: u32 = 268_435_456

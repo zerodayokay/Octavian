@@ -16,16 +16,17 @@ import oct_object.shape
 struct PromiseLocations {
     prototype: u32
     constructor_slot: u32
+    then_slot: u32
     constructor: u32
     species_slot: u32
 }
 
-const NoPromiseLocations: PromiseLocations = PromiseLocations(prototype: 0, constructor_slot: 0, constructor: 0, species_slot: 0)
+const NoPromiseLocations: PromiseLocations = PromiseLocations(prototype: 0, constructor_slot: 0, then_slot: 0, constructor: 0, species_slot: 0)
 
 PromiseLocationsFor(env: &Env): PromiseLocations {
     proto := PromiseProtoObject(env)
     ctor := PromiseConstructorOf(env)
-    if !word.IsObject(proto) || !word.IsObject(ctor) || env.names.species == 0 { return NoPromiseLocations }
+    if !word.IsObject(proto) || !word.IsObject(ctor) || env.names.species == 0 || env.names.promise_then == 0 { return NoPromiseLocations }
     p := env.s.bt.CellLoadShapeId(env.s.c, word.RefIndex(proto), cage.ObjectHeaderBytes)
     c := env.s.bt.CellLoadShapeId(env.s.c, word.RefIndex(ctor), cage.ObjectHeaderBytes)
     pr := env.ss.GetShape(p)
@@ -37,11 +38,18 @@ PromiseLocationsFor(env: &Env): PromiseLocations {
         .Named(k) { k }
         .Index(i: _) { return NoPromiseLocations }
     }
+    then_key := match prop.AtomPropertyKey(env.s.Cells(), env.names.promise_then) {
+        .Named(k) { k }
+        .Index(i: _) { return NoPromiseLocations }
+    }
     data := env.ss.LookupOwn(p, &pr, key.Index(), key.hash).found else { return NoPromiseLocations }
+    then_data := env.ss.LookupOwn(p, &pr, then_key.Index(), then_key.hash).found else { return NoPromiseLocations }
     sym := prop.SymbolPropertyKey(env.s.Cells(), env.names.species)
     getter := env.ss.LookupOwn(c, &cr, sym.Index(), sym.hash).found else { return NoPromiseLocations }
-    if (data.attrs & shape.AttrAccessor) != 0 || (getter.attrs & shape.AttrAccessor) == 0 { return NoPromiseLocations }
-    return PromiseLocations(prototype: p, constructor_slot: data.slot, constructor: c, species_slot: getter.slot)
+    if (data.attrs & shape.AttrAccessor) != 0 || (then_data.attrs & shape.AttrAccessor) != 0 || (getter.attrs & shape.AttrAccessor) == 0 {
+        return NoPromiseLocations
+    }
+    return PromiseLocations(prototype: p, constructor_slot: data.slot, then_slot: then_data.slot, constructor: c, species_slot: getter.slot)
 }
 
 PromiseLocationsValid(env: &Env): bool {
@@ -86,4 +94,23 @@ HasPromiseSpeciesGetter(env: &Env): bool {
     pair := GuardedPromiseProperty(env, PromiseConstructorOf(env), guard.constructor, guard.species_slot) else { return false }
     getter := AccessorHeader(env.s.Cells(), pair, false) else { return false }
     return MatchesGetterHeader(env.ss, &getter, expected)
+}
+
+MatchesIntrinsicFn(env: &Env, fn_val: word.Value, expected: u32): bool {
+    if !word.IsObject(fn_val) { return false }
+    r := env.s.bt.ReadCell(env.s.c, word.RefIndex(fn_val), cage.ObjectHeaderBytes) else { return false }
+    return MatchesGetterHeader(env.ss, &r, expected)
+}
+
+HasIntrinsicPromiseThen(env: &Env): bool {
+    if !PromiseLocationsValid(env) { return false }
+    expected := env.jobs.promise_then_fn else { return false }
+    guard := env.jobs.builtin_shapes.promise_locations
+    then_val := GuardedPromiseProperty(env, PromiseProtoObject(env), guard.prototype, guard.then_slot) else { return false }
+    return MatchesIntrinsicFn(env, then_val, expected)
+}
+
+IsIntrinsicPromiseResolve(env: &Env, fn_val: word.Value): bool {
+    expected := env.jobs.promise_resolve_fn else { return false }
+    return MatchesIntrinsicFn(env, fn_val, expected)
 }

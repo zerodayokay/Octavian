@@ -200,10 +200,11 @@ RunAgent1IsoChecks(
         return false
     }
     var out1 := List[u8].New(a)
+    var embed_buf1 := List[u8].New(a)
     var trem1 := halo.TrustedRemembered.New(a)
     defer trem1.Close()
     var jobs1 := JobQueue.New(a)
-    var env1 := Env(s: mut sh1, pk: pk1, cycle: mut cyc1, ss: ss, agent: some(&ag1), atoms: atoms, realm: mut r1, names: names, call: Call, vs: mut vs1, code: ct, ray: some(IsoTestRayEntry), tier: none, first_glint_budget: none, natives: natives, out: mut out1, script: none, scratch: a, jobs: mut jobs1, trusted_rem: mut trem1, types: types, after_collect: none, proxy: none, clock: none, symbol_reg: none, hash_gen: none, pinned_syms: none, random_state: RandomState.Default(), global_object: word.Undefined, root_scope: none, interrupt_hooks: trusted.NoInterruptHooks, host_event_loop: none, module_hooks: none)
+    var env1 := Env(s: mut sh1, pk: pk1, cycle: mut cyc1, ss: ss, agent: some(&ag1), atoms: atoms, realm: mut r1, names: names, call: Call, vs: mut vs1, code: ct, ray: some(IsoTestRayEntry), tier: none, first_glint_budget: none, natives: natives, out: mut out1, embed_buf: mut embed_buf1, script: none, scratch: a, jobs: mut jobs1, trusted_rem: mut trem1, types: types, after_collect: none, proxy: none, clock: none, symbol_reg: none, hash_gen: none, pinned_syms: none, random_state: RandomState.Default(), global_object: word.Undefined, root_scope: none, interrupt_hooks: trusted.NoInterruptHooks, host_event_loop: none, module_hooks: none)
 
     src := "import { x } from \"./m.js\"; export function readX() { return x; }"
     fn_idx := BuildIsolatedImportFn(mut env1, a, cap, ss_store, src, 7, 0) else {
@@ -415,10 +416,11 @@ test "L6-09 A10 runtime: two agents run one isolated fn with private ImportCell 
     defer vs2.Release()
     Assert(StartAgentLimits(mut *sh2.agent_cx, pk2, &vs2))
     var out2 := List[u8].New(&a)
+    var embed_buf2 := List[u8].New(&a)
     var trem2 := halo.TrustedRemembered.New(&a)
     defer trem2.Close()
     var jobs2 := JobQueue.New(&a)
-    var env2 := Env(s: mut sh2, pk: pk2, cycle: mut cyc2, ss: &ss, agent: some(&ag2), atoms: &atoms, realm: mut r2, names: names2, call: Call, vs: mut vs2, code: mut ct, ray: some(IsoTestRayEntry), tier: none, first_glint_budget: none, natives: natives, out: mut out2, script: none, scratch: &a, jobs: mut jobs2, trusted_rem: mut trem2, types: &types, after_collect: none, proxy: none, clock: none, symbol_reg: none, hash_gen: none, pinned_syms: none, random_state: RandomState.Default(), global_object: word.Undefined, root_scope: none, interrupt_hooks: trusted.NoInterruptHooks, host_event_loop: none, module_hooks: none)
+    var env2 := Env(s: mut sh2, pk: pk2, cycle: mut cyc2, ss: &ss, agent: some(&ag2), atoms: &atoms, realm: mut r2, names: names2, call: Call, vs: mut vs2, code: mut ct, ray: some(IsoTestRayEntry), tier: none, first_glint_budget: none, natives: natives, out: mut out2, embed_buf: mut embed_buf2, script: none, scratch: &a, jobs: mut jobs2, trusted_rem: mut trem2, types: &types, after_collect: none, proxy: none, clock: none, symbol_reg: none, hash_gen: none, pinned_syms: none, random_state: RandomState.Default(), global_object: word.Undefined, root_scope: none, interrupt_hooks: trusted.NoInterruptHooks, host_event_loop: none, module_hooks: none)
     Assert(LinkImportCell(mut env2, 7, 0, x_atom, word.BoxInt32(99)))
     Assert(CallFnOneShot(mut env2, fn_idx) == word.BoxInt32(99))
 }
@@ -535,7 +537,7 @@ TestA47Body(env: mut Env, fx: &Fixture, ck: mut string.Checks) {
         tier: env.tier,
         first_glint_budget: env.first_glint_budget,
         natives: env.natives,
-        out: mut *env.out,
+        out: mut *env.out, embed_buf: mut *env.embed_buf,
         script: env.script,
         scratch: env.scratch,
         jobs: mut *env.jobs,

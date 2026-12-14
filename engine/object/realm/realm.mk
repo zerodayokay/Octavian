@@ -951,6 +951,14 @@ export Realm.StoreProtoCache(
     )
 }
 
+/// Drops all S15 prototype lookup cache entries across every realm owned by this agent (shape reclamation).
+export Realm.ClearAllProtoCaches(mut self) {
+    ps := self.peers.ItemsMut()
+    for i in 0..ps.Len() {
+        ps[i].proto_cache = [EmptyProtoCacheEntry; tuning.ProtoLookupCacheCap]
+    }
+}
+
 /// Drops all S15 prototype lookup cache entries guarded by `broken_chain_cell` (S15: "dropped when cell is replaced").
 export Realm.DropProtoCacheForCell(mut self, broken_chain_cell: u32): u32 {
     return self.ActiveMut().DropProtoCacheForCellCore(broken_chain_cell)

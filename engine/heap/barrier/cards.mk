@@ -14,8 +14,8 @@ export const CardedStoreMin: u64 = 4096
 /// Stores the default map holds (a target; a store past it is remembered whole).
 export const DefaultCardStores: u32 = 64
 
-/// Card bytes the default map holds: 16 stores of 1 MiB (a target).
-export const DefaultCardBytes: u32 = 65_536
+/// Card bytes the default map holds (16 KiB).
+export const DefaultCardBytes: u32 = 16_384
 
 // One map slot: the store's cage index (0 empty, `Tombstone` removed) and its cards' first byte and count.
 struct CardSlot {

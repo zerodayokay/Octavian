@@ -78,8 +78,9 @@ CombSlot(env: mut Env, r: word.Value, j: u32): word.Value {
 CombCount(env: mut Env, r: word.Value, delta: i32): i32 {
     ri := word.RefIndex(r)
     var h := HeapOf(mut *env.s)
-    _ = h.StoreValue(ri, CombBytes(), closure.CaptureOffset(CombRemaining), word.BoxInt32(word.UnboxInt32(closure.LoadCapture(&h, ri, CombCaptures, CombRemaining)) +% delta))
-    return word.UnboxInt32(closure.LoadCapture(&h, ri, CombCaptures, CombRemaining))
+    next: i32 = word.UnboxInt32(closure.LoadCapture(&h, ri, CombCaptures, CombRemaining)) +% delta
+    _ = h.StoreValue(ri, CombBytes(), closure.CaptureOffset(CombRemaining), word.BoxInt32(next))
+    return next
 }
 
 /// Writes `v` at index `i` of combinator record `r`'s list.

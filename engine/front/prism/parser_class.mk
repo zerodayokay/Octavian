@@ -42,7 +42,10 @@ Parser.ParseClassCommon(mut self, is_expr: bool, require_name: bool): ParseResul
         fail ParseError(kind: ParseErrorKind.UnexpectedToken, pos: self.cur.start, phase: ErrorPhase.Syntax)
     }
     if self.ts && self.cur.kind == TokenKind.Lt {
+        lt_start := self.cur.start
         try self.TsSkipTypeParams()
+        gt_end := self.prev_tok.start +% self.prev_tok.len
+        try self.TsRecordAnnot(TsAnnotKind.TypeParams, 0, ctok.start, lt_start, gt_end)
     }
     var super_expr: u32 = 0
     if self.cur.kind == TokenKind.KwExtends {
@@ -52,7 +55,7 @@ Parser.ParseClassCommon(mut self, is_expr: bool, require_name: bool): ParseResul
         try self.FlushSubtreeCoverErrors(super_expr)
     }
     if self.ts {
-        try self.TsSkipHeritageRest()
+        try self.TsSkipHeritageRest(ctok.start)
     }
 
     cls_id := Trunc[u32](self.classes.Len())
@@ -164,7 +167,13 @@ Parser.ParseClassElement(mut self, has_super: bool, has_ctor: mut bool): ParseRe
     }
     key := try self.ParseClassElementName(m)
     // TypeScript's optional (`x?`) and definitely assigned (`x!`) members.
+    var field_annot_flags: u16 = 0
     if self.ts && (self.cur.kind == TokenKind.Question || (self.cur.kind == TokenKind.Bang && !self.cur.HasNewlineBefore())) {
+        if self.cur.kind == TokenKind.Question {
+            field_annot_flags = TsAnnotFlagOptional
+        } else {
+            field_annot_flags = TsAnnotFlagDefinite
+        }
         _ = try self.Advance(LexGoal.Div)
     }
     // 15.7.1 static semantics: `prototype` may name no static element, `constructor` no field.
@@ -183,7 +192,18 @@ Parser.ParseClassElement(mut self, has_super: bool, has_ctor: mut bool): ParseRe
         fail ParseError(kind: ParseErrorKind.UnexpectedToken, pos: key.pos, phase: ErrorPhase.Syntax)
     }
     if self.ts {
-        try self.TsSkipAnnotation()
+        if m.ts_erase {
+            field_annot_flags = field_annot_flags | TsAnnotFlagErasedMember
+        }
+        if self.cur.kind == TokenKind.Colon {
+            _ = try self.Advance(LexGoal.Div)
+            ts := self.cur.start
+            try self.TsSkipType()
+            te := self.prev_tok.start +% self.prev_tok.len
+            try self.TsRecordAnnot(TsAnnotKind.ClassField, field_annot_flags, el_start, ts, te)
+        } else if field_annot_flags != 0 {
+            try self.TsRecordAnnot(TsAnnotKind.ClassField, field_annot_flags, el_start, 0, 0)
+        }
         // `declare x: T;` and `abstract x: T;` exist only as types.
         if m.ts_erase {
             try self.ConsumeSemicolon(LexGoal.Div)
@@ -343,7 +363,7 @@ Parser.ParseSharedStructDecl(mut self): ParseResultError!u32 {
         try self.FlushSubtreeCoverErrors(super_expr)
     }
     if self.ts {
-        try self.TsSkipHeritageRest()
+        try self.TsSkipHeritageRest(stok.start)
     }
 
     _ = try self.Expect(TokenKind.LBrace, LexGoal.Div)

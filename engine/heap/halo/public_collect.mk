@@ -13,7 +13,7 @@ import word
 // Public collector coordinator & tracing/sweeping engine:
 //
 // Owns `PublicGC`, per-agent slot scaling beyond 64 slots (`BlockSlab`), marking/tracing of
-// `BlockStatePublic` and `BlockStateMixed` (`GcPublic`) cells, shape tree marking (`S20`),
+// `BlockStatePublic` and `BlockStateMixed` (`GcPublic`) cells, shape tree marking,
 // H8 mixed-block public-start sweeping, public block sweeping & real recycled-block reuse via
 // `PublicBlockPool.PushRecycledBlock`, and dynamic `OrphanLargeTable` reclamation.
 
@@ -59,6 +59,8 @@ export linear view struct PublicGC {
     extra_slots: trusted.BlockSlab[PublicSlotBlock]
     orphan_large: OrphanLargeTable
     begin_gate: atomic.Atomic[u32]
+    /// Monotonic counter incremented whenever `SweepPublicSpace` or `SweepClusterShapes` frees `>= 1` cluster shape.
+    shape_sweep_epoch: atomic.Atomic[u64]
     // lock PublicGC coordinator state lock
     coord: atomic.Spin[PublicCoordState]
 }
@@ -98,6 +100,7 @@ export PublicGC.New(pub_pool: &PublicBlockPool, work_cap: u32): vm.Error!PublicG
         extra_slots: extra,
         orphan_large: orphans,
         begin_gate: atomic.Atomic[u32].New(0),
+        shape_sweep_epoch: atomic.Atomic[u64].New(0),
         coord: atomic.Spin[PublicCoordState].New(PublicCoordState(
             pub_live_after: 0,
             alloc_at_end: 0,
@@ -160,6 +163,12 @@ export PublicGC.Stats(&self): PublicStats {
     st := g.Ref().stats
     g.Unlock()
     return st
+}
+
+/// Returns the monotonic epoch incremented whenever a quiescent public GC sweep frees `>= 1` cluster shape.
+export PublicGC.ShapeSweepEpoch(&self): u64 {
+    // acquire; pairs with the AcqRel FetchAdd in SweepClusterShapes
+    return self.shape_sweep_epoch.Load(atomic.Acquire)
 }
 
 /// PC7: Returns true when allocated + published public bytes since the last cycle exceed half `pub_live_after` and
@@ -942,7 +951,7 @@ export PublicGC.SweepPublicSpace(
     self.pub_pool.SetMarkingEpoch(0)
     self.pub_pool.EnableRecycled()
 
-    // S20: reclaim unmarked cluster shapes children-first only on quiescent cycles.
+    // reclaim unmarked cluster shapes children-first only on quiescent cycles.
     var hooks_opt: ?ShapeSweepHooks = none
     var pre_shapes: u32 = 0
     if !self.proto.HadMidCycleJoin(mut s, cycle) && !self.proto.HadMutatorActivity(mut s, cycle) {
@@ -991,11 +1000,15 @@ export PublicGC.SweepPublicSpace(
         g1.Mut().stats.shapes_freed = g1.Ref().stats.shapes_freed +% shapes_freed
         g1.Mut().stats.shapes_released = g1.Ref().stats.shapes_released +% shapes_released
     }
+    if shapes_freed != 0 {
+        // acq_rel; pairs with the acquire load in PublicGC.ShapeSweepEpoch
+        _ = self.shape_sweep_epoch.FetchAdd(1, atomic.AcqRel)
+    }
 
     return (live_bytes: live_bytes, freed_blocks: freed, recycled_blocks: recycled, shapes_freed: shapes_freed)
 }
 
-/// PC6 / S20: Sweeps unmarked cluster shapes (`owner == 0`, `id >= FirstDynamicShapeId`) children-first through `r`
+///  Sweeps unmarked cluster shapes (`owner == 0`, `id >= FirstDynamicShapeId`) children-first through `r`
 /// (`ShapeSpace.FreeShape` + `ShapeSpace.ReleaseRetiredShapes`), returning freed count.
 export PublicGC.SweepClusterShapes[R: ClusterShapeReclaimer](&self, shapes: &trusted.ShapeTable, r: mut R): u32 {
     var s := sync.EngineSync.New()
@@ -1038,6 +1051,10 @@ export PublicGC.SweepClusterShapes[R: ClusterShapeReclaimer](&self, shapes: &tru
         g.Mut().stats.shapes_released = g.Ref().stats.shapes_released +% released
         g.Unlock()
     }
+    if shapes_freed != 0 {
+        // acq_rel; pairs with the acquire load in PublicGC.ShapeSweepEpoch
+        _ = self.shape_sweep_epoch.FetchAdd(1, atomic.AcqRel)
+    }
     return shapes_freed
 }
 
@@ -1071,10 +1088,11 @@ export OldCycle.PublicSlot(&self): u32 {
 
 /// Releases all trusted memory owned by `PublicGC`.
 export PublicGC.Release(self) {
-    PublicGC(proto, work, mixed, shapes, pub_pool, extra_slots, orphan_large, begin_gate, coord) := self
+    PublicGC(proto, work, mixed, shapes, pub_pool, extra_slots, orphan_large, begin_gate, shape_sweep_epoch, coord) := self
     _ = proto
     _ = pub_pool
     _ = begin_gate
+    _ = shape_sweep_epoch
     _ = coord
     work.Release()
     mixed.Release()

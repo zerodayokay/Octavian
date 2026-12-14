@@ -82,6 +82,9 @@ export struct TierHooks {
     export snapshot_native_roots_fn: fn(uint, &cx.Cx, &trusted.CodeTable, mut List[u64]): bool
     /// Writes relocated native Helios stack-map GC roots back into live stack slots after moving GC.
     export writeback_native_roots_fn: fn(uint, &cx.Cx, &trusted.CodeTable, []u64): bool
+    /// Optional callback invoked when quiescent cluster shape reclamation frees shape IDs so compiled
+    /// JIT functions with embedded shape guards are retired cleanly back to Ray.
+    export on_shape_sweep_fn: ?fn(uint, mut Env): void
 }
 
 NoOpEnter(ctx: uint, env: mut Env, code_addr: uint, fp: u64): word.Value {
@@ -207,6 +210,7 @@ export TierHooks.Default(): TierHooks {
         worker_step_fn: NoOpWorkerStep,
         snapshot_native_roots_fn: NoOpSnapshotNativeRoots,
         writeback_native_roots_fn: NoOpWriteBackNativeRoots,
+        on_shape_sweep_fn: none,
     )
 }
 
@@ -292,4 +296,12 @@ export TierHooks.WriteBackNativeRoots(
     f := self.writeback_native_roots_fn
     ctx := self.ctx
     return f(ctx, c, table, words)
+}
+
+/// Retires compiled JIT code referencing cluster shapes after quiescent shape reclamation.
+export TierHooks.OnShapeSweep(&self, env: mut Env) {
+    if f := self.on_shape_sweep_fn {
+        ctx := self.ctx
+        f(ctx, env)
+    }
 }

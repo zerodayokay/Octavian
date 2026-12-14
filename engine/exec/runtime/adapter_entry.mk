@@ -105,46 +105,51 @@ AdpRayFail(env: mut Env, fp: u64): word.Value {
     return InternalIn(env)
 }
 
-/// True when callee `f` is exactly native function `fn_index` for a plain [[Call]]: a callable, non-class function
-/// object (not a Proxy, bound function or SharedStruct constructor) whose function index is `fn_index` and whose code
-/// entry is native, as `Classify` would report `Kind.Native(fn_index)`. Reads only: nothing here allocates or reaches a
-/// safepoint, so `f` needs no root (the root push and pop were a third of `Classify` on host-call-heavy
-/// Helios loops). Any other callee goes through `Classify`.
-AdpIsFrameNative(env: &Env, f: word.Value, fn_index: u32): bool {
-    if !word.IsObject(f) || fn_index == env.natives.ScopeIndex() {
-        return false
-    }
-    header := env.s.bt.ReadCell(env.s.c, word.RefIndex(f), cage.ObjectHeaderBytes) else { return false }
-    rec := env.ss.Table().Ref(header.U32(cage.OffShapeId)).Header()
-    t := rec.instance_type
-    if (rec.flags & shape.ShapeFlagCallable) == 0 || !cell.IsFunctionType(t) || t == cell.InstanceClassConstructor {
-        return false
-    }
-    fn_cell := header.Resize(closure.OffCaptureCount) else { return false }
-    if fn_cell.U32(closure.OffFunctionIndex) != fn_index {
-        return false
-    }
-    e := env.code.GetFunction(fn_index) else { return false }
-    return e.Kind() == trusted.CodeKindNative
-}
-
 /// Calls a builtin or host function with the args-only frame prepared by a generated caller (12 §3.8).
 /// The adapter epilogue owns the depth decrement. The generated caller owns the Lumen pop.
 export AdapterCallNative(env: mut Env, fp: u64): word.Value {
-    h := AdpFrame(&*env, fp) else { return InternalIn(env) }
-    if stack.LumenFrameBytes(0, 0, h.argc) != env.s.agent_cx.vm_sp - fp ||
-        NewTargetArg(&*env, fp) != word.Undefined {
+    c := &*env.s.agent_cx
+    sp := c.vm_sp
+    if fp != c.lumen_fp || fp % stack.VmStackCellBytes != 0 || c.js_depth == 0 ||
+        sp > env.vs.CommittedBytes() || fp > sp || sp - fp < stack.LumenHeaderFixedCells * stack.VmStackCellBytes {
         return InternalIn(env)
     }
-    idx := stack.DecodeFrameFnIndex(h.code_cell)
+    argc := env.vs.ReadFrameCell(fp, stack.CellArgc)
+    if argc > u64(MaxArgs) || stack.LumenFrameBytes(0, 0, argc) != sp - fp {
+        return InternalIn(env)
+    }
+    code_cell := env.vs.ReadFrameCell(fp, stack.CellCodeRecord)
+    idx := stack.DecodeFrameFnIndex(code_cell)
+    if code_cell != stack.EncodeLumenCodeCell(idx, true) {
+        return InternalIn(env)
+    }
+    caller_sp := env.vs.ReadFrameCell(fp, stack.CellCallerVmSp)
+    if caller_sp % stack.VmStackCellBytes != 0 || (caller_sp != 0 && caller_sp >= fp) {
+        return InternalIn(env)
+    }
+    if NewTargetArg(&*env, fp) != word.Undefined {
+        return InternalIn(env)
+    }
     f := CalleeArg(&*env, fp)
-    if AdpIsFrameNative(&*env, f, idx) {
-        native := env.natives.Lookup(idx) else { return InternalIn(env) }
-        res := RunNativeInRealm(env, fp, native)
-        if (env.s.agent_cx.flags & cx.FlagIntegrity) != 0 {
-            return word.Term
+    if native := env.natives.LookupDirect(idx) {
+        if word.IsObject(f) {
+            if fn_cell := env.s.bt.ReadCell(env.s.c, word.RefIndex(f), closure.OffCaptureCount) {
+                rec := env.ss.Table().Ref(fn_cell.U32(cage.OffShapeId)).Header()
+                t := rec.instance_type
+                if (rec.flags & shape.ShapeFlagCallable) != 0 && cell.IsFunctionType(t) &&
+                    t != cell.InstanceClassConstructor && fn_cell.U32(closure.OffFunctionIndex) == idx {
+                    res := if env.realm.SecondaryRealmCount() == 0 {
+                        native(env, fp)
+                    } else {
+                        RunNativeInRealm(env, fp, native)
+                    }
+                    if (env.s.agent_cx.flags & cx.FlagIntegrity) != 0 {
+                        return word.Term
+                    }
+                    return res
+                }
+            }
         }
-        return res
     }
     match Classify(&*env, f, false) {
         Kind.Native(fn_index) {

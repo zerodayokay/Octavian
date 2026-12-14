@@ -109,7 +109,7 @@ export BarrierContext.NewWithCaps(
     )
 }
 
-/// Allocates a BarrierContext with default BR3 capacities (4 SATB buffers, 16 Ki remembered entries, 4 Ki evac slots),
+/// Allocates a BarrierContext with default BR3 capacities (2 SATB buffers, 4 Ki remembered entries, 1 Ki evac slots),
 /// or, under the `tiny-reserve` stress mode, one SATB buffer and 1-entry remembered and evacuation sets (CT6.3).
 export BarrierContext.New(
     a: &Arena,
@@ -124,7 +124,7 @@ export BarrierContext.New(
     return try BarrierContext.NewWithCaps(
         a,
         pool,
-        4,
+        2,
         trusted.DefaultRememberedSetCap,
         trusted.DefaultEvacSetCap,
         mut *agent_cx,

@@ -497,7 +497,7 @@ Parser.LowerPendingVxSchemasWith[R: VxTypeResolver](mut self, resolver: mut R): 
             imports,
             reexports,
             self.src.bytes[s..e],
-            ps.pos,
+            ps.type_start,
             resolver,
         ) else err {
             match err {

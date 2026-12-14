@@ -12,15 +12,9 @@ import oct_object.cell
 import oct_object.closure
 
 /// Keep terminal controls and embedded line breaks in host labels out
-/// of stack frames. Names are metadata, never input to module resolution.
+/// of stack frames: `prism.DisplaySourceName`, which LUMA diagnostics use too.
 export DisplaySourceName(name: str): str from name {
-    bytes := name.AsBytes()
-    for i in 0..bytes.Len() {
-        if bytes[i] < 0x20 || bytes[i] == 0x7F || (bytes[i] >= 0x80 && prism.LineTerminatorLenAt(bytes, i) != 0) {
-            return "<script>"
-        }
-    }
-    return if bytes.Len() == 0 { "<script>" } else { name }
+    return prism.DisplaySourceName(name)
 }
 
 /// Save one named source for all compiled functions in a script. Keep

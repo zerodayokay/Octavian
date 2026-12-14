@@ -753,15 +753,20 @@ struct VxIndexEntry {
 export view struct VxTypeSummaryIndex {
     a: &Arena
     entries: List[VxIndexEntry]
+    // The frozen index `Over` layered this builder on, read after `entries`.
+    base: ?&VxFrozenTypeSummaryIndex
 }
 
 /// Creates an empty `VxTypeSummaryIndex` backed by arena `a`.
 export VxTypeSummaryIndex.New(a: &Arena): VxTypeSummaryIndex from a {
-    return VxTypeSummaryIndex(a: a, entries: List[VxIndexEntry].New(a))
+    return VxTypeSummaryIndex(a: a, entries: List[VxIndexEntry].New(a), base: none)
 }
 
-/// Returns the number of registered modules in `self`.
+/// Returns the number of summaries registered in `self`, each registration counted, plus its base's (see `Over`).
 export VxTypeSummaryIndex.Len(&self): int {
+    if base := self.base {
+        return self.entries.Len() + base.Len()
+    }
     return self.entries.Len()
 }
 
@@ -799,7 +804,7 @@ export VxTypeSummaryIndex.AddSource(mut self, module_id: str, ts_source: str, is
     try self.entries.Push(VxIndexEntry(module_id: norm, vxts: copied[..]))
 }
 
-/// Returns the registered `"VXTS"` bytes for `module_id` (latest entry wins), or `none`.
+/// Returns the registered `"VXTS"` bytes for `module_id` (latest entry wins, then the base's), or `none`.
 export VxTypeSummaryIndex.GetVxts(&self, module_id: str): ?[]u8 from self {
     items := self.entries.Items()
     var i := items.Len()
@@ -808,6 +813,9 @@ export VxTypeSummaryIndex.GetVxts(&self, module_id: str): ?[]u8 from self {
         if items[i].module_id == module_id {
             return some(items[i].vxts)
         }
+    }
+    if base := self.base {
+        return base.GetVxts(module_id)
     }
     return none
 }
@@ -902,64 +910,6 @@ VxHashU32LE(st: mut hash.Blake3State, v: u32) {
         Trunc[u8]((v >> VxWireShiftByte3U32) & VxWireByteMaskU32),
     ]
     st.Bytes(&buf)
-}
-
-/// Computes a deterministic domain-separated, length-prefixed BLAKE3 fingerprint over all unique
-/// summaries registered in `self` (order-independent, latest entry wins per `module_id`) for `"LUMA"`
-/// cache key invalidation.
-export VxTypeSummaryIndex.Fingerprint(&self): [32]u8 {
-    items := self.entries.Items()
-    n := items.Len()
-    var st := hash.Blake3State.New()
-    st.Bytes(VxFingerDomainTag.AsBytes())
-    var prev_best := ""
-    var has_prev := false
-    var unique_count: u32 = 0
-    for _ in 0..n {
-        var best_idx := -1
-        for i in 0..n {
-            id := items[i].module_id
-            if has_prev && VxCompareUtf8(id, prev_best) <= 0 {
-                continue
-            }
-            if best_idx < 0 {
-                best_idx = i
-            } else {
-                cmp := VxCompareUtf8(id, items[best_idx].module_id)
-                // Latest entry wins if `module_id` was overwritten via repeated `AddVxts`/`AddSource`.
-                if cmp < 0 || cmp == 0 {
-                    best_idx = i
-                }
-            }
-        }
-        if best_idx < 0 {
-            break
-        }
-        prev_best = items[best_idx].module_id
-        has_prev = true
-        unique_count = unique_count +% 1
-        VxHashU32LE(mut st, Trunc[u32](Cast[u64](items[best_idx].module_id.Len())))
-        st.Bytes(items[best_idx].module_id.AsBytes())
-        VxHashU32LE(mut st, Trunc[u32](Cast[u64](items[best_idx].vxts.Len())))
-        st.Bytes(items[best_idx].vxts)
-    }
-    VxHashU32LE(mut st, unique_count)
-    return st.Sum()
-}
-
-// Adapter implementing `VxTypeResolver` over a shared `&VxTypeSummaryIndex` (used by `ParseOptions.vx_type_index`).
-view struct VxIndexResolver {
-    index: &VxTypeSummaryIndex
-}
-
-impl VxTypeResolver for VxIndexResolver {
-    ResolveModuleId(mut self, a: &Arena, referrer_id: str, specifier: str): OutOfMemory!?str from a {
-        return try self.index.ResolveModuleIdReadOnly(a, referrer_id, specifier)
-    }
-
-    LoadTypeSummary(mut self, a: &Arena, module_id: str): OutOfMemory!?VxTypeSummary from a {
-        return try self.index.LoadTypeSummaryReadOnly(a, module_id)
-    }
 }
 
 impl VxTypeResolver for VxTypeSummaryIndex {

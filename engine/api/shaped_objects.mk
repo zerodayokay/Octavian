@@ -31,7 +31,7 @@ export struct ShapedFieldDesc {
     export attrs: u8
     /// True when the property is an accessor (getter/setter) rather than a direct data slot.
     export is_accessor: bool
-    /// True when the property is enumerable (`JSON.stringify` / `Object.keys` / `V-042` projection visibility).
+    /// True when the property is enumerable (`JSON.stringify` / `Object.keys` / named projection visibility).
     export is_enumerable: bool
     /// True when `key_atom` names a JS Symbol rather than a String atom.
     export is_symbol: bool
@@ -93,13 +93,11 @@ IsValidJsSlotValue(w: word.Value): bool {
 }
 
 // Reads own data slot `slot_index` from validated non-dictionary object cell `obj_idx` with shape record `rec`.
-ReadObjDataSlot(env: &runtime.Env, obj_idx: u32, rec: &trusted.ShapeRecord, slot_index: u32): ?word.Value {
+ReadObjDataSlotFromReader(env: &runtime.Env, or0: &trusted.CellReader, rec: &trusted.ShapeRecord, slot_index: u32): ?word.Value {
     int_words := u32(rec.internal_words)
     inline_cap := u32(rec.inline_cap)
-    c := env.s.c
-    bt := &*env.s.bt
     obj_size := cell.ObjectCellSize(int_words, inline_cap)
-    or := bt.ReadCell(c, obj_idx, obj_size) else {
+    or := or0.Resize(obj_size) else {
         return none
     }
     if slot_index < inline_cap {
@@ -109,7 +107,7 @@ ReadObjDataSlot(env: &runtime.Env, obj_idx: u32, rec: &trusted.ShapeRecord, slot
     if ov_idx == 0 {
         return none
     }
-    ov_h := bt.ReadCell(c, ov_idx, cell.OverflowHeaderBytes) else {
+    ov_h := env.s.bt.ReadCell(env.s.c, ov_idx, cell.OverflowHeaderBytes) else {
         return none
     }
     ov_cap := ov_h.U32(cell.OffOverflowCap)
@@ -121,6 +119,16 @@ ReadObjDataSlot(env: &runtime.Env, obj_idx: u32, rec: &trusted.ShapeRecord, slot
         return none
     }
     return some(ov_r.Value(cell.OverflowSlotOffset(ov_slot)))
+}
+
+ReadObjDataSlot(env: &runtime.Env, obj_idx: u32, rec: &trusted.ShapeRecord, slot_index: u32): ?word.Value {
+    int_words := u32(rec.internal_words)
+    inline_cap := u32(rec.inline_cap)
+    obj_size := cell.ObjectCellSize(int_words, inline_cap)
+    or0 := env.s.bt.ReadCell(env.s.c, obj_idx, obj_size) else {
+        return none
+    }
+    return ReadObjDataSlotFromReader(env, &or0, rec, slot_index)
 }
 
 /// Interns UTF-8 property key `name` in this agent's `AtomTable` and returns its pinned cluster `atom_id`.
@@ -152,6 +160,7 @@ export Inside.AtomUtf8Bytes(&self, atom_id: u32): ?[]u8 from self {
 /// array-index strings such as `"0"` or `"42"` (`PR1`) cleanly with `vm.RangeError`.
 /// For `> 8` properties, eagerly builds the shape's `OwnKeyTable` (`S14`) for O(1) JS property lookup.
 export Inside.PrebuildObjectShapeInfo(mut self, field_names: []str): vm.Error!(shape_id: u32, inline_cap: u8) {
+    runtime.NotePublicMutatorActivity(&self.env)
     n := field_names.Len()
     if n > Cast[int](shape.MaxInlineCap) {
         fail vm.RangeError
@@ -275,6 +284,7 @@ InitShapedObjectCell(
 /// valid JS words. Roots reference-bearing `slots` on `env.vs` across allocation (moving-GC / CS38 safe) and emits BR4
 /// write barriers whenever allocation lands outside the open nursery block.
 export Inside.AllocShapedObject(mut self, shape_id: u32, slots: []word.Value): vm.Error!word.Value {
+    runtime.NotePublicMutatorActivity(&self.env)
     r := self.env.ss.Table().RefExact(shape_id) else {
         fail vm.RangeError
     }
@@ -468,7 +478,7 @@ export Inside.ReadObjectSlotDirect(&self, val: word.Value, expected_shape_id: u3
 }
 
 /// Fast zero-allocation own data property read by pre-interned `atom_id` on any non-dictionary, non-exotic-get,
-/// non-shared object (supports both inline and overflow slots;, `V-042`).
+/// non-shared object (supports both inline and overflow slots).
 /// Returns `none` if `val` is not an object, property is absent, property is an accessor/private/array-index, or the
 /// object uses dictionary/exotic/shared-struct storage (caller may fall back to `ReadObjectOwnPropertyByName`).
 export Inside.ReadObjectOwnDataPropertyFast(&self, val: word.Value, atom_id: u32): ?word.Value {

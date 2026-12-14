@@ -12,8 +12,8 @@ test "LUMA fingerprint and CompileToLumaWithSchemaLowering separate lowered vs e
     var opts_on := prism.ParseOptions.Default()
     opts_on.velox_schema_lowering = true
 
-    k_off := KeyOf(src.AsBytes(), prism.SourceKind.TypeScriptModule, prism.ParseGoal.ModuleGoal, &opts_off, &b)
-    k_on := KeyOf(src.AsBytes(), prism.SourceKind.TypeScriptModule, prism.ParseGoal.ModuleGoal, &opts_on, &b)
+    k_off := KeyOf(src.AsBytes(), prism.SourceKind.TypeScriptModule, prism.ParseGoal.ModuleGoal, &opts_off, &prism.VxNoTypeDeps, &b)
+    k_on := KeyOf(src.AsBytes(), prism.SourceKind.TypeScriptModule, prism.ParseGoal.ModuleGoal, &opts_on, &prism.VxNoTypeDeps, &b)
     var diff := false
     for i in 0..k_off.Len() {
         if k_off[i] != k_on[i] {

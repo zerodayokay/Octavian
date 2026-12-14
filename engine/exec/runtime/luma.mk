@@ -156,18 +156,18 @@ EvaluateLumaEntry(
     a := &sc
     reader := try cache.OpenLuma(bytes, build_id, none)
     if module_only && !reader.IsModule() {
-        fail cache.LumaError(kind: cache.LumaErrorKind.WrongKind)
+        fail cache.LumaError.Of(cache.LumaErrorKind.WrongKind)
     }
     var sink := ScriptSink.New(lumen.TrustedSink(code_table: mut *env.code, store: code.store, a: a))
     var interner := EnvAtomInterner(s: mut *env.s, atoms: env.atoms)
     loaded := reader.Decode(a, mut sink, mut interner) else err {
         return match err {
             OutOfMemory { fail OutOfMemory }
-            _ { fail cache.LumaError(kind: cache.LumaErrorKind.CorruptPayload) }
+            _ { fail cache.LumaError.Of(cache.LumaErrorKind.CorruptPayload) }
         }
     }
     (root, compiled) := loaded else {
-        fail cache.LumaError(kind: cache.LumaErrorKind.CorruptPayload)
+        fail cache.LumaError.Of(cache.LumaErrorKind.CorruptPayload)
     }
     var limits := ScriptLimits
     if meta := &compiled {
@@ -176,7 +176,7 @@ EvaluateLumaEntry(
     sink.Publish(a, code, &limits) else err {
         match err {
             OutOfMemory { fail OutOfMemory }
-            _ { fail cache.LumaError(kind: cache.LumaErrorKind.VerifyFailed) }
+            _ { fail cache.LumaError.Of(cache.LumaErrorKind.VerifyFailed) }
         }
     }
     cm := compiled else {
@@ -231,7 +231,7 @@ LoadAndEvalLumaHostModule(
             }
             ScriptTerminated { word.Term }
             OutOfMemory { Fault(env, OutOfMemory) }
-            cache.LumaError(kind: _) { ThrowIn(env, ErrorKind.SyntaxError, "Invalid LUMA module bytecode cache") }
+            cache.LumaError(kind: _, diag: _) { ThrowIn(env, ErrorKind.SyntaxError, "Invalid LUMA module bytecode cache") }
             _ { InternalIn(env) }
         }
     }

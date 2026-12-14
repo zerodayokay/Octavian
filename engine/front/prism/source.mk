@@ -1,5 +1,5 @@
 // Why: Manages immutable WTF-8 source text records, UTF-16 conversion, 4 GiB length validation, and `O(log L)` UTF-16 line/column resolution.
-// What: `MaxSourceBytes`, `ValidateSourceLen`, `DecodeWtf8At`, `LineTerminatorLenAt`, `Utf16ColLen`, `Utf16ToWtf8`, `LineCol`, `LineEntry`, `LineTableBuilder`, `LineTable`, and `Source`.
+// What: `MaxSourceBytes`, `ValidateSourceLen`, `DecodeWtf8At`, `DisplaySourceName`, `LineTerminatorLenAt`, `Utf16ColLen`, `Utf16ToWtf8`, `LineCol`, `LineEntry`, `LineTableBuilder`, `LineTable`, and `Source`.
 // How: Strips the UTF-8 BOM of a file, tracks non-ASCII lines during lexing so ASCII lines compute columns in `O(1)` while non-ASCII lines count UTF-16 code units, and binary-searches `LineTable`.
 
 import std.simd
@@ -56,6 +56,29 @@ export DecodeWtf8At(b: []u8, i: int): (cp: u32, n: int, valid_utf8: bool) {
         }
     }
     return (cp: lead, n: 1, valid_utf8: false)
+}
+
+/// The label a source run shows for a source named `name` that is empty or holds a control or line break.
+export const ScriptDisplayName: str = "<script>"
+
+// Bytes below this are C0 controls; DEL is the other ASCII control; a byte from `NonAsciiByte` up may start a
+// multi-byte line terminator (U+2028, U+2029).
+const FirstPrintableByte: u8 = 0x20
+const DelByte: u8 = 0x7F
+const NonAsciiByte: u8 = 0x80
+
+/// The name to show for a source named `name`: `name` itself, or `ScriptDisplayName` when it is empty or holds a C0
+/// control, DEL or a line terminator. It keeps terminal controls and line breaks in host labels out of stack frames
+/// and diagnostics. Names are metadata, never input to module resolution.
+export DisplaySourceName(name: str): str from name {
+    bytes := name.AsBytes()
+    for i in 0..bytes.Len() {
+        b := bytes[i]
+        if b < FirstPrintableByte || b == DelByte || (b >= NonAsciiByte && LineTerminatorLenAt(bytes, i) != 0) {
+            return ScriptDisplayName
+        }
+    }
+    return if bytes.Len() == 0 { ScriptDisplayName } else { name }
 }
 
 /// Returns the byte length (1, 2, or 3) of an ECMA-262 LineTerminator at `b[i]`, or 0 if none.

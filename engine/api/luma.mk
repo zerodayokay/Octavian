@@ -17,6 +17,16 @@ export type LumaErrorKind = cache.LumaErrorKind
 /// Re-exported error returned by `CompileToLuma` / `VerifyLuma` / `Inside.EvalLuma` / `Inside.LoadLumaModule`.
 export type LumaError = cache.LumaError
 
+/// Re-exported `LumaError.diag`: where and why a compile failed on its source (`ParseFailed`, `CompileFailed`).
+/// Print it as `{ModuleName()}:{line}:{column}: {message}`; `line` is 0 when there is no position.
+export type LumaDiagnostic = cache.LumaDiagnostic
+
+/// Re-exported diagnostic of a `LumaError` that says nothing about the source.
+export const LumaNoDiagnostic: LumaDiagnostic = cache.LumaNoDiagnostic
+
+/// Re-exported most bytes of a source name a `LumaDiagnostic` keeps.
+export const LumaDiagNameBytes: int = cache.LumaDiagNameBytes
+
 /// Re-exported verified `"LUMA"` binary header metadata.
 export type LumaHeader = cache.LumaHeader
 
@@ -55,6 +65,10 @@ export type VxtsError = prism.VxtsError
 /// Re-exported offline cross-file TypeScript `"VXTS"` TypeSummary index builder.
 export type TypeSummaryIndex = prism.VxTypeSummaryIndex
 
+/// Re-exported immutable TypeSummary index, made once by `TypeSummaryIndex.Freeze`. It is `Share`: compiles on many
+/// threads can read one at once, through `CompileToLumaWithFrozenIndex` or a per-compile `TypeSummaryIndex.Over`.
+export type FrozenTypeSummaryIndex = prism.VxFrozenTypeSummaryIndex
+
 /// Extracts the optional verified `"VXTS"` v1 TypeScript type summary slice embedded inside a
 /// `"LUMA"` module envelope (`none` for scripts or modules without embedded type exports).
 export ExtractLumaTypeSummary(bytes: []u8): LumaError!?[]u8 from bytes {
@@ -79,6 +93,20 @@ export CompileToLumaWithTypeIndex(
 ): LumaError![]u8 from a {
     build := runtime.DefaultCacheBuildId()
     return try cache.CompileToLumaWithTypeIndex(a, source_name, src, is_module, jsx, index, &build, realm.IntrinsicCount)
+}
+
+/// `CompileToLumaWithTypeIndex` against frozen `index`: the same bytes as against the builder it was frozen from.
+/// Many threads may compile against one `index` at once; each call reads it and writes only to its own `a`.
+export CompileToLumaWithFrozenIndex(
+    a: &Arena,
+    source_name: str,
+    src: str,
+    is_module: bool,
+    jsx: JsxOptions,
+    index: &FrozenTypeSummaryIndex,
+): LumaError![]u8 from a {
+    over := TypeSummaryIndex.Over(a, index)
+    return try CompileToLumaWithTypeIndex(a, source_name, src, is_module, jsx, &over)
 }
 
 /// Compiles TypeScript type expression `type_name` (against same-file `interface` / `type` declarations

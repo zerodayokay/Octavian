@@ -213,6 +213,9 @@ export view struct Env {
     /// What the host's functions write (`print`, 06 section 3 at L1), which the host drains after each evaluation:
     /// no Io below the API layer (rule 8), so a native appends here and `octavian` writes it out.
     export out: mut List[u8]
+    /// Dedicated per-agent embedder byte buffer, separate from `print` output (`out`): synchronous
+    /// host callbacks append directly here and the embedder reads/resets it via `Inside.EmbedBuf`/`ClearEmbedBuf`.
+    export embed_buf: mut List[u8]
     /// What `$262.evalScript` compiles with (18 1.3): the cluster's ScriptCode and the arena its parses live in; none
     /// in an environment that runs no host function that compiles (the runtime's tests).
     export script: ?HostScript

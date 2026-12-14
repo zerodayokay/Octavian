@@ -802,6 +802,7 @@ CaptureAppInSpace[C](
     var ih := InstallHeap(s: mut s, ss: &ss, atoms: &atoms, names: &names, well_known: &wk, natives: natives, types: &types, subspace: r1.Subspace())
     try install.Install(mut ih, &ss, &types, mut r1)
     var out := List[u8].New(&scratch)
+    var embed_buf := List[u8].New(&scratch)
     var ext_alloc_backing := trusted.AgentTrustedAlloc.New(&pool, trusted.UnlimitedTrustedBytes)
     defer {
         _ = ext_alloc_backing.Release()
@@ -845,6 +846,7 @@ CaptureAppInSpace[C](
             first_glint_budget: none,
             natives: natives,
             out: mut out,
+            embed_buf: mut embed_buf,
             script: some(runtime.HostScript(code: code, a: &scratch)),
             scratch: &scratch,
             jobs: mut jobs,

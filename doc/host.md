@@ -39,6 +39,12 @@ Run `oct_microtask_checkpoint`, then read `oct_promise_state`. A fulfilled impor
 
 The [C module tests](../tools/abitest/c/abitest_buffers_async.h) load a 32 KiB dependency, await its export, collect while a module is suspended and check a rejected evaluation.
 
+## Run independent jobs in parallel
+
+Start the engine once with `octavian.Run`. Each Mk task can borrow `&Engine` and call `EnterIsolated`. Give each task its own arena, module loader and callback state. The call opens a fresh cluster, installs the supplied hooks, invokes your callback and closes the cluster, including on errors. Pass a timeout in milliseconds to arm the engine watchdog.
+
+Two jobs can import the same file without sharing a JavaScript global or a module instance. A second call also pays for a fresh cluster. Keep a cluster open for repeated calls when you want to reuse a realm or compiled code. A host function that waits for I/O still needs its own cancellation policy.
+
 ## Stop a run
 
 Choose a deadline for the work and a wait limit for the caller separately.

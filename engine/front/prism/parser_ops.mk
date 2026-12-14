@@ -265,7 +265,8 @@ Parser.ParseBinaryPrec(
 
     for {
         // TypeScript's `as` and `satisfies` stand at the relational level; erased, the operand stays.
-        if self.ts && RelationalPrec >= min_prec && try self.TsSkipAsOrSatisfies() {
+        lhs_pos := self.CurBody().nodes.Items()[int(lhs)].pos
+        if self.ts && RelationalPrec >= min_prec && try self.TsSkipAsOrSatisfies(lhs_pos) {
             lhs_was_unary = false
             continue
         }
@@ -661,12 +662,14 @@ Parser.ParseMemberCallSuffixes(mut self, init_base: u32, allow_calls: bool, in_o
                 }
                 vx_cap = EmptyVxCapturedTypeArgs
                 _ = try self.Advance(LexGoal.Div)
+                try self.TsRecordAnnot(TsAnnotKind.NonNullExpr, 0, pos, 0, 0)
             }
             .Lt {
                 // TypeScript's type arguments `f<T>(x)`, `f<T>`: erased, or lowered when `velox_schema_lowering` matches `schema<T>` / `route.*<Req, Res>`.
                 if !self.ts {
                     return base
                 }
+                lt_start := self.cur.start
                 if self.opts.velox_schema_lowering && allow_calls {
                     tkind := self.ClassifyVxCallTarget(base)
                     if tkind != VxCallTargetKind.None {
@@ -674,6 +677,8 @@ Parser.ParseMemberCallSuffixes(mut self, init_base: u32, allow_calls: bool, in_o
                         if !cap_res.matched {
                             return base
                         }
+                        gt_end := self.prev_tok.start +% self.prev_tok.len
+                        try self.TsRecordAnnot(TsAnnotKind.CallTypeArgs, 0, pos, lt_start, gt_end)
                         vx_cap = cap_res.captured
                         continue
                     }
@@ -681,6 +686,8 @@ Parser.ParseMemberCallSuffixes(mut self, init_base: u32, allow_calls: bool, in_o
                 if !self.TsTryTypeArgsInExpr() {
                     return base
                 }
+                gt_end := self.prev_tok.start +% self.prev_tok.len
+                try self.TsRecordAnnot(TsAnnotKind.CallTypeArgs, 0, pos, lt_start, gt_end)
             }
             .TemplateNoSub | .TemplateHead {
                 vx_cap = EmptyVxCapturedTypeArgs
@@ -762,6 +769,8 @@ Parser.ParseCallSuffix(mut self, base: u32, opt_active: bool): ParseResultError!
         !self.cur.HasNewlineBefore() && !self.TokenHasEscapeAt(base_node.pos)
     // Saves the parent's `BodyUses` before parsing call arguments, which may turn out to be an async arrow's parameters.
     parent_uses := self.CurBody().uses
+    parent_id := self.CurBody().body_id
+    annot_mark := self.ts_annots.Len()
     saved_cover := self.ts_cover_pos
     self.ts_cover_pos = NoTsCover
     mark := try self.ParseArgumentItems(is_async_head)
@@ -772,7 +781,10 @@ Parser.ParseCallSuffix(mut self, base: u32, opt_active: bool): ParseResultError!
         self.ts_cover_pos = saved_cover
         _ = try self.Advance(LexGoal.RegExp) // '=>'
         self.CurBodyMut().uses = parent_uses
-        return (node: try self.ParseArrowFromExprItems(base_node.pos, true, mark), is_arrow: true)
+        arrow := try self.ParseArrowFromExprItems(base_node.pos, true, mark)
+        arrow_id := self.CurBody().nodes.Items()[int(arrow)].a
+        self.TsAdoptArrowAnnots(annot_mark, parent_id, arrow_id, base_node.pos)
+        return (node: arrow, is_arrow: true)
     }
     if self.ts {
         try self.TsCoverEnd(saved_cover)

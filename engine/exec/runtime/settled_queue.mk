@@ -6,7 +6,7 @@
 import oct_heap.word
 
 CanQueueSettled(env: &Env, t: &Temps, cap: u64): bool {
-    return env.host_event_loop.IsNone() && env.realm.SecondaryRealmCount() == 0 &&
+    return HostAllowsFastQueue(env) && env.realm.SecondaryRealmCount() == 0 &&
         !env.pk.Has(InterruptStepBit) && word.IsObject(t.Load(&*env.vs, cap)) &&
         t.Load(&*env.vs, cap +% 1) == word.Undefined && t.Load(&*env.vs, cap +% 2) == word.Undefined
 }
@@ -14,8 +14,7 @@ CanQueueSettled(env: &Env, t: &Temps, cap: u64): bool {
 // ECMA-262 PerformPromiseThen steps 10 to 14. The state is immutable.
 QueueSettled(env: mut Env, t: &Temps, base: u64, cap: u64, state: u32): word.Value {
     h := if state == PromiseFulfilled { base +% 1 } else { base +% 2 }
-    entry := JobMeta(token: 0, kind: JobKind.Settled, handler: t.Load(&*env.vs, h), derived: t.Load(&*env.vs, cap))
-    PushJob(env, t.Load(&*env.vs, base), entry) else err {
+    PushFastJob(env, t.Load(&*env.vs, base), JobKind.Settled, t.Load(&*env.vs, h), t.Load(&*env.vs, cap)) else err {
         return Fault(env, err)
     }
     if !MarkHandled(env, TempIndex(&*env, t, base)) { return InternalIn(env) }
@@ -68,7 +67,7 @@ DispatchSettled(env: mut Env, i: int): word.Value {
 /// promise, called with one handler. All observable property reads and
 /// realm changes must go through the ordinary call. A miss never allocates.
 export TryFulfilledThen(env: mut Env, parent: word.Value, handler: word.Value): ?word.Value {
-    if env.host_event_loop.IsSome() || env.realm.SecondaryRealmCount() != 0 || env.pk.Pending() {
+    if !HostAllowsFastQueue(&*env) || env.realm.SecondaryRealmCount() != 0 || env.pk.Pending() {
         return none
     }
     bits := IntrinsicPromiseBits(&*env, parent) else { return none }
@@ -93,8 +92,7 @@ export TryFulfilledThen(env: mut Env, parent: word.Value, handler: word.Value): 
 }
 
 PushFulfilled(env: mut Env, parent: word.Value, handler: word.Value, child: word.Value, handled: bool): word.Value {
-    entry := JobMeta(token: 0, kind: JobKind.Settled, handler: handler, derived: child)
-    PushJob(env, parent, entry) else err {
+    PushFastJob(env, parent, JobKind.Settled, handler, child) else err {
         return Fault(env, err)
     }
     i := env.jobs.job_meta.Len() - 1

@@ -93,6 +93,17 @@ export RejectAbrupt(env: mut Env, t: &Temps, thrown: word.Value): word.Value {
     return t.Load(&*env.vs, CombCap)
 }
 
+// Resolves one combinator input value, bypassing Promise.resolve when constructor and input are intrinsic.
+ResolveCombinatorElement(env: mut Env, t: &Temps): word.Value {
+    c := t.Load(&*env.vs, CombC)
+    next := t.Load(&*env.vs, CombNext)
+    rfn := t.Load(&*env.vs, CombResolveFn)
+    if c == PromiseConstructorOf(&*env) && IsIntrinsicPromiseResolve(&*env, rfn) && HasIntrinsicPromiseConstructor(&*env, next) {
+        return next
+    }
+    return CallFunction(env, rfn, c, &[next])
+}
+
 // ECMA-262 27.5.4.1.2 PerformPromiseAll (sec-performpromiseall)
 // Steps 4.c to 4.o, and the allSettled, any and keyed forms' alike.
 /// One element of the combinator whose state is in `t` (CombinatorStart's), its value in temporary CombNext, at list
@@ -104,7 +115,7 @@ export CombinatorElement(env: mut Env, form: Combinator, t: &Temps, index: i32):
         return InternalIn(env)
     }
     // d. Let nextPromise be ? Call(promiseResolve, constructor, « next »).
-    np := CallFunction(env, t.Load(&*env.vs, CombResolveFn), t.Load(&*env.vs, CombC), &[t.Load(&*env.vs, CombNext)])
+    np := ResolveCombinatorElement(env, t)
     if word.IsSentinel(np) {
         return np
     }
@@ -118,7 +129,7 @@ export CombinatorElement(env: mut Env, form: Combinator, t: &Temps, index: i32):
     // m. Set remainingElementsCount.[[Value]] to remainingElementsCount.[[Value]] + 1.
     _ = CombCount(env, t.Load(&*env.vs, CombRecord), 1)
     // n. Perform ? Invoke(nextPromise, "then", « onFulfilled, onRejected »).
-    return InvokeThen(env, t, CombNext, CombOut)
+    return InvokeThenDiscard(env, t, CombNext, CombOut)
 }
 
 /// Appends key `key` (temporary CombKey of `t`) to a keyed combinator's pairs list at `index` (27.5.4 keyed forms:
@@ -148,13 +159,35 @@ export CombinatorEnd(env: mut Env, t: &Temps, form: Combinator, keyed: bool): wo
 /// with the capability's [[Resolve]] and [[Reject]]. Undefined, or a sentinel.
 export RaceElement(env: mut Env, t: &Temps): word.Value {
     // b. Let nextPromise be ? Call(promiseResolve, constructor, « next »).
-    np := CallFunction(env, t.Load(&*env.vs, CombResolveFn), t.Load(&*env.vs, CombC), &[t.Load(&*env.vs, CombNext)])
+    np := ResolveCombinatorElement(env, t)
     if word.IsSentinel(np) {
         return np
     }
     t.Store(mut *env.vs, CombNext, np)
     // c. Perform ? Invoke(nextPromise, "then", « resultCapability.[[Resolve]], resultCapability.[[Reject]] »).
-    return InvokeThen(env, t, CombNext, CombCap +% 1)
+    return InvokeThenDiscard(env, t, CombNext, CombCap +% 1)
+}
+
+/// Like `InvokeThen`, when the caller discards any derived Promise returned by `%Promise.prototype.then%`:
+/// avoids allocating an unused derived `PromiseCapability` when `v` is an unmodified intrinsic Promise.
+InvokeThenDiscard(env: mut Env, t: &Temps, v: u64, args: u64): word.Value {
+    v_val := t.Load(&*env.vs, v)
+    if HasIntrinsicPromiseConstructor(&*env, v_val) && HasPromiseSpeciesGetter(&*env) && HasIntrinsicPromiseThen(&*env) {
+        init := [
+            v_val,
+            t.Load(&*env.vs, args),
+            t.Load(&*env.vs, args +% 1),
+            word.Undefined,
+            word.Undefined,
+            word.Undefined,
+        ]
+        pt := ReserveTopWith(env, &init) else {
+            return word.Exc
+        }
+        defer Release(env, pt)
+        return PerformPromiseThen(env, &pt, 0, 3)
+    }
+    return InvokeThen(env, t, v, args)
 }
 
 /// Invoke(V, "then", « a, b ») (ECMA-262 7.3.20) with V in temporary `v` of `t` and the arguments in `args` and

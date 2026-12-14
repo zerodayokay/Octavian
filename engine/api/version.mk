@@ -3,4 +3,4 @@
 // How: The shell and documentation read this value. Packaging checks it against the tag.
 
 /// Engine version shared by the Mk API, the command line and the manual.
-export const Version: str = "0.5.1-prealpha.4"
+export const Version: str = "0.5.1-prealpha.5"

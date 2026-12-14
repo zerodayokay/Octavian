@@ -8,6 +8,8 @@ Parser.ParseParenOrArrow(mut self): ParseResultError!u32 {
     // What the parent used before the list: an arrow's parameters are parsed
     // in the parent, but what they use belongs to the arrow.
     parent_uses := self.CurBody().uses
+    parent_id := self.CurBody().body_id
+    annot_mark := self.ts_annots.Len()
     if self.cur.kind == TokenKind.RParen {
         _ = try self.Advance(LexGoal.Div)
         if self.ts {
@@ -16,7 +18,10 @@ Parser.ParseParenOrArrow(mut self): ParseResultError!u32 {
         if !self.cur.HasNewlineBefore() && self.cur.kind == TokenKind.Arrow {
             _ = try self.Advance(LexGoal.RegExp) // consume '=>'
             var no_params := ArrowParams.New(self.a)
-            return try self.ParseArrowBody(ltok.start, false, mut no_params)
+            arrow := try self.ParseArrowBody(ltok.start, false, mut no_params)
+            arrow_id := self.CurBody().nodes.Items()[int(arrow)].a
+            self.TsAdoptArrowAnnots(annot_mark, parent_id, arrow_id, ltok.start)
+            return arrow
         }
         fail ParseError(kind: ParseErrorKind.InvalidCoverGrammar, pos: ltok.start, phase: ErrorPhase.Syntax)
     }
@@ -34,7 +39,7 @@ Parser.ParseParenOrArrow(mut self): ParseResultError!u32 {
             rest_pos = i64(stok.start)
             var pat := try self.ParseAssignmentOrCover(true)
             if self.ts {
-                pat = try self.TsCoverAnnotation(pat)
+                pat = try self.TsCoverAnnotationWith(pat, TsAnnotFlagRest)
             }
             try self.ScratchPush(try self.CurBodyMut().AddNode(AstNode(kind: NodeKind.SpreadExpr, flags: 0, pos: stok.start, a: pat, b: 0)))
             // A rest element is last, with no trailing comma, arrow or not.
@@ -62,7 +67,10 @@ Parser.ParseParenOrArrow(mut self): ParseResultError!u32 {
         self.ts_cover_pos = saved_cover
         _ = try self.Advance(LexGoal.RegExp) // consume '=>'
         self.CurBodyMut().uses = parent_uses
-        return try self.ParseArrowFromExprItems(ltok.start, false, mark)
+        arrow := try self.ParseArrowFromExprItems(ltok.start, false, mark)
+        arrow_id := self.CurBody().nodes.Items()[int(arrow)].a
+        self.TsAdoptArrowAnnots(annot_mark, parent_id, arrow_id, ltok.start)
+        return arrow
     }
     if self.ts {
         try self.TsCoverEnd(saved_cover)

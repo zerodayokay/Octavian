@@ -147,6 +147,10 @@ export view struct JobQueue {
     export size_getters: ?SizeGetters
     /// Function index for the standard Promise species accessor.
     export promise_species_getter: ?u32
+    /// Function index for `%Promise.prototype.then%`.
+    export promise_then_fn: ?u32
+    /// Function index for `%Promise.resolve%`.
+    export promise_resolve_fn: ?u32
     /// Registered `CodeTable` native `fn_index` of `HostBrandSlotSet` (`0` when unset).
     brand_slot_set_fn: u32
     /// Slow-path host invocation counter for `HostBrandSlotGet` / `HostBrandSlotSet`.
@@ -159,6 +163,8 @@ export view struct JobQueue {
     export builtin_direct_calls: u64
     /// `String(int32)` calls Helios O2's dedicated leaf formatted.
     export int32_string_calls: u64
+    /// Last observed `PublicGC.ShapeSweepEpoch()` so quiescent shape sweeps invalidate cached shape IDs.
+    export seen_shape_sweep_epoch: u64
 }
 
 /// An empty queue whose lists live in `a`.
@@ -265,13 +271,34 @@ JobQueue.NewCore(a: &Arena, cache: ?mut regex.ProgramCache): JobQueue from a, ca
         view_getters: none,
         size_getters: none,
         promise_species_getter: none,
+        promise_then_fn: none,
+        promise_resolve_fn: none,
         brand_slot_set_fn: 0,
         brand_slot_slow_calls: 0,
         host_fast: List[HostFastMeta].New(a),
         host_fast_calls: 0,
         builtin_direct_calls: 0,
         int32_string_calls: 0,
+        seen_shape_sweep_epoch: 0,
     )
+}
+
+/// Invalidates every agent-local shape-keyed cache (`slack_sites`, `ray_ic`, `builtin_shapes`,
+/// `record_ctor`, and JSON shape caches) after a quiescent cluster shape sweep frees shape IDs.
+export JobQueue.ClearShapeCaches(mut self) {
+    ss := self.slack_sites.ItemsMut()
+    for i in 0..ss.Len() {
+        ss[i].valid = false
+    }
+    self.ray_ic.ClearShapeCaches()
+    self.builtin_shapes = EmptyBuiltinShapes
+    self.record_ctor = NoRecordConstructor
+    if self.json_parse_cache.initialized && self.json_parse_cache.active_parses == 0 {
+        self.json_parse_cache.ClearShapes()
+    }
+    if self.json_stringify_cache.initialized {
+        self.json_stringify_cache.ClearShapes()
+    }
 }
 
 /// Enables or disables opt-in Phase-A Velox `schema<T>()` / `route.*<Req, Res>` lowering.

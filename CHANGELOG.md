@@ -2,6 +2,35 @@
 
 All notable user-facing changes to Octavian are documented here.
 
+## 0.5.1-prealpha.5
+
+Source builds now use Mk `0.13.0` (`c20b527dbdcfff534ad53ce8b3353ee9a53fb949`). This pre-alpha adds concurrent isolated cluster execution, opt-in TypeScript annotation metadata, shape-sweep cache invalidation for long-running hosts, richer LUMA compile diagnostics, and hot-path runtime optimizations.
+
+### Before upgrading a host
+
+- **Name `diag` when you build or match a `LumaError`.** A `LumaError` now has a `diag` field as well as `kind`. Code that constructs one with `kind` alone, or destructures one by its fields, no longer compiles. Use `LumaError.Of(kind)` to construct one without a diagnostic. A `LumaError` is now 304 bytes.
+- **Pass the type dependencies to `cache.KeyOf`.** It takes a `type_deps: &prism.VxTypeDeps` argument. Pass `&prism.VxNoTypeDeps` for a compile without a type index.
+
+### Mk API and embedding
+
+- **`Engine.EnterIsolated` runs independent host jobs in parallel.** Any task borrowing `&Engine` can open, enter, and close a task-local cluster with its own arena, module loader, host hooks, and watchdog deadline while sharing the engine's cluster registry, atomic cluster ID allocator, watchdog, and JIT policy. See [jobs and deadlines](https://zerodayokay.github.io/Octavian/host#run-independent-jobs-in-parallel).
+- **Opt-in TypeScript metadata collection.** Set `ParseOptions.collect_ts_meta = true` to record type annotations, type declarations, and type-only imports on `ParseUnit.ts_meta` without affecting runtime bytecode or LUMA cache keys.
+- **Shape-sweep invalidation for persistent worker loops.** `Inside.ShapeSweepEpoch` and `SpawnAgentSession.SetActive` / `SetIdle` coordinate quiescent cluster shape sweeps with agent-local caches, invalidating Ray ICs, slack sites, prototype caches, and compiled JIT guards when shapes are reclaimed.
+- **Per-agent embedder byte buffers and fast native allocation.** Hosts can append directly into an agent's embedder buffer and initialize two-slot native instances in one allocation. `Inside.NewArrayBufferFromBytes` skips redundant zero-filling before copying caller bytes.
+
+### Compiling to LUMA
+
+- A failed compile tells you where the source is wrong. For `ParseFailed`, `err.diag` holds the message, line and column a source run's SyntaxError gives. For `CompileFailed`, it holds the code generator's message and position. `err.diag.ModuleName()` gives the source name. As in a source run, a name that is empty or holds a control character or line break shows as `<script>`. See [caches and snapshots](https://zerodayokay.github.io/Octavian/snapshots).
+- A compile against a `TypeSummaryIndex` is keyed only on the summaries its schema lowering read and the module IDs it resolved. You can give every compile one index for the whole project: adding or editing a file that a module never consulted leaves the module's bytes, and its cache entry, unchanged.
+- `TypeSummaryIndex.Freeze` makes a `FrozenTypeSummaryIndex` that compiles on many threads can share. Compile against it with `CompileToLumaWithFrozenIndex`, or build a per-compile index on top of it with `TypeSummaryIndex.Over`. Mk refuses to share the unfrozen builder between tasks.
+- A failed `schema<T>()` or route lowering points at the right place in the module being compiled. Errors inside a type argument were off by one or more characters. An error in a type loaded from another module's summary is now reported at the reference in the module being compiled that led to it.
+
+### Runtime and JIT
+
+- Helios packed-array `push` guards validate prototype setters installed inside hot loops and avoid redundant prototype walks on settled shapes.
+- JSON stringification and UTF-8 wire serialization use faster quoting, uniform-shape paths, and reduced scratch overhead.
+- Active GC caches, `BlockTable` live-start scans, and Promise/async queues reduce allocation and per-call overhead on long-running workers.
+
 ## 0.5.1-prealpha.4
 
 You can now run the standalone builds of Babel and Prettier in the shell. Pre-alpha 3 stopped when Babel looked for `console` and refused to compile the Prettier example. This release also runs the same TypeScript, Acorn and Esprima programs used in the [V8 comparison](https://zerodayokay.github.io/Octavian/benchmarks).

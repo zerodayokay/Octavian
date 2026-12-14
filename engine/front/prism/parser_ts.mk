@@ -41,7 +41,7 @@ Parser.TsTryDeclaration(mut self, tok: Token): ParseResultError!?u32 {
         return some(try self.ParseClassDecl())
     } else if self.IsContextual(tok, "declare") && self.TsDeclareStarts(next) {
         _ = try self.Advance(LexGoal.Div)
-        try self.TsSkipAmbient()
+        try self.TsSkipAmbient(tok.start)
     } else if (self.IsContextual(tok, "namespace") || self.IsContextual(tok, "module")) &&
         (next.kind == TokenKind.Ident || next.kind == TokenKind.String) {
         return some(try self.ParseTsNamespaceDecl(tok.start, NoAtom))
@@ -77,6 +77,7 @@ Parser.TsSkipTypeAliasRest(mut self): ParseResultError!void {
     if self.opts.velox_schema_lowering {
         try self.RecordVxTypeDecl(name_tok, false, decl_start, decl_end)
     }
+    try self.TsRecordDecl(TsDeclKind.TypeAlias, false, false, decl_start, decl_end, name_tok.start, name_tok.len)
     try self.ConsumeSemicolon(LexGoal.RegExp)
 }
 
@@ -96,6 +97,7 @@ Parser.TsSkipInterfaceRest(mut self): ParseResultError!void {
     if self.opts.velox_schema_lowering {
         try self.RecordVxTypeDecl(name_tok, true, decl_start, decl_end)
     }
+    try self.TsRecordDecl(TsDeclKind.Interface, false, false, decl_start, decl_end, name_tok.start, name_tok.len)
 }
 
 // `A<T>, B.C, ...`: an `extends` list of an interface, an `implements` list of a class.
@@ -122,38 +124,53 @@ Parser.TsDeclareStarts(&self, next: Token): bool {
 
 // An ambient declaration after `declare`: it describes what exists elsewhere, so nothing of it
 // runs; bodies (a class's, an enum's, a namespace's) are skipped as balanced runs.
-Parser.TsSkipAmbient(mut self): ParseResultError!void {
+Parser.TsSkipAmbient(mut self, decl_start: u32): ParseResultError!void {
     match self.cur.kind {
         .KwVar | .KwConst | .Ident {
             if self.cur.kind == TokenKind.KwConst && self.PeekToken().kind == TokenKind.KwEnum {
                 _ = try self.Advance(LexGoal.Div) // 'const'
                 try self.TsSkipNamedBody()
+                end := self.prev_tok.start +% self.prev_tok.len
+                try self.TsRecordDecl(TsDeclKind.AmbientEnum, false, false, decl_start, end, 0, 0)
                 return
             }
             if self.cur.kind == TokenKind.Ident && !self.IsContextual(self.cur, "let") {
-                try self.TsSkipAmbientWord()
+                try self.TsSkipAmbientWord(decl_start)
                 return
             }
             _ = try self.Advance(LexGoal.Div) // 'var', 'let', 'const'
             try self.TsSkipAmbientDeclarators()
+            end := self.prev_tok.start +% self.prev_tok.len
+            try self.TsRecordDecl(TsDeclKind.AmbientVar, false, false, decl_start, end, 0, 0)
         }
         .KwFunction {
             _ = try self.Advance(LexGoal.Div)
             if self.cur.kind == TokenKind.Star {
                 _ = try self.Advance(LexGoal.Div)
             }
-            _ = try self.Expect(TokenKind.Ident, LexGoal.Div)
+            name_tok := try self.Expect(TokenKind.Ident, LexGoal.Div)
             try self.TsSkipSignatureRest()
+            end := self.prev_tok.start +% self.prev_tok.len
+            try self.TsRecordDecl(TsDeclKind.AmbientFn, false, false, decl_start, end, name_tok.start, name_tok.len)
             try self.ConsumeSemicolon(LexGoal.RegExp)
         }
-        .KwClass | .KwEnum { try self.TsSkipNamedBody() }
+        .KwClass {
+            try self.TsSkipNamedBody()
+            end := self.prev_tok.start +% self.prev_tok.len
+            try self.TsRecordDecl(TsDeclKind.AmbientClass, false, false, decl_start, end, 0, 0)
+        }
+        .KwEnum {
+            try self.TsSkipNamedBody()
+            end := self.prev_tok.start +% self.prev_tok.len
+            try self.TsRecordDecl(TsDeclKind.AmbientEnum, false, false, decl_start, end, 0, 0)
+        }
         _ { fail ParseError(kind: ParseErrorKind.UnexpectedToken, pos: self.cur.start, phase: ErrorPhase.Syntax) }
     }
 }
 
 // `declare abstract class`, `declare namespace`, `declare module`, `declare global`, `declare type`,
 // `declare interface`.
-Parser.TsSkipAmbientWord(mut self): ParseResultError!void {
+Parser.TsSkipAmbientWord(mut self, decl_start: u32): ParseResultError!void {
     if self.IsContextual(self.cur, "type") {
         _ = try self.Advance(LexGoal.Div)
         try self.TsSkipTypeAliasRest()
@@ -164,10 +181,18 @@ Parser.TsSkipAmbientWord(mut self): ParseResultError!void {
         try self.TsSkipInterfaceRest()
         return
     }
+    var kind := TsDeclKind.AmbientNamespace
     if self.IsContextual(self.cur, "abstract") {
+        kind = TsDeclKind.AmbientClass
         _ = try self.Advance(LexGoal.Div)
+    } else if self.IsContextual(self.cur, "module") {
+        kind = TsDeclKind.AmbientModule
+    } else if self.IsContextual(self.cur, "global") {
+        kind = TsDeclKind.AmbientGlobal
     }
     try self.TsSkipNamedBody()
+    end := self.prev_tok.start +% self.prev_tok.len
+    try self.TsRecordDecl(kind, false, false, decl_start, end, 0, 0)
 }
 
 // A keyword, a dotted name or a string, then up to and through a balanced `{ ... }` (or `;` for a
@@ -237,11 +262,15 @@ Parser.TsSkipAmbientDeclarators(mut self): ParseResultError!void {
 Parser.TsDropBody(mut self, new_id: u32) {
     parent := self.bodies.At(int(new_id)).parent_body_id
     jsx_mark := self.bodies.At(int(new_id)).saved_jsx
+    ts_annots_mark := self.bodies.At(int(new_id)).saved_ts_annots
+    ts_decls_mark := self.bodies.At(int(new_id)).saved_ts_decls
     for self.bodies.Len() > int(new_id) {
         _ = self.bodies.Pop()
     }
     self.cur_body_idx = int(parent)
     self.RewindJsxDeferred(jsx_mark)
+    self.ts_annots.Truncate(ts_annots_mark)
+    self.ts_decls.Truncate(ts_decls_mark)
 }
 
 // Whether the function begun as `new_id`, its parameters and return type parsed, is a signature
@@ -256,27 +285,48 @@ Parser.TsSignatureOnly(mut self, new_id: u32): ParseResultError!bool {
 }
 
 // After a function's parameter list: `: ReturnType`.
-Parser.TsSkipReturnAnnotation(mut self): ParseResultError!void {
+Parser.TsSkipReturnAnnotation(mut self, owner_pos: u32): ParseResultError!void {
     if self.cur.kind == TokenKind.Colon {
         _ = try self.Advance(LexGoal.Div)
+        ts := self.cur.start
         try self.TsSkipReturnType()
+        te := self.prev_tok.start +% self.prev_tok.len
+        try self.TsRecordAnnot(TsAnnotKind.ReturnType, 0, owner_pos, ts, te)
     }
 }
 
 // A binding's `!` (definite assignment, on its line) and `: Type`, in a declarator or a field.
-Parser.TsSkipBindingSuffix(mut self): ParseResultError!void {
+Parser.TsSkipBindingSuffix(mut self, owner_pos: u32): ParseResultError!void {
+    var flags: u16 = 0
     if self.cur.kind == TokenKind.Bang && !self.cur.HasNewlineBefore() {
+        flags = TsAnnotFlagDefinite
         _ = try self.Advance(LexGoal.Div)
     }
-    try self.TsSkipAnnotation()
+    if self.cur.kind == TokenKind.Colon {
+        _ = try self.Advance(LexGoal.Div)
+        ts := self.cur.start
+        try self.TsSkipType()
+        te := self.prev_tok.start +% self.prev_tok.len
+        try self.TsRecordAnnot(TsAnnotKind.VarBinding, flags, owner_pos, ts, te)
+    }
 }
 
 // A formal parameter's `?` and `: Type`, after its name or pattern.
-Parser.TsSkipParamSuffix(mut self): ParseResultError!void {
+Parser.TsSkipParamSuffix(mut self, owner_pos: u32): ParseResultError!void {
+    var flags: u16 = 0
     if self.cur.kind == TokenKind.Question {
+        flags = TsAnnotFlagOptional
         _ = try self.Advance(LexGoal.Div)
     }
-    try self.TsSkipAnnotation()
+    if self.cur.kind == TokenKind.Colon {
+        _ = try self.Advance(LexGoal.Div)
+        ts := self.cur.start
+        try self.TsSkipType()
+        te := self.prev_tok.start +% self.prev_tok.len
+        try self.TsRecordAnnot(TsAnnotKind.Param, flags, owner_pos, ts, te)
+    } else if flags != 0 {
+        try self.TsRecordAnnot(TsAnnotKind.Param, flags, owner_pos, 0, 0)
+    }
 }
 
 // A leading `this: Type` parameter (it types `this` and is no parameter at run time), with its comma.
@@ -295,16 +345,24 @@ Parser.TsSkipThisParam(mut self): ParseResultError!void {
 
 // `as Type`, `as const` or `satisfies Type` after the operand `lhs`, at the relational level and on
 // the operand's line: erased, the operand stands. False when `self.cur` is neither word.
-Parser.TsSkipAsOrSatisfies(mut self): ParseResultError!bool {
-    if self.cur.kind != TokenKind.Ident || self.cur.HasNewlineBefore() ||
-        !(self.IsContextual(self.cur, "as") || self.IsContextual(self.cur, "satisfies")) {
+Parser.TsSkipAsOrSatisfies(mut self, lhs_pos: u32): ParseResultError!bool {
+    if self.cur.kind != TokenKind.Ident || self.cur.HasNewlineBefore() {
+        return false
+    }
+    is_as := self.IsContextual(self.cur, "as")
+    if !is_as && !self.IsContextual(self.cur, "satisfies") {
         return false
     }
     _ = try self.Advance(LexGoal.Div)
     if self.cur.kind == TokenKind.KwConst {
         _ = try self.Advance(LexGoal.Div)
+        try self.TsRecordAnnot(TsAnnotKind.AsExpr, TsAnnotFlagAsConst, lhs_pos, 0, 0)
     } else {
+        ts := self.cur.start
         try self.TsSkipType()
+        te := self.prev_tok.start +% self.prev_tok.len
+        ak := if is_as { TsAnnotKind.AsExpr } else { TsAnnotKind.SatisfiesExpr }
+        try self.TsRecordAnnot(ak, 0, lhs_pos, ts, te)
     }
     return true
 }
@@ -363,20 +421,35 @@ Parser.TsCanFollowTypeArgs(&self): bool {
 // `.ts` reads `<Type> UnaryExpression`, a type assertion erased to its operand; `.tsx` reads JSX.
 Parser.TsParseAngleExpr(mut self): ParseResultError!u32 {
     m := self.Mark()
+    tp_mark := self.ts_annots.Len()
+    parent_id := self.CurBody().body_id
     if self.TsGenericArrowHead() {
-        return try self.ParseParenOrArrow()
+        expr := try self.ParseParenOrArrow()
+        if self.opts.collect_ts_meta {
+            en := self.CurBody().nodes.Items()[int(expr)]
+            if en.kind == NodeKind.ArrowExpr {
+                head_pos := self.bodies.At(int(en.a)).start_pos
+                self.TsAdoptArrowAnnots(tp_mark, parent_id, en.a, head_pos)
+            }
+        }
+        return expr
     }
     self.Rewind(m)
     if self.tsx {
         return try self.ParseJsxExpr()
     }
     _ = try self.Advance(LexGoal.Div) // '<'
+    ts := self.cur.start
     try self.TsSkipType()
+    te := self.prev_tok.start +% self.prev_tok.len
     if self.cur.kind != TokenKind.Gt {
         fail ParseError(kind: ParseErrorKind.UnexpectedToken, pos: self.cur.start, phase: ErrorPhase.Syntax)
     }
     _ = try self.Advance(LexGoal.RegExp)
-    return (try self.ParseUnaryExpr()).node
+    operand := (try self.ParseUnaryExpr()).node
+    op_pos := self.CurBody().nodes.Items()[int(operand)].pos
+    try self.TsRecordAnnot(TsAnnotKind.AsExpr, 0, op_pos, ts, te)
+    return operand
 }
 
 // Skips `<T, ...>` when it is a type parameter list followed by `(`; in `.tsx` the list must be
@@ -396,10 +469,16 @@ Parser.TsGenericArrowHead(mut self): bool {
             return false
         }
     }
+    lt_start := self.cur.start
     _ = self.TsSkipTypeParams() else {
         return false
     }
-    return self.cur.kind == TokenKind.LParen
+    if self.cur.kind != TokenKind.LParen {
+        return false
+    }
+    gt_end := self.prev_tok.start +% self.prev_tok.len
+    _ = self.TsRecordAnnot(TsAnnotKind.TypeParams, 0, lt_start, lt_start, gt_end) else {}
+    return true
 }
 
 // An item of a parenthesized list that may be an arrow's parameter: `name?`, `item: Type` and
@@ -410,20 +489,31 @@ Parser.TsCoverItem(mut self): ParseResultError!u32 {
         self.TsNoteCover(self.cur.start)
         item := try self.ParsePrimaryExpr()
         _ = try self.Advance(LexGoal.Div) // '?'
-        return try self.TsCoverAnnotation(item)
+        return try self.TsCoverAnnotationWith(item, TsAnnotFlagOptional)
     }
     item := try self.ParseAssignmentOrCover(true)
-    return try self.TsCoverAnnotation(item)
+    return try self.TsCoverAnnotationWith(item, 0)
 }
 
 // `: Type` and a default after a cover item.
 Parser.TsCoverAnnotation(mut self, item: u32): ParseResultError!u32 {
+    return try self.TsCoverAnnotationWith(item, 0)
+}
+
+Parser.TsCoverAnnotationWith(mut self, item: u32, flags: u16): ParseResultError!u32 {
+    item_pos := self.CurBody().nodes.Items()[int(item)].pos
     if self.cur.kind != TokenKind.Colon {
+        if flags != 0 {
+            try self.TsRecordAnnot(TsAnnotKind.Param, flags, item_pos, 0, 0)
+        }
         return item
     }
     self.TsNoteCover(self.cur.start)
     _ = try self.Advance(LexGoal.Div)
+    ts := self.cur.start
     try self.TsSkipType()
+    te := self.prev_tok.start +% self.prev_tok.len
+    try self.TsRecordAnnot(TsAnnotKind.Param, flags, item_pos, ts, te)
     if self.cur.kind == TokenKind.Eq {
         return try self.ParseAssignmentRest(item, true)
     }
@@ -470,11 +560,14 @@ Parser.TsArrowReturnType(mut self): bool {
         self.Rewind(m)
         return false
     }
+    ts := self.cur.start
     _ = self.TsSkipReturnType() else {
         self.Rewind(m)
         return false
     }
+    te := self.prev_tok.start +% self.prev_tok.len
     if self.cur.kind == TokenKind.Arrow && !self.cur.HasNewlineBefore() {
+        _ = self.TsRecordAnnot(TsAnnotKind.ReturnType, 0, 0, ts, te) else {}
         return true
     }
     self.Rewind(m)
@@ -493,13 +586,21 @@ Parser.TsCoverEnd(mut self, saved: u32): ParseError!void {
 
 // A class heritage's type arguments (`extends B<T>`: always type arguments here, as tsc's
 // parseExpressionWithTypeArguments reads them) and its `implements` list.
-Parser.TsSkipHeritageRest(mut self): ParseResultError!void {
+Parser.TsSkipHeritageRest(mut self, cls_pos: u32): ParseResultError!void {
+    hs := self.cur.start
+    var had_any := false
     if self.cur.kind == TokenKind.Lt {
+        had_any = true
         try self.TsSkipTypeArgs()
     }
     if self.IsContextual(self.cur, "implements") {
+        had_any = true
         _ = try self.Advance(LexGoal.Div)
         try self.TsSkipTypeReferenceList()
+    }
+    if had_any {
+        he := self.prev_tok.start +% self.prev_tok.len
+        try self.TsRecordAnnot(TsAnnotKind.ClassHeritage, 0, cls_pos, hs, he)
     }
 }
 
@@ -534,7 +635,7 @@ Parser.TsSkipClassIndexSignature(mut self): ParseResultError!bool {
 // After `import`: `import type ...` is type-only and erased whole (verbatimModuleSyntax: only a
 // `type`-marked import is elided, never elided solely by use). `import type from "m"` imports a
 // default named `type`. True when erased.
-Parser.TsTypeOnlyImport(mut self): ParseResultError!bool {
+Parser.TsTypeOnlyImport(mut self, stmt_pos: u32): ParseResultError!bool {
     if !self.IsContextual(self.cur, "type") {
         return false
     }
@@ -552,14 +653,15 @@ Parser.TsTypeOnlyImport(mut self): ParseResultError!bool {
     if self.opts.velox_schema_lowering {
         try self.TsParseVxTypeOnlyImportClause()
     } else {
-        try self.TsSkipTypeOnlyClause()
+        try self.TsSkipTypeOnlyClause(false, stmt_pos)
     }
     return true
 }
 
 // The rest of `import type` or `export type`: a clause, then `from "m"` and its attributes when
 // present, then the statement's end. Also handles `import type x = require("m") | A.B`.
-Parser.TsSkipTypeOnlyClause(mut self): ParseResultError!void {
+Parser.TsSkipTypeOnlyClause(mut self, is_export: bool, stmt_pos: u32): ParseResultError!void {
+    clause_start := self.cur.start
     if self.cur.kind == TokenKind.Ident {
         _ = try self.Advance(LexGoal.Div)
         if self.cur.kind == TokenKind.Eq {
@@ -574,6 +676,8 @@ Parser.TsSkipTypeOnlyClause(mut self): ParseResultError!void {
                     try self.TsSkipIdentifierName()
                 }
             }
+            clause_end := self.prev_tok.start +% self.prev_tok.len
+            try self.TsRecordImport(true, is_export, stmt_pos, 0, 0, clause_start, clause_end)
             try self.ConsumeSemicolon(LexGoal.RegExp)
             return
         }
@@ -590,20 +694,26 @@ Parser.TsSkipTypeOnlyClause(mut self): ParseResultError!void {
             try self.TsSkipIdentifierName()
         }
     }
+    clause_end := self.prev_tok.start +% self.prev_tok.len
+    var spec_start: u32 = 0
+    var spec_end: u32 = 0
     if self.IsContextual(self.cur, "from") {
         _ = try self.Advance(LexGoal.Div)
-        _ = try self.Expect(TokenKind.String, LexGoal.Div)
+        stok := try self.Expect(TokenKind.String, LexGoal.Div)
+        spec_start = stok.start
+        spec_end = stok.start +% stok.len
         if self.cur.kind == TokenKind.KwWith {
             _ = try self.Advance(LexGoal.Div)
             try self.TsSkipBalanced()
         }
     }
+    try self.TsRecordImport(true, is_export, stmt_pos, spec_start, spec_end, clause_start, clause_end)
     try self.ConsumeSemicolon(LexGoal.RegExp)
 }
 
 // After `export`: `export type { ... }`, `export type * from`, and `export as namespace N;`
 // are type-only and erased. True when erased.
-Parser.TsExportFormErased(mut self): ParseResultError!bool {
+Parser.TsExportFormErased(mut self, stmt_pos: u32): ParseResultError!bool {
     if self.IsContextual(self.cur, "type") {
         k := self.PeekToken().kind
         if k == TokenKind.LBrace || k == TokenKind.Star {
@@ -611,7 +721,7 @@ Parser.TsExportFormErased(mut self): ParseResultError!bool {
             if self.opts.velox_schema_lowering {
                 try self.TsParseVxTypeOnlyExportClause()
             } else {
-                try self.TsSkipTypeOnlyClause()
+                try self.TsSkipTypeOnlyClause(true, stmt_pos)
             }
             return true
         }

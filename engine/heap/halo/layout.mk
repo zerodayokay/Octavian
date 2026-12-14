@@ -144,6 +144,29 @@ TypedPlan(r: &trusted.CellReader, idx: u32, limit: u32, t: &trusted.InstanceType
     ))
 }
 
+/// True when this cell has zero strong reference fields and is not a weak reference/collection/table cell,
+/// allowing `Marker.Trace` to skip full-cell `Resize` and `TraceCellWith` dispatch (e.g., `LayoutInt32Store`, flat strings).
+export CellPlan.IsPointerFree(&self): bool {
+    if self.filler || self.word1_refs || self.slots != 0 {
+        return false
+    }
+    if self.instance_type == WeakRefType || self.instance_type == WeakMapType ||
+        self.instance_type == WeakSetType || self.instance_type == FinalizationRegistryType ||
+        u32(self.instance_type) == AnyStoreLayout {
+        return false
+    }
+    k := self.var_kind
+    if k == trusted.VarRef32 || k == trusted.VarCaptures || k == trusted.VarSlots || k == trusted.VarElements {
+        return false
+    }
+    for i in 0..Cast[int](self.fixed) {
+        if self.kinds[i] != trusted.FieldKindRaw {
+            return false
+        }
+    }
+    return true
+}
+
 /// Hands `v` the offset of every traced field of the cell in bytes `[from, to)`, in address order: word 1's `ref32`
 /// halves, the fixed words by kind, the variable part by kind, and the inline slots. A carded store's dirty
 /// lines (BR6) pass their range; a whole cell passes `[0, bytes)`.

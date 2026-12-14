@@ -69,6 +69,34 @@ OrBitmapWordIn(
     return true
 }
 
+const BlockChunkShift: u32 = 7
+const BitmapWordShift: u32 = 6
+const BitmapBitMask: u32 = 63
+const BitmapWordBytes: u64 = 8
+
+HasStartBitForBlockIn(
+    chunk_sides: &vm.TrustedTable[ChunkSideMeta],
+    cage_idx: u32,
+    block_idx: u32,
+): bool {
+    entry := chunk_sides.ExactEntryAddr(block_idx >> BlockChunkShift) else {
+        return false
+    }
+    // relaxed; EnsureChunkMetaIn sets bitmaps_base before any block of the chunk is placed
+    bitmaps_base := RawAtomicU64(entry).Load(atomic.Relaxed)
+    if bitmaps_base == 0 {
+        return false
+    }
+    in_chunk := u64(block_idx & (BlocksPerChunk -% 1))
+    base := bitmaps_base +% (in_chunk *% BlockSideMetaBytes)
+    gran := cage_idx & (GranulesPerBlock -% 1)
+    word_idx := u64(gran >> BitmapWordShift)
+    bit_mask := u64(1) << (gran & BitmapBitMask)
+    addr := base +% OffSideStartBitmap +% (word_idx *% BitmapWordBytes)
+    // acquire; pairs with release FetchOr in OrBitmapWordIn across agents/collector (IM4)
+    return (RawAtomicU64(addr).Load(atomic.Acquire) & bit_mask) != 0
+}
+
 HasStartBitIn(
     descs: &vm.TrustedTable[BlockDesc],
     chunk_sides: &vm.TrustedTable[ChunkSideMeta],

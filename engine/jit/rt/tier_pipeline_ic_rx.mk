@@ -535,6 +535,7 @@ export BuildTierHooks(
         worker_step_fn: worker_step_fn,
         snapshot_native_roots_fn: runtime.NoOpSnapshotNativeRoots,
         writeback_native_roots_fn: runtime.NoOpWriteBackNativeRoots,
+        on_shape_sweep_fn: none,
     )
 }
 
@@ -569,6 +570,7 @@ export BuildTierHooksFull(
         worker_step_fn: worker_step_fn,
         snapshot_native_roots_fn: snapshot_native_roots_fn,
         writeback_native_roots_fn: writeback_native_roots_fn,
+        on_shape_sweep_fn: none,
     )
 }
 
