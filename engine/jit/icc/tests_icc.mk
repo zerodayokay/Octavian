@@ -138,6 +138,14 @@ InsnModifiesPinnedReg(line: str): bool {
     return false
 }
 
+IccHasObjdump(sys: &System): bool {
+    probe: [1]u8 = [0xC3]
+    out := masm_x64.Disassemble(sys, &probe, false) else {
+        return false
+    }
+    return out.found
+}
+
 VerifyTemplateObjdump(sys: &System, tmpl: &CompiledTemplate): List[str] from sys {
     bytes := tmpl.Bytes()
     if tmpl.code_len <= 0 || tmpl.code_len > bytes.Len() {
@@ -199,8 +207,10 @@ CompileFromOps(a: &Arena, kind: u8, case_id: u16, param_count: u8, ops: []StubOp
 
 test "icc llvm-objdump decode across all StubKind templates on Win64 and SysV" (sys: &System) {
     a := sys.arena
-    mk_llvm := sys.Env("MK_LLVM") else { "" }
-    Assert(mk_llvm.Len() > 0 || !masm_x64.ObjdumpRequired(sys))
+    if !IccHasObjdump(sys) {
+        Assert(!masm_x64.ObjdumpRequired(sys))
+        return
+    }
     abis := [IcAbi.Win64, IcAbi.SysV]
 
     for abi in abis {
@@ -408,6 +418,10 @@ test "icc llvm-objdump decode across all StubKind templates on Win64 and SysV" (
 
 test "icc BrandSlot L-328 templates decode GuardBrandRange + LoadMember and barriered StoreMember" (sys: &System) {
     a := sys.arena
+    has_objdump := IccHasObjdump(sys)
+    if !has_objdump {
+        Assert(!masm_x64.ObjdumpRequired(sys))
+    }
     for abi in [IcAbi.Win64, IcAbi.SysV] {
         brand_get := [
             Op1(sem.StepOp.GuardObject, 0, OperandArg(0)),
@@ -418,9 +432,13 @@ test "icc BrandSlot L-328 templates decode GuardBrandRange + LoadMember and barr
             Op1(sem.StepOp.ReturnVal, NoStubReg, RegArg(2)),
         ]
         tg := CompileFromOps(a, ic.StubKindGet, 10, 4, &brand_get, abi).Must()
-        ins_g := VerifyTemplateObjdump(sys, &tg)
-        // Verify 16-bit instance_type zero-extension (`movzx`) and inclusive range check (`jb` / `ja`) + `ret`.
-        Assert(ins_g.Len() > 0 && AnyInsnContains(&ins_g, "movzx") && AnyInsnContains(&ins_g, "jb") && AnyInsnContains(&ins_g, "ja") && AnyInsnContains(&ins_g, "ret"))
+        if has_objdump {
+            ins_g := VerifyTemplateObjdump(sys, &tg)
+            // Verify 16-bit instance_type zero-extension (`movzx`) and inclusive range check (`jb` / `ja`) + `ret`.
+            Assert(ins_g.Len() > 0 && AnyInsnContains(&ins_g, "movzx") && AnyInsnContains(&ins_g, "jb") && AnyInsnContains(&ins_g, "ja") && AnyInsnContains(&ins_g, "ret"))
+        } else {
+            Assert(tg.code_len > 0)
+        }
 
         brand_set := [
             Op1(sem.StepOp.GuardObject, 0, OperandArg(0)),
@@ -431,9 +449,13 @@ test "icc BrandSlot L-328 templates decode GuardBrandRange + LoadMember and barr
             Op1(sem.StepOp.ReturnVal, NoStubReg, RegArg(2)),
         ]
         ts := CompileFromOps(a, ic.StubKindSet, 11, 4, &brand_set, abi).Must()
-        ins_s := VerifyTemplateObjdump(sys, &ts)
-        // StoreMember includes non-calling SATB barrier check (`test byte ptr [r15 + 0x60]` + `r14`).
-        Assert(ins_s.Len() > 0 && AnyInsnContains(&ins_s, "movzx") && AnyInsnContains(&ins_s, "test") && AnyInsnContains(&ins_s, "ret"))
+        if has_objdump {
+            ins_s := VerifyTemplateObjdump(sys, &ts)
+            // StoreMember includes non-calling SATB barrier check (`test byte ptr [r15 + 0x60]` + `r14`).
+            Assert(ins_s.Len() > 0 && AnyInsnContains(&ins_s, "movzx") && AnyInsnContains(&ins_s, "test") && AnyInsnContains(&ins_s, "ret"))
+        } else {
+            Assert(ts.code_len > 0)
+        }
     }
 }
 
@@ -494,9 +516,12 @@ test "icc patchable miss-chain linking, RelocateTemplate, and table-chain Abs64C
 
     // Verify re-patched tail stub still decodes cleanly with llvm-objdump.
     tail_dis := masm_x64.Disassemble(sys, chunk.Items()[Cast[int](off2)..Cast[int](off2) + t2.code_len], false).Must()
-    Assert(tail_dis.found)
-    tail_ins := masm_x64.Instructions(a, tail_dis.text).Must()
-    Assert(tail_ins.Len() > 0 && AnyInsnContains(&tail_ins, "jmp"))
+    if tail_dis.found {
+        tail_ins := masm_x64.Instructions(a, tail_dis.text).Must()
+        Assert(tail_ins.Len() > 0 && AnyInsnContains(&tail_ins, "jmp"))
+    } else {
+        Assert(!masm_x64.ObjdumpRequired(sys))
+    }
 
     // Test RelocateTemplate with chain_via_table enabled (Abs64Cluster + SharedStub relocs).
     chain_targets := IcTargets(
@@ -508,8 +533,12 @@ test "icc patchable miss-chain linking, RelocateTemplate, and table-chain Abs64C
         stub_table_mask: DefaultStubTableMask,
     )
     t_tbl := CompileStubOps(a, ic.StubKindGet, 0, 2, &ops, IcAbi.SysV, &chain_targets).Must()
-    ins_tbl := VerifyTemplateObjdump(sys, &t_tbl)
-    Assert(ins_tbl.Len() > 0 && t_tbl.Relocs().Len() >= 2)
+    if tail_dis.found {
+        ins_tbl := VerifyTemplateObjdump(sys, &t_tbl)
+        Assert(ins_tbl.Len() > 0 && t_tbl.Relocs().Len() >= 2)
+    } else {
+        Assert(t_tbl.code_len > 0 && t_tbl.Relocs().Len() >= 2)
+    }
 
     var reloc_buf := List[u8].New(a)
     for _ in 0..t_tbl.Bytes().Len() {

@@ -111,6 +111,19 @@ O12bHasMnemonic(sys: &System, bytes: []u8, want: str): bool {
     return false
 }
 
+O12bLacksMnemonic(sys: &System, bytes: []u8, unwanted: str): bool {
+    listing := IselTDisasm(sys, bytes)
+    if !listing.found {
+        return true
+    }
+    for line in listing.lines.Items() {
+        if line.Has(unwanted) {
+            return false
+        }
+    }
+    return true
+}
+
 // Kernels 1 & 2: arith-int + SwitchInt + Float64 + 3-target poly inlining + CallFast + recursive fib.
 test "O12B x64 kernels 1-2: arith-int, SwitchInt, Float64, poly inline, CallFast, and fib compile with 0 IselUnsupported" (sys: &System) {
     var arena := try Arena.New(sys.heap)
@@ -775,7 +788,7 @@ test "O12B review [B-1]-[B-7]: SSE2 float alignment, StringCodeUnit 64b, Int32Di
     art_sse2 := try CompileGraphPipelineWithSpectre(a, mut gv2, &ledger, O12bOpts(helios.PipelineMode.O2, cpu.FeatureSet.Baseline, 44, false))
     try PipeVerifyArtifact(sys, a, &art_sse2, false)
     Assert(O12bHasMnemonic(sys, art_sse2.Text(), "packssdw"))
-    Assert(!O12bHasMnemonic(sys, art_sse2.Text(), "packusdw"))
+    Assert(O12bLacksMnemonic(sys, art_sse2.Text(), "packusdw"))
 
     // 5. SharedStruct `Op.Atomic` `.Store` & `.CompareExchange` emit `xchgq`, `cmpxchgq`, and SATB check.
     var gat := helios_ir.Graph.New(a)

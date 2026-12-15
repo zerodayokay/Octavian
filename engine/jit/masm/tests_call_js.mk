@@ -411,27 +411,30 @@ test "L6-15 masm 3.8 L-248: agent-local overlay hits when nonzero, falls back on
     try Fin(mut g)
     g_code := Code(&g)
     g_listing := try CallListing(sys, g_code, g_from, g_to)
-    g_lines := g_listing.Must()
-    // Bounded overlay dispatch replaces 1 instruction (`call [r8+8]`, 4B) with 11 instructions (34B):
-    // delta = +10 instructions (+30 bytes).
-    var found_overlay := false
-    for i in 0..(g_lines.Items().Len() - 10) {
-        if g_lines[i] == "mov\trcx, qword ptr [r15 + 0x40]" &&
-            g_lines[i + 1] == "test\trcx, rcx" &&
-            g_lines[i + 2].StartsWith("je\t") &&
-            g_lines[i + 3] == "cmp\teax, dword ptr [rcx - 0x40]" &&
-            g_lines[i + 4].StartsWith("jae\t") &&
-            g_lines[i + 5] == "shl\trax, 0x4" &&
-            g_lines[i + 6] == "mov\trcx, qword ptr [rcx + rax + 0x8]" &&
-            g_lines[i + 7] == "test\trcx, rcx" &&
-            g_lines[i + 8].StartsWith("jne\t") &&
-            g_lines[i + 9] == "mov\trcx, qword ptr [r8 + 0x8]" &&
-            g_lines[i + 10] == "call\trcx" {
-            found_overlay = true
-            break
+    if g_lines := g_listing {
+        // Bounded overlay dispatch replaces 1 instruction (`call [r8+8]`, 4B) with 11 instructions (34B):
+        // delta = +10 instructions (+30 bytes).
+        var found_overlay := false
+        for i in 0..(g_lines.Items().Len() - 10) {
+            if g_lines[i] == "mov\trcx, qword ptr [r15 + 0x40]" &&
+                g_lines[i + 1] == "test\trcx, rcx" &&
+                g_lines[i + 2].StartsWith("je\t") &&
+                g_lines[i + 3] == "cmp\teax, dword ptr [rcx - 0x40]" &&
+                g_lines[i + 4].StartsWith("jae\t") &&
+                g_lines[i + 5] == "shl\trax, 0x4" &&
+                g_lines[i + 6] == "mov\trcx, qword ptr [rcx + rax + 0x8]" &&
+                g_lines[i + 7] == "test\trcx, rcx" &&
+                g_lines[i + 8].StartsWith("jne\t") &&
+                g_lines[i + 9] == "mov\trcx, qword ptr [r8 + 0x8]" &&
+                g_lines[i + 10] == "call\trcx" {
+                found_overlay = true
+                break
+            }
         }
+        Assert(found_overlay)
+    } else {
+        Assert(!masm_x64.ObjdumpRequired(sys))
     }
-    Assert(found_overlay)
     _ = g_ret
 
     // 2. Emulator verification of overlay hit vs fallback (0, null tier_budget, fn_index >= committed) in Glint & Helios.

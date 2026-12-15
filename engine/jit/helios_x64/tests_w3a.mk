@@ -54,7 +54,7 @@ test "W3A x64 imul 3/5/9 -> lea: unchecked Int32Mul by 3, 5, 9 lowers to lea wit
         art := try CompileGraphPipeline(a, mut g, &empty, opts)
         Assert(art.code_len > 0)
         Assert(O12bHasMnemonic(sys, art.Text(), "lea"))
-        Assert(!O12bHasMnemonic(sys, art.Text(), "imul"))
+        Assert(O12bLacksMnemonic(sys, art.Text(), "imul"))
     }
 }
 
@@ -121,7 +121,7 @@ test "W3A x64 LoadPropPoly & LoadPropMega: inline compare-and-load without cmove
     opts := O12bOpts(helios.PipelineMode.O2, cpu.FeatureSet.Baseline, 1, false).base
     art_poly := try CompileGraphPipeline(a, mut g_poly, &empty, opts)
     Assert(art_poly.code_len > 0)
-    Assert(!O12bHasMnemonic(sys, art_poly.Text(), "cmove"))
+    Assert(O12bLacksMnemonic(sys, art_poly.Text(), "cmove"))
     Assert(O12bHasMnemonic(sys, art_poly.Text(), "cmp"))
     Assert(O12bHasMnemonic(sys, art_poly.Text(), "je"))
 
