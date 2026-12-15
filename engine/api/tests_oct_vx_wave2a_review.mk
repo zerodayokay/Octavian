@@ -145,8 +145,10 @@ test "Micro cage rejects >= 2 GiB offsets and live Helios uses MicroDataMask" (s
     Assert(st.ctx.cage_reject_at_end && st.ctx.cage_reject_past)
     Assert(st.ctx.reader_reject_at_end && st.ctx.place_reject_at_end)
     Assert(st.ctx.helios_sum == RevExpectedSabSum)
-    Assert(st.ctx.helios_fns > 0)
-    Assert(st.ctx.helios_data_mask == vm.MicroDataMask)
+    if rt.IsJsJitSupported() {
+        Assert(st.ctx.helios_fns > 0)
+        Assert(st.ctx.helios_data_mask == vm.MicroDataMask)
+    }
 }
 
 // ---------------------------------------------------------------------------

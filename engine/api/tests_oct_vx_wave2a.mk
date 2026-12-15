@@ -564,10 +564,14 @@ const Vx09LockdownRedosJs: str = """
 """
 
 Vx09JitBody(w: mut Inside, st: mut Vx09State) {
-    // Warm up the RegExp engine with a tiny non-ReDoS call so we time pure ReDoS abort latency.
-    _ = w.Eval("warmup.js", "/(a+)+$/.test('aa');") else { return }
+    // On targets with Regex JIT, /(a+)+$/ compiles to the backtracking JIT and hits regex_step_limit.
+    // On interpreter-only targets (e.g., ARM64), /(a+)+$/ runs on linear-time PikeVM (no ReDoS, returns false),
+    // while /(a+)+\1$/ exercises the backtracking regex_step_limit abort.
+    warmup_src := if rt.IsJsJitSupported() { "/(a+)+$/.test('aa');" } else { "/(a+)+\\1$/.test('aa');" }
+    redos_src := if rt.IsJsJitSupported() { Vx09JitRedosJs } else { Vx09LockdownRedosJs }
+    _ = w.Eval("warmup.js", warmup_src) else { return }
     t0 := native.MonotonicNowNs()
-    v := w.Eval("redos_jit.js", Vx09JitRedosJs) else { return }
+    v := w.Eval("redos_jit.js", redos_src) else { return }
     t1 := native.MonotonicNowNs()
     st.jit_elapsed_ns = if t1 >= t0 { t1 -% t0 } else { 0 }
     st.jit_redos_threw = word.IsInt32(v) && word.UnboxInt32(v) == 1
@@ -629,8 +633,9 @@ RunAg09Body(e: mut Engine, sc: &Scope, st: mut Vx09State) {
     var c_sp := e.NewCluster(st.a, ClusterOptions.Default()) else { return }
     var sp_opts := AgentSpawnOptions.Default()
     sp_opts.regex_step_limit = Wave2aRegexStepLimit
+    spawn_src := if rt.IsJsJitSupported() { Vx09JitRedosJs } else { Vx09LockdownRedosJs }
     {
-        ag := c_sp.SpawnEval(&*e, sp_opts, Vx09JitRedosJs) else {
+        ag := c_sp.SpawnEval(&*e, sp_opts, spawn_src) else {
             c_sp.Close(e)
             return
         }

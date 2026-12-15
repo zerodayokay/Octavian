@@ -121,8 +121,12 @@ test "every concurrently live agent tiers its hot JS up" (sys: &System) {
     }
     sys.PrintErr("spawned={n} tiered=[{a}, {b}]\n", (n: st.spawned, a: st.results[0], b: st.results[1])) else {}
     Assert(st.spawned == Vx20Agents)
-    Assert(st.results[0] > 0)
-    Assert(st.results[1] > 0)
+    if rt.IsJsJitSupported() {
+        Assert(st.results[0] > 0)
+        Assert(st.results[1] > 0)
+    } else {
+        Assert(st.results[0] == 0 && st.results[1] == 0)
+    }
 }
 
 // ---- [B-1]: one agent closing must not strip a live sibling's OS unwind rows ----

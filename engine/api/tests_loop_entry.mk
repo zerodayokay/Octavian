@@ -50,5 +50,8 @@ CheckLoopEntry(w: mut Inside, p: mut &Probe) {
 }
 
 test "hot functions keep a callable entry when O2 accepts only their inner loop" (sys: &System) {
+    if !rt.IsJsJitSupported() {
+        return
+    }
     Assert(RunInside(sys, CheckLoopEntry))
 }

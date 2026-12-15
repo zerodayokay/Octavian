@@ -210,7 +210,9 @@ W1b2LiveHeliosBody(w: mut octavian.Inside, p_ref: mut &W1b2Probe) {
     }
     slow0 := w.BrandSlotSlowCalls()
     hf0 := w.HostFastCalls()
-    p.Check(ts0.helios_entries > 0)
+    if Target.arch == Arch.X64 {
+        p.Check(ts0.helios_entries > 0)
+    }
 
     v := w.Eval("w1b2_live_steady.js", """
         var bSum = 0;
@@ -234,10 +236,12 @@ W1b2LiveHeliosBody(w: mut octavian.Inside, p_ref: mut &W1b2Probe) {
         return
     }
     p.Check(v == octavian.SyncBoxI32(1))
-    p.Check(ts1.helios_entries > ts0.helios_entries)
-    // ZERO slow BrandSlot host calls in steady-state O2 AND direct zero-VmStack HostFastCalls >= 600!
-    p.Check(w.BrandSlotSlowCalls() == slow0)
-    p.Check(w.HostFastCalls() -% hf0 >= 600)
+    if Target.arch == Arch.X64 {
+        p.Check(ts1.helios_entries > ts0.helios_entries)
+        // ZERO slow BrandSlot host calls in steady-state O2 AND direct zero-VmStack HostFastCalls >= 600!
+        p.Check(w.BrandSlotSlowCalls() == slow0)
+        p.Check(w.HostFastCalls() -% hf0 >= 600)
+    }
 
     hv := w.VerifyHeap() else { 1 }
     p.Check(hv == 0)
