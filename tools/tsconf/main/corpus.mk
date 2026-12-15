@@ -61,7 +61,7 @@ AppendBuiltinCorpus(a: &Arena, out: mut List[ConfCase]): OutOfMemory!void {
     try AddTsOk(out, "ts/erasure-exprs", "let v: unknown = 1;\nlet a = (v as number)!;\nlet b = { k: 1 } satisfies Record<string, number>;\nlet c = <string>v;\nlet fn = <T>(x: T): T => x;")
     try AddTsOk(out, "ts/erasure-class-mods", "abstract class Base<T> { abstract run(): T; declare tag: string; }\nclass Impl extends Base<number> implements Box<number> { public readonly value: number = 1; protected override run(): number { return this.value; } }")
 
-    // --- 2. TypeScript runtime lowering (enum, const enum, namespace, param-props, import=/export=, decorators) ---
+    // --- 2. TypeScript runtime lowering (enum, const enum, namespace, param-props, import=/export=) ---
     try AddTsOk(out, "ts/enum-numeric-and-const", "enum Bits { Zero, One = 1 << 0, Two = 1 << 1, Both = One | Two, Neg = ~0 }\nconst v = Bits.Both + Bits[1].length;")
     try AddTsOk(out, "ts/enum-string-and-merge", "enum Str { A = 'a', B = `b`, AB = A + B }\nenum M { X = 1 }\nenum M { Y = 2 }\nlet r = Str.AB + M.X + M.Y;")
     try AddTsOk(out, "ts/const-enum-inline", "const enum Mode { Fast = 1, Peak = 2, Label = 'ok' }\nlet x = Mode.Fast + Mode.Peak;\nlet s = Mode['Label'];")
@@ -69,8 +69,7 @@ AppendBuiltinCorpus(a: &Arena, out: mut List[ConfCase]): OutOfMemory!void {
     try AddTsOk(out, "ts/param-props-base", "class Vec {\n  constructor(public x: number, private readonly y: number = 0) {\n    this.x += y;\n  }\n}\nnew Vec(1, 2);")
     try AddTsOk(out, "ts/param-props-derived", "class Base { constructor(public a: number) {} }\nclass Sub extends Base {\n  constructor(a: number, public b: number, protected c: string) {\n    super(a);\n    this.b += 1;\n  }\n}\nnew Sub(1, 2, 'ok');")
     try AddTsOk(out, "ts/import-export-equals", "import fs = require('fs');\nnamespace NS { export const k = 42; }\nimport k = NS.k;\nexport = { fs, k };")
-    try AddTsOk(out, "ts/decorators-erasure", "@sealed\n@tag('v1')\nclass Service {\n  @field x: number = 1;\n  @method()\n  handle(@inject('ctx') ctx: unknown, @rest ...args: any[]) {\n    return [this.x, ctx, args];\n  }\n}")
-    try AddTsModOk(out, "ts/module-type-only-and-runtime", "import type { T } from 'm';\nimport type X = require('t');\nimport { type A, b } from 'm';\nexport type { T };\nexport enum E { K = 1 }\nexport const enum CE { V = 2 }\nexport namespace N { export const n = CE.V; }\nexport import alias = N.n;\nexport abstract class Base {}\nexport default @dec class Main extends Base {}")
+    try AddTsModOk(out, "ts/module-type-only-and-runtime", "import type { T } from 'm';\nimport type X = require('t');\nimport { type A, b } from 'm';\nexport type { T };\nexport enum E { K = 1 }\nexport const enum CE { V = 2 }\nexport namespace N { export const n = CE.V; }\nexport import alias = N.n;\nexport abstract class Base {}\nexport default class Main extends Base {}")
 
     // --- 3. TSX / JSX lowering (Classic, Automatic, Custom, TS4 line preservation) ---
     try AddTsxOk(out, "tsx/classic-full", "const view = (\n  <div id=\"root\" data-test={1} disabled {...props}>\n    Hello &amp; &#65;\n    <UI.Button<string> icon={<Icon />} onClick={() => 1}>\n      Click{/* comment */}\n    </UI.Button>\n  </div>\n);", classic)
@@ -93,6 +92,7 @@ AppendBuiltinCorpus(a: &Arena, out: mut List[ConfCase]): OutOfMemory!void {
     try AddTsOk(out, "lumen/with-call-receiver", "function f(o: any) {\n  with (o) {\n    return method(1, 2);\n  }\n}")
 
     // --- 5. Negative conformance cases (must fail cleanly without panic, G1) ---
+    try AddTsErr(out, "neg/ts-decorators-unsupported", "@sealed\n@tag('v1')\nclass Service {\n  @field x: number = 1;\n  @method()\n  handle(@inject('ctx') ctx: unknown, @rest ...args: any[]) {\n    return [this.x, ctx, args];\n  }\n}")
     try AddTsErr(out, "neg/ts-enum-missing-init-after-str", "enum E { A = 's', B }")
     try AddTsErr(out, "neg/ts-const-enum-computed", "const enum E { A = getVal() }")
     try AddTsErr(out, "neg/ts-param-prop-in-fn", "function f(public x: number) {}")
