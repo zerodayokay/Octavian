@@ -10,14 +10,14 @@
 
 <p align="center">
   <strong><a href="https://zerodayokay.github.io/Octavian/">Read the manual</a></strong> &nbsp; · &nbsp;
-  <a href="https://github.com/zerodayokay/Octavian/releases/tag/v0.5.1-prealpha.6">Download pre-alpha 6</a> &nbsp; · &nbsp;
+  <a href="https://github.com/zerodayokay/Octavian/releases/tag/v0.5.1-prealpha.7">Download pre-alpha 7</a> &nbsp; · &nbsp;
   <a href="https://zerodayokay.github.io/Octavian/benchmarks">Compare with V8</a> &nbsp; · &nbsp;
   <a href="CHANGELOG.md">Release notes</a>
 </p>
 
 Run a file with the `octavian` shell, or link the engine into a [Mk](https://zerodayokay.github.io/Octavian/embedding-mk) or [C](https://zerodayokay.github.io/Octavian/embedding-c) program. The shell runs TypeScript directly. The host decides how to load modules, schedule work and stop a script.
 
-**0.5.1-prealpha.6** targets x86-64 Windows and Linux. The embedding interfaces and cache formats can change. `Intl` is missing, and the shell doesn't provide Node.js APIs. Check [language coverage](https://zerodayokay.github.io/Octavian/conformance) before trying a larger application.
+**0.5.1-prealpha.7** targets x86-64 Windows, x86-64 Linux, and Apple Silicon (aarch64) macOS. The embedding interfaces and cache formats can change. `Intl` is missing, and the shell doesn't provide Node.js APIs. Check [language coverage](https://zerodayokay.github.io/Octavian/conformance) before trying a larger application.
 
 ## Run a file
 

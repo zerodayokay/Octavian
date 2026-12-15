@@ -75,14 +75,18 @@ const XcrX87: u64 = 1
 
 test "cpu: this machine's read decodes as its ids do, and leaf 1 exists" (sys: &System) {
     ids := ReadIds()
-    Assert(ids.max_leaf >= LeafFeatures)
-    // Every x86-64 processor has leaf 80000001h (its EDX holds the long-mode bit), so the extended read reached it.
-    Assert(ids.max_ext >= ExtFeatures)
-    // XCR0 is read only under OSXSAVE, and then holds x87 state, so an xgetbv that read nothing would fail here.
-    if (ids.leaf1_ecx & OsxsaveBit) != 0 {
-        Assert((ids.xcr0 & XcrX87) != 0)
+    if Target.arch == Arch.X64 {
+        Assert(ids.max_leaf >= LeafFeatures)
+        // Every x86-64 processor has leaf 80000001h (its EDX holds the long-mode bit), so the extended read reached it.
+        Assert(ids.max_ext >= ExtFeatures)
+        // XCR0 is read only under OSXSAVE, and then holds x87 state, so an xgetbv that read nothing would fail here.
+        if (ids.leaf1_ecx & OsxsaveBit) != 0 {
+            Assert((ids.xcr0 & XcrX87) != 0)
+        } else {
+            Assert(ids.xcr0 == 0)
+        }
     } else {
-        Assert(ids.xcr0 == 0)
+        Assert(ids.max_leaf == 0 && ids.max_ext == 0 && ids.xcr0 == 0)
     }
     set := Read()
     Assert(set == Decode(ids))

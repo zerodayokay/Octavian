@@ -49,7 +49,7 @@ FirstBundleOsRows(chunk: vm.Chunk, ranges: &[3]vm.CodeRange, lengths: &[5]int, l
     ends := [ray_split, ranges[0].start + Trunc[u64](lengths[1]), ranges[1].end, glint_split,
         ranges[2].start + Trunc[u64](lengths[4])]
     region := chunk.RegionChunk().Base()
-    rows := chunk.Base() + vm.PageBytes - Trunc[u64](FirstUnwindRowsBytes)
+    rows := chunk.Base() + Trunc[u64](vm.CodePageBytes()) - Trunc[u64](FirstUnwindRowsBytes)
     for i in 0..FirstUnwindRowCount {
         row := if live { rows + Trunc[u64](i * UnwRuntimeFunctionBytes) } else { 0 }
         for pc in starts[i]..ends[i] {
@@ -88,7 +88,7 @@ FirstBundleDeleteWithoutEntry(installed: FirstGlintInstalled, table: &trusted.Co
 FirstBundleInstalledSealed(installed: &FirstGlintInstalled, chunk: vm.Chunk): bool {
     var guard := installed.installer.Space().Lock()
     defer guard.Unlock()
-    return guard.CodeViewsSealed(chunk, 0, 3 * Cast[int](vm.PageBytes)) else { false }
+    return guard.CodeViewsSealed(chunk, 0, 3 * vm.CodePageBytes()) else { false }
 }
 
 test "L-450 first Glint bundle seals exact rows and publishes only the three reachable objects" (sys: &System) {
@@ -157,7 +157,7 @@ test "L-450 first Glint bundle seals exact rows and publishes only the three rea
     (chunk: entry_chunk, start: entry_start, end: entry_end) := p.entry.Extent()
     base := chunk.Base()
     region := chunk.RegionChunk().Base()
-    page := Cast[int](vm.PageBytes)
+    page := vm.CodePageBytes()
     lead := FirstUnwindPrefixBytes
     Assert(ray_chunk.Base() == base && entry_chunk.Base() == base)
     Assert(ray_start - base == Trunc[u64](lead) && ray_end - ray_start == Trunc[u64](bundle.adapters.ray.end))

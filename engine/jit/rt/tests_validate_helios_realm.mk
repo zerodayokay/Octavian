@@ -314,7 +314,7 @@ CheckHeliosSealedFold(a: &Arena, masked: &helios_x64.HeliosBlindedFoldArtifact):
     lead := 16
     base := chunk.Base() + Trunc[u64](lead)
     reach := masm_x64.Reach(chunk: chunk.Base(), chunk_len: Trunc[u64](vm.CodeChunkBytes), far: false)
-    relocated := masked.Relocate(a, base, chunk.RegionChunk().Base(), chunk.Base() + vm.PageBytes, &reach) else { return false }
+    relocated := masked.Relocate(a, base, chunk.RegionChunk().Base(), chunk.Base() + Trunc[u64](vm.CodePageBytes()), &reach) else { return false }
     storage := relocated.Storage()
     var bytes := a.Slice[u8](lead + storage.Len()) else { return false }
     (mut bytes[lead..]).CopyFrom(storage)

@@ -376,7 +376,7 @@ test "code space: while Write runs on one carrier, another never sees an executa
     }
     g.Unlock()
     xa0 := a.chunk.Base()
-    xa := xa0 + Trunc[u64](CodeChunkBytes) - PageBytes
+    xa := xa0 + Trunc[u64](CodeChunkBytes) - Trunc[u64](CodePageBytes())
     xb := b.chunk.Base()
     f := RaceFlags.New()
     scope sh := sys.io.Scope() {

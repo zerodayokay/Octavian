@@ -60,7 +60,7 @@ export CodeChunkSlice.Write(mut self, offset: int, code: []u8): CodeSpaceError!v
     try CodeSliceOp(mut self.slice, SliceOpKind.Write, span.off, span.len, span.rel, code, mut self.write_fault)
     if self.fresh_pages {
         self.sealed_mask |= PageMask(span.off, span.len)
-        self.fresh_floor = (64 - raw.Clz64(u64(self.sealed_mask))) * Cast[int](PageBytes)
+        self.fresh_floor = (64 - raw.Clz64(u64(self.sealed_mask))) * CodePageBytes()
     }
 }
 
@@ -79,7 +79,8 @@ export CodeChunkSlice.Commit(mut self, offset: int, len: int): CodeSpaceError!vo
     if fault_code := self.write_fault {
         fail Os(code: fault_code)
     }
-    if len <= 0 || offset < 0 || offset > CodeChunkBytes - len || (offset & (Cast[int](PageBytes) - 1)) != 0 || (len & (Cast[int](PageBytes) - 1)) != 0 {
+    page := CodePageBytes()
+    if len <= 0 || offset < 0 || offset > CodeChunkBytes - len || (offset & (page - 1)) != 0 || (len & (page - 1)) != 0 {
         fail Misaligned
     }
     empty: [0]u8 = []
@@ -99,7 +100,8 @@ export CodeChunkSlice.Decommit(mut self, offset: int, len: int): CodeSpaceError!
     if self.has_unwind {
         fail Os(code: BusyOsCode)
     }
-    if len <= 0 || offset < 0 || offset > CodeChunkBytes - len || (offset & (Cast[int](PageBytes) - 1)) != 0 || (len & (Cast[int](PageBytes) - 1)) != 0 {
+    page := CodePageBytes()
+    if len <= 0 || offset < 0 || offset > CodeChunkBytes - len || (offset & (page - 1)) != 0 || (len & (page - 1)) != 0 {
         fail Misaligned
     }
     empty: [0]u8 = []
@@ -136,7 +138,8 @@ export CodeChunkSlice.Finish(self) {
 
 MakeRegion(exec: mut u64, fresh_pages: bool): Error!stdvm.CodeRegion {
     unsafe "invariant: CodeRegionBytes holds >= 2 whole pages/chunks and failed commits release r before returning; established by: CodeSpace constants and err cleanup below" {
-        if fresh_pages && stdvm.PageSize() != Cast[int](PageBytes) {
+        page := stdvm.PageSize()
+        if page != CodePageBytes() || (fresh_pages && (page <= 0 || CodeChunkBytes % page != 0 || CodeChunkBytes / page > 16)) {
             fail Misaligned
         }
         var r := stdvm.CodeRegion.Reserve(CodeRegionBytes) else err {

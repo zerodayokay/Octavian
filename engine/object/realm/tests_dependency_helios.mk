@@ -79,7 +79,7 @@ test "L-505 InstalledRealmNoDebug transfers custody without borrows, validates, 
     cs := vm.CodeSpace.NewFresh(1).Must()
     var g := cs.Lock()
     chunk := g.NewChunk().Must().chunk
-    page := Cast[int](vm.PageBytes)
+    page := vm.CodePageBytes()
     var buf: [4096]u8 = [0xCC; 4096]
 
     // Case 1: TakeInstalled releases mut Realm and mut CodeTable borrows; Validate & Break work under InstalledHeliosGuard.

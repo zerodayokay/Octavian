@@ -98,7 +98,7 @@ test "L-505 PrepareFreshHelios enforces strict prefix, identity, ownership and o
     canceled_slot := ct.ReservePreparedCodeObject(CodeKindHeliosFn).Must()
     Assert(ct.CancelPreparedCodeObjectReservation(&canceled_slot))
 
-    page := Cast[int](vm.PageBytes)
+    page := vm.CodePageBytes()
     var buf: [4096]u8 = [0xCC; 4096]
     foreign_cs := vm.CodeSpace.NewFresh(1).Must()
     var fg := foreign_cs.Lock()

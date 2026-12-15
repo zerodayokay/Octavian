@@ -292,5 +292,8 @@ BodyStepIntoCompiledCallees(w: mut Inside, p_ref: mut &O13Probe) {
 }
 
 test "StepInto pauses at statement 0 inside hot Glint and Helios O2 compiled callees" (sys: &System) {
+    if !rt.IsJsJitSupported() {
+        return
+    }
     Assert(RunO13Embed(sys, halo.StressVerifyHeap, false, false, BodyStepIntoCompiledCallees))
 }

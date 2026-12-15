@@ -67,7 +67,7 @@ FirstGlintBundle.Relocate(&self, region: u64, base: u64, staging: mut []u8): lay
     adp := &self.adapters
     a := &adp.image
     offsets := a.stubs
-    page := Cast[int](vm.PageBytes)
+    page := vm.CodePageBytes()
     prefix := FirstUnwindPrefixBytes
     if base < region || base - region < Trunc[u64](vm.CodeChunkBytes) ||
         base - region > Trunc[u64](vm.CodeRegionBytes - vm.CodeChunkBytes) ||
@@ -249,7 +249,7 @@ ClusterCode.WriteFirstGlintBundle(mut self, inst: &CodeInstaller, bundle: &First
     // On refusal the caller retains the bundle for cancellation. Written pages remain sealed.
     slot := try self.TakeChunk(inst, mut g)
     chunk := self.st.chunks.slots[slot].chunk else { fail layout.CompileError.Internal() }
-    page := Cast[int](vm.PageBytes)
+    page := vm.CodePageBytes()
     staging := mut self.st.batch.staging[..3 * page]
     region := chunk.RegionChunk().Base()
     try bundle.Relocate(region, chunk.Base(), staging)
@@ -333,7 +333,7 @@ FirstGlintBundlePlacement.Publish(&self): layout.CompileError!(code: trusted.Fir
     var g := self.installer.space.Lock()
     defer g.Unlock()
     (chunk, start: _, end: _) := self.ray.Extent()
-    page := Cast[int](vm.PageBytes)
+    page := vm.CodePageBytes()
     writes := [self.ray, self.entry, self.glint]
     if !self.cluster.OwnsChunks(&g) || !g.OwnsChunk(chunk) || g.FreshFloor(chunk) < 3 * page {
         fail layout.CompileError.Verify()

@@ -32,7 +32,15 @@ export const CodeChunkBytes: int = 65_536
 // Chunks per region, and the 64-bit words of a region's chunk bitmap.
 const ChunksPerRegion: int = 1024
 const ChunkWords: int = 16
-const CodePagesPerChunk: int = CodeChunkBytes / Cast[int](PageBytes)
+
+/// Returns the OS page size used by `std.vm.CodeRegion` (4 KiB on x86-64, 16 KiB on Apple Silicon).
+export CodePageBytes(): int {
+    is_macos := match Target.os {
+        .Macos { true }
+        _ { false }
+    }
+    return if is_macos && Target.arch == Arch.Arm64 { 16_384 } else { Cast[int](PageBytes) }
+}
 
 // Chunk 0 of each region is reserved for the region's header, shim table, and unwind data (offsets 0 and
 // 64), committed with the region and never handed to a cluster. Its bit is set while the region lives.
@@ -401,9 +409,10 @@ export CodeSpace.New(max_regions: int): CodeSpaceError!CodeSpace {
     return try MakeCodeSpace(0, max_regions, false)
 }
 
-/// Staged x64 code space that never opens a second write window on successfully written pages.
+/// Staged code space that never opens a second write window on successfully written pages.
 export CodeSpace.NewFresh(max_regions: int): CodeSpaceError!CodeSpace {
-    if Target.arch != Arch.X64 || CodePagesPerChunk > 16 || CodeChunkBytes % Cast[int](PageBytes) != 0 {
+    page := CodePageBytes()
+    if page <= 0 || CodeChunkBytes % page != 0 || CodeChunkBytes / page > 16 {
         fail Unsupported
     }
     return try MakeCodeSpace(0, max_regions, true)
@@ -416,7 +425,8 @@ export CodeSpace.NewWithHeap(h: &Heap, max_regions: int): CodeSpaceError!CodeSpa
 
 /// Makes a fresh-page staged code space with its dynamic `HeapList` of regions backed by `h`.
 export CodeSpace.NewFreshWithHeap(h: &Heap, max_regions: int): CodeSpaceError!CodeSpace {
-    if Target.arch != Arch.X64 || CodePagesPerChunk > 16 || CodeChunkBytes % Cast[int](PageBytes) != 0 {
+    page := CodePageBytes()
+    if page <= 0 || CodeChunkBytes % page != 0 || CodeChunkBytes / page > 16 {
         fail Unsupported
     }
     return try MakeCodeSpace(raw.Addr(raw.Of(h.Alloc())), max_regions, true)
@@ -484,7 +494,7 @@ export CodeSpace.SplitChunk(&self, c: Chunk): CodeSpaceError!CodeChunkSlice from
         slot.active_slices = slot.active_slices +% 1
         sealed := slot.sealed_pages[ci]
         has_unwind := slot.HasUnwindChunk(ci)
-        floor := if pool.fresh_pages { (64 - raw.Clz64(u64(sealed))) * Cast[int](PageBytes) } else { 0 }
+        floor := if pool.fresh_pages { (64 - raw.Clz64(u64(sealed))) * CodePageBytes() } else { 0 }
         return CodeChunkSlice(
             space: self,
             chunk: c,
@@ -826,12 +836,12 @@ CodePool.FreshFloor(&self, ri: int, ci: int): int {
         return 0
     }
     pages := self.Slots()[ri].sealed_pages[ci]
-    return (64 - raw.Clz64(u64(pages))) * Cast[int](PageBytes)
+    return (64 - raw.Clz64(u64(pages))) * CodePageBytes()
 }
 
 // Pages of a nonempty span within one chunk. The aligned offset is relative to the chunk's base.
 PageMask(off: int, len: int): u16 {
-    page := Cast[int](PageBytes)
+    page := CodePageBytes()
     return Trunc[u16](((u32(1) << Cast[u32](len / page)) - 1) << Cast[u32](off / page))
 }
 
@@ -885,7 +895,7 @@ CodePool.HasSealedRanges(&self, ranges: []CodeRange): bool {
 // The page-aligned range `[off, off + len)` a write of `n` bytes at region or chunk offset `at` edits, and the write's
 // offset `rel` inside it. A chunk is whole pages, so the range stays inside the chunk holding `at`.
 WriteSpan(at: int, n: int): (off: int, len: int, rel: int) {
-    page := Cast[int](PageBytes)
+    page := CodePageBytes()
     lo := at & ~(page - 1)
     hi := (at + n + page - 1) & ~(page - 1)
     return (off: lo, len: hi - lo, rel: at - lo)

@@ -523,7 +523,7 @@ RelocateFirstHeliosDeoptBundle(bundle: &FirstHeliosDeoptBundle, region: u64, bas
     storage := native.Storage()
     bytes_len := bytes.Len()
     storage_len := storage.Len()
-    page := Cast[int](vm.PageBytes)
+    page := vm.CodePageBytes()
     prefix := FirstUnwindPrefixBytes
     if native.frame.stack_bytes != DeoptFrameSize ||
         native.exit_return <= 0 || native.resume_return <= native.exit_return ||
@@ -715,7 +715,7 @@ ClusterCode.PlaceFirstHeliosDeoptBundle(mut self, inst: &CodeInstaller,
 ClusterCode.WriteFirstHeliosDeoptBundle(mut self, inst: &CodeInstaller,
     bundle: &FirstHeliosDeoptBundle): layout.CompileError!(writes: [3]vm.FreshCodeWrite, info: FirstHeliosDeoptRelocatedInfo) {
     chunk := try self.TakeFreshBundleChunk(inst)
-    page := Cast[int](vm.PageBytes)
+    page := vm.CodePageBytes()
     region := chunk.RegionChunk().Base()
     info := try RelocateFirstHeliosDeoptBundle(bundle, region, chunk.Base(), mut self.st.batch.staging[..3 * page])
 
@@ -773,7 +773,7 @@ FirstHeliosDeoptPlacement.Publish(&self, a: &Arena): layout.CompileError!(code: 
     var g := self.installer.space.Lock()
     defer g.Unlock()
     (chunk, start: _, end: _) := self.ray.Extent()
-    page := Cast[int](vm.PageBytes)
+    page := vm.CodePageBytes()
     writes := [self.ray, self.entry, self.helios]
     if !self.cluster.OwnsChunks(&g) || !g.OwnsChunk(chunk) || g.FreshFloor(chunk) < 3 * page {
         fail layout.CompileError.Verify()

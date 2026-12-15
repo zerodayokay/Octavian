@@ -49,13 +49,14 @@ export CodeSpaceGuard.CodeViewsSealed(mut self, c: Chunk, offset: int, len: int)
             return false
         }
         span := WriteSpan(ci * CodeChunkBytes + offset, len)
+        page_u64 := Trunc[u64](CodePageBytes())
         var at := Trunc[u64](span.off)
         end := at + Trunc[u64](span.len)
         for at < end {
             if !native.VmCodePageMatches(exec +% at, true) || !native.VmCodePageMatches(writable +% at, false) {
                 return false
             }
-            at += PageBytes
+            at += page_u64
         }
         return true
     }
@@ -206,10 +207,11 @@ test "code space: fresh pages refuse failed writes and preserve published paired
     defer g.Unlock()
     c := g.NewChunk().Must().chunk
     bytes: [2]u8 = [0x90, 0xCC]
-    page := Cast[int](PageBytes)
+    page := CodePageBytes()
+    page_u64 := Trunc[u64](page)
     // The old code's range straddles the first two pages. Only a successful close establishes custody.
     g.Write(c, page - 1, &bytes).Must()
-    addr := c.Base() + PageBytes - 1
+    addr := c.Base() + page_u64 - 1
     prior := CodeRange(start: addr, end: addr + 2, code_index: 1, cluster_id: 1)
     old := [prior]
     _ = g.Publish(&CodeMapSnapshot.Of(&old).Must()).Must()
@@ -220,7 +222,7 @@ test "code space: fresh pages refuse failed writes and preserve published paired
     Assert(SameRange(CodeMapLookup(addr + 1), prior))
 
     // A range no successful write has sealed (a failed write issues no receipt) is never published.
-    later := c.Base() + 2 * PageBytes
+    later := c.Base() + 2 * page_u64
     pending := CodeRange(start: later, end: later + 2, code_index: 2, cluster_id: 1)
     next := [prior, pending]
     snap := CodeMapSnapshot.Of(&next).Must()
@@ -257,7 +259,8 @@ test "code space: fresh pages map only written pages in an exact owned chunk" {
     b := g.NewChunk().Must().chunk
     header := a.RegionChunk()
     bytes: [1]u8 = [0xCC]
-    page := Cast[int](PageBytes)
+    page := CodePageBytes()
+    page_u64 := Trunc[u64](page)
     g.Write(header, 0, &bytes).Must()
     g.Write(a, page, &bytes).Must()
     g.Write(a, CodeChunkBytes - 1, &bytes).Must()
@@ -272,7 +275,7 @@ test "code space: fresh pages map only written pages in an exact owned chunk" {
     outside := [
         (start: header.Base(), end: header.Base() + 1),
         (start: a.Base(), end: a.Base() + 1),
-        (start: a.Base() + PageBytes, end: last + 1),
+        (start: a.Base() + page_u64, end: last + 1),
         (start: last, end: last + 2),
         (start: b.Base() + Trunc[u64](CodeChunkBytes), end: b.Base() + Trunc[u64](CodeChunkBytes) + 1),
     ]
@@ -457,7 +460,7 @@ test "code space: after a cross-page write both views are sealed (CT8.3, P-SEAL)
     c := got.chunk
     // mov eax, 42; ret, written across a page boundary of the chunk.
     code := [u8(0xB8), 0x2A, 0x00, 0x00, 0x00, 0xC3]
-    at := Cast[int](PageBytes) - 3
+    at := CodePageBytes() - 3
     var ok := true
     g.Write(c, at, &code) else {
         ok = false
@@ -501,8 +504,9 @@ test "code space: a write window never makes an executable page writable, nor a 
     }
     g.Unlock()
     // A write of A's last byte spans A's last page only.
+    page := CodePageBytes()
     span := WriteSpan(ChunkOffset(a.chunk) + CodeChunkBytes - 1, 1)
-    Assert(span.off == ChunkOffset(a.chunk) + CodeChunkBytes - Cast[int](PageBytes) && span.len == Cast[int](PageBytes))
+    Assert(span.off == ChunkOffset(a.chunk) + CodeChunkBytes - page && span.len == page)
     wa := WritableAddr(&cs, a.chunk, span.off)
     var g2 := cs.Lock()
     pool := g2.g.Mut()
@@ -552,10 +556,11 @@ test "code space: Write refuses an empty or out-of-chunk range, a chunk not hand
 }
 
 test "code space: WriteSpan covers whole pages around the write" {
-    s := WriteSpan(4096 + 10, 4096)
-    Assert(s.off == 4096 && s.len == 8192 && s.rel == 10)
+    page := CodePageBytes()
+    s := WriteSpan(page + 10, page)
+    Assert(s.off == page && s.len == 2 * page && s.rel == 10)
     t := WriteSpan(65536, 64)
-    Assert(t.off == 65536 && t.len == 4096 && t.rel == 0)
+    Assert(t.off == 65536 && t.len == page && t.rel == 0)
 }
 
 test "code space: the paired-view query refuses invalid chunk ranges" {
@@ -704,7 +709,7 @@ test "code space: native std.vm.CodeRegion is Send + Share with dual-view W^X Fl
         AssertCodeRegionSendShare(&r)
         r.Commit(0, CodeChunkBytes).Must()
         exec_addr := u64(r.Entry(0))
-        var w := r.EditRange(0, Cast[int](PageBytes)).Must()
+        var w := r.EditRange(0, CodePageBytes()).Must()
         rw_addr := u64(raw.Addr(raw.DataMut(w.Bytes())))
         (mut w.Bytes()[0..2]).CopyFrom(&[u8(0x90), 0xC3])
         w.Flush(0, 2)
@@ -802,7 +807,7 @@ SliceWorkerEmit(cs: &CodeSpace, c: Chunk, fill: u8, ready: &atomic.Atomic[u32], 
     sl.Write(0, &buf) else {
         _ = errs.FetchAdd(1, atomic.AcqRel)
     }
-    sl.Write(2 * Cast[int](PageBytes) - 4, buf[0..8]) else {
+    sl.Write(2 * CodePageBytes() - 4, buf[0..8]) else {
         _ = errs.FetchAdd(1, atomic.AcqRel)
     }
     sl.Finish()
@@ -845,13 +850,15 @@ test "code space: CodeRegion.Split / CodeChunkSlice enables lock-free concurrent
     g_busy.Unlock()
     Assert(dup_busy && write_busy && free_busy)
     // Fresh write through CodeChunkSlice folds its sealed pages back on Finish.
+    page := CodePageBytes()
+    page_u64 := Trunc[u64](page)
     rec := lease.WriteFreshCode(0, &[u8(0x90), 0xC3], 0, 2).Must()
-    Assert(rec.Extent().start == c0.Base() && lease.FreshFloor() == Cast[int](PageBytes))
+    Assert(rec.Extent().start == c0.Base() && lease.FreshFloor() == page)
     lease.Finish()
     {
         var g_after := cs.Lock()
         defer g_after.Unlock()
-        Assert(g_after.FreshFloor(c0) == Cast[int](PageBytes))
+        Assert(g_after.FreshFloor(c0) == page)
     }
 
     // 3 dedicated OS carriers concurrently emit into disjoint chunks (c1, c2, c3) of the SAME region without locking CodeSpace.
@@ -871,19 +878,19 @@ test "code space: CodeRegion.Split / CodeChunkSlice enables lock-free concurrent
     var b2: u8 = 0
     var b3: u8 = 0
     unsafe "invariant: c1, c2, c3 are committed chunks of cs; established by: NewChunk above" {
-        b1 = raw.Read[u8](raw.FromAddr[u8](Trunc[uint](c1.Base() + 2 * PageBytes)))
-        b2 = raw.Read[u8](raw.FromAddr[u8](Trunc[uint](c2.Base() + 2 * PageBytes)))
-        b3 = raw.Read[u8](raw.FromAddr[u8](Trunc[uint](c3.Base() + 2 * PageBytes)))
+        b1 = raw.Read[u8](raw.FromAddr[u8](Trunc[uint](c1.Base() + 2 * page_u64)))
+        b2 = raw.Read[u8](raw.FromAddr[u8](Trunc[uint](c2.Base() + 2 * page_u64)))
+        b3 = raw.Read[u8](raw.FromAddr[u8](Trunc[uint](c3.Base() + 2 * page_u64)))
     }
     Assert(b1 == 0xA1 && b2 == 0xB2 && b3 == 0xC3)
     var g_check := cs.Lock()
-    Assert(g_check.FreshFloor(c1) == 3 * Cast[int](PageBytes))
-    Assert(g_check.FreshFloor(c2) == 3 * Cast[int](PageBytes))
-    Assert(g_check.FreshFloor(c3) == 3 * Cast[int](PageBytes))
+    Assert(g_check.FreshFloor(c1) == 3 * page)
+    Assert(g_check.FreshFloor(c2) == 3 * page)
+    Assert(g_check.FreshFloor(c3) == 3 * page)
     if QuerySupported() {
-        Assert(g_check.CodeViewsSealed(c1, 0, 2 * Cast[int](PageBytes) + 4).Must())
-        Assert(g_check.CodeViewsSealed(c2, 0, 2 * Cast[int](PageBytes) + 4).Must())
-        Assert(g_check.CodeViewsSealed(c3, 0, 2 * Cast[int](PageBytes) + 4).Must())
+        Assert(g_check.CodeViewsSealed(c1, 0, 2 * page + 4).Must())
+        Assert(g_check.CodeViewsSealed(c2, 0, 2 * page + 4).Must())
+        Assert(g_check.CodeViewsSealed(c3, 0, 2 * page + 4).Must())
     }
     g_check.Unlock()
 }
@@ -1028,19 +1035,21 @@ test "code space: B-2 CodeChunkSlice.Decommit refuses fresh_pages, chunk 0, unwi
         gf.Unlock()
         var slf := cs_fresh.SplitChunk(cf).Must()
         _ = slf.WriteFreshCode(0, &[u8(0x90), 0xC3], 0, 2).Must()
+        page := CodePageBytes()
         var fresh_decommit_refused := false
-        slf.Decommit(0, Cast[int](PageBytes)) else err {
+        slf.Decommit(0, page) else err {
             fresh_decommit_refused = match err {
                 RangeError { true }
                 _ { false }
             }
         }
-        Assert(fresh_decommit_refused && slf.FreshFloor() == Cast[int](PageBytes))
+        Assert(fresh_decommit_refused && slf.FreshFloor() == page)
         slf.Finish()
     }
 
     // 2. chunk 0, unwind-bearing chunk, and latched write_fault on Commit/Decommit.
     {
+        page := CodePageBytes()
         cs := CodeSpace.New(1).Must()
         defer cs.Release()
         var g := cs.Lock()
@@ -1051,7 +1060,7 @@ test "code space: B-2 CodeChunkSlice.Decommit refuses fresh_pages, chunk 0, unwi
         // Chunk 0 Decommit must fail with RangeError.
         var sl0 := cs.SplitChunk(c1.RegionChunk()).Must()
         var chunk0_refused := false
-        sl0.Decommit(0, Cast[int](PageBytes)) else err {
+        sl0.Decommit(0, page) else err {
             chunk0_refused = match err {
                 RangeError { true }
                 _ { false }
@@ -1062,18 +1071,18 @@ test "code space: B-2 CodeChunkSlice.Decommit refuses fresh_pages, chunk 0, unwi
         // Unwind-bearing chunk Decommit must fail with Os(170).
         var sl1 := cs.SplitChunk(c1).Must()
         var unwind_decommit_busy := false
-        sl1.Decommit(0, Cast[int](PageBytes)) else err {
+        sl1.Decommit(0, page) else err {
             unwind_decommit_busy = HasOsCode(err, 170)
         }
         Assert(unwind_decommit_busy)
         // Latched write_fault must refuse both Commit and Decommit with that OS error code.
         sl1.write_fault = some(5)
         var commit_faulted := false
-        sl1.Commit(0, Cast[int](PageBytes)) else err {
+        sl1.Commit(0, page) else err {
             commit_faulted = HasOsCode(err, 5)
         }
         var decommit_faulted := false
-        sl1.Decommit(0, Cast[int](PageBytes)) else err {
+        sl1.Decommit(0, page) else err {
             decommit_faulted = HasOsCode(err, 5)
         }
         Assert(commit_faulted && decommit_faulted)

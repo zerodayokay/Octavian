@@ -192,7 +192,7 @@ RelocateFirstHeliosBundle(a: &Arena, bundle: &FirstHeliosBundle, artifact: &heli
     adp := &bundle.adapters
     a_img := &adp.image
     offsets := a_img.stubs
-    page := Cast[int](vm.PageBytes)
+    page := vm.CodePageBytes()
     prefix := FirstUnwindPrefixBytes
     if region == 0 || region > 0xFFFF_FFFF_FFFF_FFFF - Trunc[u64](vm.CodeRegionBytes) ||
         base < region || base - region < Trunc[u64](vm.CodeChunkBytes) ||
@@ -372,7 +372,7 @@ ClusterCode.TakeFreshBundleChunk(mut self, inst: &CodeInstaller): layout.Compile
 ClusterCode.WriteFirstHeliosBundle(mut self, a: &Arena, inst: &CodeInstaller, bundle: &FirstHeliosBundle,
     artifact: &helios_x64.HeliosBlindedFoldArtifact): layout.CompileError!(writes: [3]vm.FreshCodeWrite, info: FirstHeliosRelocatedInfo) {
     chunk := try self.TakeFreshBundleChunk(inst)
-    page := Cast[int](vm.PageBytes)
+    page := vm.CodePageBytes()
     region := chunk.RegionChunk().Base()
     info := try RelocateFirstHeliosBundle(a, bundle, artifact, region, chunk.Base(), mut self.st.batch.staging[..3 * page])
 
@@ -431,7 +431,7 @@ FirstHeliosBundlePlacement.Publish(&self, a: &Arena): layout.CompileError!(code:
     var g := self.installer.space.Lock()
     defer g.Unlock()
     (chunk, start: _, end: _) := self.ray.Extent()
-    page := Cast[int](vm.PageBytes)
+    page := vm.CodePageBytes()
     writes := [self.ray, self.entry, self.helios]
     if !self.cluster.OwnsChunks(&g) || !g.OwnsChunk(chunk) || g.FreshFloor(chunk) < 3 * page {
         fail layout.CompileError.Verify()

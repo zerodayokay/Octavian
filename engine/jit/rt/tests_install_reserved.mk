@@ -185,10 +185,11 @@ test "CT8.8 prepared Glint composes the exact table, fresh placement and snapsho
     var ce := masm_x64.Enc.New(sys.arena)
     InstTestPreparedObject(mut ce, &canceled).Must()
     cobj := InstTestReservedObject(&ce, canceled.Index(), &tables)
+    page_u64 := Trunc[u64](vm.CodePageBytes())
     pending := cc.PlacePreparedGlint(&inst, &ct, &canceled, spare, cobj).Must()
     gap := pending.Placed().start
     pending.Cancel()
-    Assert(gap == placed.start - Trunc[u64](InstGranuleBytes) + vm.PageBytes && vm.CodeMapLookup(gap).IsNone())
+    Assert(gap == placed.start - Trunc[u64](InstGranuleBytes) + page_u64 && vm.CodeMapLookup(gap).IsNone())
     Assert(!ct.CancelPreparedCodeObjectReservation(&canceled) && ct.GetCodeObject(canceled.Index()).IsNone())
     Assert(cc.Records().Len() == 1 && cc.Placed()[0].failed.IsSome())
 
@@ -198,7 +199,7 @@ test "CT8.8 prepared Glint composes the exact table, fresh placement and snapsho
     robj := InstTestReservedObject(&re, refused.Index(), &tables)
     last := cc.PlacePreparedGlint(&inst, &ct, &refused, spare, robj).Must()
     next := last.Placed().start
-    Assert(next == gap + vm.PageBytes)
+    Assert(next == gap + page_u64)
     {
         var g := inst.Space().Lock()
         defer g.Unlock()
