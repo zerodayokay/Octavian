@@ -567,8 +567,8 @@ Vx09JitBody(w: mut Inside, st: mut Vx09State) {
     // On targets with Regex JIT, /(a+)+$/ compiles to the backtracking JIT and hits regex_step_limit.
     // On interpreter-only targets (e.g., ARM64), /(a+)+$/ runs on linear-time PikeVM (no ReDoS, returns false),
     // while /(a+)+\1$/ exercises the backtracking regex_step_limit abort.
-    warmup_src := if rt.IsJsJitSupported() { "/(a+)+$/.test('aa');" } else { "/(a+)+\\1$/.test('aa');" }
-    redos_src := if rt.IsJsJitSupported() { Vx09JitRedosJs } else { Vx09LockdownRedosJs }
+    warmup_src := if Target.arch == Arch.X64 { "/(a+)+$/.test('aa');" } else { "/(a+)+\\1$/.test('aa');" }
+    redos_src := if Target.arch == Arch.X64 { Vx09JitRedosJs } else { Vx09LockdownRedosJs }
     _ = w.Eval("warmup.js", warmup_src) else { return }
     t0 := native.MonotonicNowNs()
     v := w.Eval("redos_jit.js", redos_src) else { return }
@@ -633,7 +633,7 @@ RunAg09Body(e: mut Engine, sc: &Scope, st: mut Vx09State) {
     var c_sp := e.NewCluster(st.a, ClusterOptions.Default()) else { return }
     var sp_opts := AgentSpawnOptions.Default()
     sp_opts.regex_step_limit = Wave2aRegexStepLimit
-    spawn_src := if rt.IsJsJitSupported() { Vx09JitRedosJs } else { Vx09LockdownRedosJs }
+    spawn_src := if Target.arch == Arch.X64 { Vx09JitRedosJs } else { Vx09LockdownRedosJs }
     {
         ag := c_sp.SpawnEval(&*e, sp_opts, spawn_src) else {
             c_sp.Close(e)
