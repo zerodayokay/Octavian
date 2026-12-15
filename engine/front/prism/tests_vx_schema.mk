@@ -707,3 +707,51 @@ test "[B-2]: exponential Billion-Laughs alias DAG fails fast with step/node budg
     """
     Assert(TestLowerMustFail(a, dag_src, "T7"))
 }
+
+test "user-defined types shadow built-in Velox constraints while velox/types imports keep refinements" (sys: &System) {
+    a := sys.arena
+    // 1. User-defined `type Int = string` and `interface Email { addr: string }` must NOT be shadowed.
+    shadow_src := """
+        type Int = string;
+        interface Email {
+            addr: string;
+        }
+        export interface Payload {
+            count: Int;
+            contact: Email;
+        }
+    """
+    bytes := LowerTsSchemaToVxsp(a, shadow_src, "Payload") else {
+        Assert(false)
+        return
+    }
+    plan := TestDecodeVxsp(a, bytes).Must()
+    root := plan.nodes.Items()[Cast[int](plan.root_idx)]
+    Assert(root.tag == VxPlanTag.Object)
+    meta := plan.objects.Items()[Cast[int](root.meta_idx)]
+    fs := Cast[int](meta.fields_start)
+    // Sorted fields: 0=contact (Object), 1=count (Str — NOT I64!).
+    f_contact := plan.plan_fields.Items()[fs + 0]
+    f_count := plan.plan_fields.Items()[fs + 1]
+    Assert(f_contact.name_utf8 == "contact" && plan.nodes.Items()[Cast[int](f_contact.plan_idx)].tag == VxPlanTag.Object)
+    Assert(f_count.name_utf8 == "count" && plan.nodes.Items()[Cast[int](f_count.plan_idx)].tag == VxPlanTag.Str)
+
+    // 2. Explicit `import type { Int, Email } from "velox/types"` still lowers to I64 and Email.
+    vx_src := """
+        import type { Int, Email } from "velox/types";
+        export interface VxPayload {
+            count: Int;
+            contact: Email;
+        }
+    """
+    vx_bytes := LowerTsSchemaToVxsp(a, vx_src, "VxPayload") else {
+        Assert(false)
+        return
+    }
+    vx_plan := TestDecodeVxsp(a, vx_bytes).Must()
+    vx_root := vx_plan.nodes.Items()[Cast[int](vx_plan.root_idx)]
+    vx_meta := vx_plan.objects.Items()[Cast[int](vx_root.meta_idx)]
+    vfs := Cast[int](vx_meta.fields_start)
+    Assert(vx_plan.nodes.Items()[Cast[int](vx_plan.plan_fields.Items()[vfs + 0].plan_idx)].tag == VxPlanTag.Email)
+    Assert(vx_plan.nodes.Items()[Cast[int](vx_plan.plan_fields.Items()[vfs + 1].plan_idx)].tag == VxPlanTag.I64)
+}

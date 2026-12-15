@@ -99,6 +99,27 @@ export StrHeap.NewFlat(mut self, b: []u8): StrError!u32 {
     return idx
 }
 
+/// Makes a pretenured private flat string of host bytes `b` directly in old/large space (T9/T10 validated).
+export StrHeap.NewFlatPretenured(mut self, b: []u8): StrError!u32 {
+    if !Valid(b) {
+        fail InvalidWtf8
+    }
+    sum := Summarize(b)
+    if sum.units > tuning.StringMaxUnits {
+        fail StringTooLong
+    }
+    byte_len := Cast[u64](b.Len())
+    size := FlatCellSize(byte_len)
+    idx := try self.AllocPretenured(size, FormFlat, SummaryFlags(sum))
+    cl := self.Cells()
+    cl.InitHeader(idx, Trunc[u32](sum.units), 0, Trunc[u32](byte_len))
+    _ = cl.bt.CellStoreRef32(cl.c, idx, FixedCellBytes, OffRef, 0)
+    cl.ZeroTail(idx, size)
+    cl.WriteBytes(idx, size, OffData, b)
+    cl.CheckCreated(idx)
+    return idx
+}
+
 /// Writes little-endian `v` into `dst[off..off+4]`.
 WriteLeU32(dst: mut []u8, off: int, v: u32) {
     dst[off] = Trunc[u8](v)

@@ -28,6 +28,7 @@ export Engine.EnterIsolated[C](
     // NewCluster's policy checks and its cleanup on every error path.
     var local := Engine(
         e_io: self.e_io,
+        e_wd_io: self.e_wd_io,
         e_heap: self.e_heap,
         e_options: self.e_options,
         reservations: mut reservations,

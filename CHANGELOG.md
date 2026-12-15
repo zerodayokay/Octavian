@@ -2,6 +2,24 @@
 
 All notable user-facing changes to Octavian are documented here.
 
+## 0.5.1-prealpha.6
+
+Source builds now use Mk `0.13.2` (`dd366dddfaf1ce684e610a93e37f6ff106c6b503`). This pre-alpha fixes snapshot-restored string and prototype GC bookkeeping under concurrent load, refuses unsupported `@decorator` syntax explicitly, lets user-defined TypeScript types shadow built-in schema refinements, and adds host embedding helpers for caller module attribution and dedicated watchdog supervision.
+
+### Snapshot restoration and garbage collection
+
+- **Pretenure snapshot-restored strings and pin restored prototypes.** Non-atom flat strings restored from app snapshots are allocated directly in old/large space instead of the nursery, preventing dangling references during concurrent minor/public GC cycles. Restored custom prototype objects and `GlobalObject.SetPrototype` now maintain `pinned_count` on their owning blocks so old-space evacuation never relocates pinned prototypes.
+
+### TypeScript and schema lowering
+
+- **Reject `@decorator` syntax with `UnsupportedDecorator`.** Prism now reports an explicit parse diagnostic for TypeScript/ECMAScript decorators instead of silently erasing them.
+- **User-defined types shadow built-in schema refinements.** Local type aliases and interfaces resolve before built-in refinement names in schema lowering, while explicit `velox/types` imports continue to resolve to refinements.
+
+### Mk API and embedding
+
+- **`NativeCallerModuleIdInEnv(env, fp)`** walks the active JS call stack (skipping classic script/bootstrap frames) and returns the nearest ES module's host module ID, allowing host natives to attribute calls across module boundaries.
+- **`Engine.WatchdogIo(&self)`** exposes the engine's dedicated watchdog OS-thread `Io` handle so hosts can run request deadlines and OS signal watchers even when every shared scheduler carrier is saturated by stuck JS loops.
+
 ## 0.5.1-prealpha.5
 
 Source builds now use Mk `0.13.0` (`c20b527dbdcfff534ad53ce8b3353ee9a53fb949`). This pre-alpha adds concurrent isolated cluster execution, opt-in TypeScript annotation metadata, shape-sweep cache invalidation for long-running hosts, richer LUMA compile diagnostics, and hot-path runtime optimizations.

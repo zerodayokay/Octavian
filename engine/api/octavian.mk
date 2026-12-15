@@ -313,6 +313,7 @@ export Cluster.Close(self, e: mut Engine) {
 /// Linear process-wide engine owned by the root task (AS17).
 export linear view struct Engine {
     e_io: Io
+    e_wd_io: Io
     e_heap: ?&agents.ProcessHeap
     e_options: Options
     reservations: mut vm.ReservationTable
@@ -371,6 +372,13 @@ export Engine.TickWatchdogReclaim(&self): u32 {
 /// Returns the Options this engine was started with.
 export Engine.Options(&self): Options {
     return self.e_options
+}
+
+/// Returns the engine's dedicated watchdog carrier `Io` (or `self.e_io` under `Options.simulated`).
+/// Supervisors running on this `Io` stay responsive and can call `Agent.Terminate` even when every
+/// shared carrier is pinned in an infinite JS loop.
+export Engine.WatchdogIo(&self): Io {
+    return self.e_wd_io
 }
 
 /// Returns the engine root task's Io.
@@ -625,7 +633,8 @@ DrawClusterJitSeed(io: Io): ?hash.Secret {
 }
 
 Engine.Close(self) {
-    Engine(e_io, e_heap, e_options, reservations, e_root_scope, reg_host, next_cluster_id, watchdog_state, capi_watch, code_regions, marking, features, feature_reads) := self
+    Engine(e_io, e_wd_io, e_heap, e_options, reservations, e_root_scope, reg_host, next_cluster_id, watchdog_state, capi_watch, code_regions, marking, features, feature_reads) := self
+    _ = e_wd_io
     _ = e_heap
     _ = marking
     _ = features
@@ -729,6 +738,7 @@ RunInternal[S](
                 next_cluster_id := atomic.Atomic[u32].New(1)
                 var eng := Engine(
                     e_io: io,
+                    e_wd_io: wd_io,
                     e_heap: h_opt,
                     e_options: options,
                     reservations: mut reservations,

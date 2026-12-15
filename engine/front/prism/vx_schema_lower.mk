@@ -723,18 +723,40 @@ VxEvaluator.EvalTypeRef[R: VxTypeResolver](mut self, ctx: VxEvalCtx into self, r
         return try self.store.Add(VxVal.Prim(VxPlanTag.AnyJson))
     }
 
-    // 3. Built-in Velox branded refinements (`velox/types`).
+    // 3. Same-file `interface` / `type` declarations or non-`velox/types` imports take precedence
+    //    over built-in Velox refinements and TS utility types.
+    if try self.HasUserDecl(ctx.a, ctx.scope_idx, name) {
+        return try self.EvalLocalDecl(ctx, resolver, pos, name, args, depth + 1)
+    }
+
+    // 4. Built-in Velox branded refinements (`velox/types`).
     if built := try self.TryEvalVxRefinement(ctx.a, pos, name, args) {
         return built
     }
 
-    // 4. Built-in TypeScript structural containers & utility types.
+    // 5. Built-in TypeScript structural containers & utility types.
     if util := try self.TryEvalTsUtility(ctx.a, pos, name, args) {
         return util
     }
 
-    // 5. Same-file `interface` / `type` declarations (or cross-file `import type` resolution).
+    // 6. Cross-file `import type` resolution (including aliased `velox/types` imports).
     return try self.EvalLocalDecl(ctx, resolver, pos, name, args, depth + 1)
+}
+
+// True iff `name` is declared locally in `scope_idx` or imported from a module other than `"velox/types"`.
+VxEvaluator.HasUserDecl(mut self, a: &Arena, scope_idx: int, name: str): VxspError!bool {
+    decls := self.scopes.Items()[scope_idx].decls
+    for i in 0..decls.Len() {
+        if decls[i].name == name {
+            return true
+        }
+    }
+    if imp := try self.FindScopeImport(a, scope_idx, name) {
+        if imp.specifier != "velox/types" {
+            return true
+        }
+    }
+    return false
 }
 
 VxEvaluator.TryEvalVxRefinement(mut self, a: &Arena, pos: u32, name: str, args: []u32): VxspError!?u32 {

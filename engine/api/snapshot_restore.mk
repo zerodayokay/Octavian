@@ -34,6 +34,13 @@ import stdrt = std.runtime
 
 const EmptyU32Slice: [0]u32 = []
 
+PinRestoredCell(s: &string.StrHeap, idx: u32) {
+    prev := s.bt.CellFetchOrGc(s.c, idx, cage.CellHeaderBytes, cage.GcPinned)
+    if (prev & (cage.GcPublic | cage.GcPinned)) == 0 {
+        _ = s.bt.IncPinned(idx >> 12)
+    }
+}
+
 ResolveNodeMap(r: image.NodeRef, atom_map: []u32, sym_map: []u32, cell_map: []u32): image.ImageError!u32 {
     return match r.kind {
         .Null { 0 }
@@ -247,7 +254,9 @@ RestoreSnapshotIntoRealm(
     for i in 0..snap.cells.Len() {
         ce := snap.cells[i]
         if ce.is_string_bytes {
-            cell_map[i] = try s.NewFlat(snap.CellPayload(Cast[u32](i)))
+            // Allocate restored strings directly in old/large space (matching non-string cells)
+            // so Section 5 relocations never store unremembered old->young pointers into the nursery.
+            cell_map[i] = try s.NewFlatPretenured(snap.CellPayload(Cast[u32](i)))
             continue
         }
         var sid := ce.shape_id
@@ -377,7 +386,7 @@ RestoreSnapshotIntoRealm(
                     }
                     pidx := try ResolveNodeMap(se.proto_ref, atom_map[..], sym_map[..], cell_map[..])
                     if pidx != 0 {
-                        _ = s.bt.CellFetchOrGc(s.c, pidx, cage.CellHeaderBytes, cage.GcPinned)
+                        PinRestoredCell(&*s, pidx)
                     }
                 }
                 // B-7: pin EdgeChangeProto object target cell and reject string/non-cell targets.
@@ -387,7 +396,7 @@ RestoreSnapshotIntoRealm(
                     }
                     kidx := try ResolveNodeMap(se.key_ref, atom_map[..], sym_map[..], cell_map[..])
                     if kidx != 0 {
-                        _ = s.bt.CellFetchOrGc(s.c, kidx, cage.CellHeaderBytes, cage.GcPinned)
+                        PinRestoredCell(&*s, kidx)
                     }
                 }
                 shape_map[i] = try BuildRestoredShape(snap, ss, agent, owner_id, r1.Subspace(), se, shape_map[..], atom_map[..], sym_map[..], cell_map[..])
@@ -548,7 +557,7 @@ RestoreSnapshotIntoRealm(
         if gp == 0 {
             fail image.InvalidReference
         }
-        _ = s.bt.CellFetchOrGc(s.c, gp, cage.CellHeaderBytes, cage.GcPinned)
+        PinRestoredCell(&*s, gp)
         _ = try r1.GlobalObjectMut().SetPrototype(ss, some(agent), realm.EncodeObjectProto(gp))
     } else if snap.global_proto_raw != r1.GlobalObject().Prototype() {
         _ = try r1.GlobalObjectMut().SetPrototype(ss, none, snap.global_proto_raw)

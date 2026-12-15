@@ -194,6 +194,31 @@ StrHeap.Spill(mut self, size: u64, form: u32, flags: u8, depth: u16): OutOfMemor
     return (idx: idx, old: true)
 }
 
+/// Allocates a private string cell directly in old space (or large space past `halo.MediumMaxBytes`),
+/// never in the nursery. Used by snapshot restore so restored old-space cells cannot hold unremembered
+/// references into nursery blocks.
+StrHeap.AllocPretenured(mut self, size: u64, form: u32, flags: u8): OutOfMemory!u32 {
+    if halo.Flagged(&*self.agent_cx) {
+        fail OutOfMemory
+    }
+    if size > halo.MediumMaxBytes {
+        idx := self.large.AllocLarge(self.c, self.tbl, self.pool, mut *self.bt, mut *self.chunks, &*self.agent_cx, size, form, flags, false, none) else {
+            if self.chunks.OomTriggered() {
+                self.agent_cx.flags = self.agent_cx.flags | cx.FlagIntegrity
+            }
+            fail OutOfMemory
+        }
+        return idx
+    }
+    idx := self.old.AllocPretenured(self.c, self.tbl, self.pool, mut *self.bt, mut *self.chunks, &*self.agent_cx, size, form, flags, none) else {
+        if self.chunks.OomTriggered() {
+            self.agent_cx.flags = self.agent_cx.flags | cx.FlagIntegrity
+        }
+        fail OutOfMemory
+    }
+    return idx
+}
+
 /// The BR4 initializing store for a fresh string's reference field. Nursery cells take a plain store.
 StrHeap.InitRef(mut self, placed: (idx: u32, old: bool), off: u64, val: u32) {
     if placed.old {

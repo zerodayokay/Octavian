@@ -191,3 +191,15 @@ export ModuleVarConstPrimitive(env: &Env, fn_idx: u32, slot: u32): ?word.Value {
     }
     return none
 }
+
+/// Returns the host-assigned module ID (`ModSlotId`, `0` for anonymous/script functions)
+/// recorded on the ES module owning compiled function `fn_idx`.
+export LookupHostModuleIdForFn(env: mut Env, fn_idx: u32): u32 {
+    mod_rec := FindModuleRecForFn(env, fn_idx) else { return 0 }
+    mr_idx := word.RefIndex(mod_rec)
+    if CaptureListLenIn(&*env, mr_idx) < ModRecLen {
+        return 0
+    }
+    mod_id_w := CaptureListAtIn(&*env, mr_idx, ModRecLen, ModSlotId)
+    return Trunc[u32](UnboxU64Num(mod_id_w))
+}

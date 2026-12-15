@@ -1,6 +1,6 @@
 # Build and test
 
-Use the [Mk 0.13.0 release](https://github.com/zerodayokay/Mk-Lang/releases/tag/v0.13.0) for x86-64 Windows or Linux. It includes the matching LLVM tools and Mk kits. Run `mk version` and compare the commit and the build ID with [MK_VERSION](../MK_VERSION). Use `build_linux` for Linux and `build` for Windows.
+Use the [Mk 0.13.2 release](https://github.com/zerodayokay/Mk-Lang/releases/tag/v0.13.2) for x86-64 Windows or Linux. It includes the matching LLVM tools and Mk kits. Run `mk version` and compare the commit and the build ID with [MK_VERSION](../MK_VERSION). Use `build_linux` for Linux and `build` for Windows.
 
 Run commands from the Octavian checkout. The examples below use a POSIX shell. On Windows use `python`, add `.exe` to binary names and use `.\tools\mk.ps1` in place of `mk` if you installed a private copy under the pinned path.
 

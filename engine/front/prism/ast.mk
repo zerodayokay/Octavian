@@ -114,6 +114,8 @@ export enum ParseErrorKind {
     IllegalLineTerminator
     /// Unsupported TypeScript run-time form (`enum`, `namespace`, parameter property, `import x =`, `export =`, or JSX).
     TsRuntimeForm
+    /// Unsupported TypeScript/ECMAScript `@decorator` syntax (refused instead of silently erased).
+    UnsupportedDecorator
     /// Unsupported TypeScript type-level construct in Velox `schema<T>()` / `route.*<Req, Res>` lowering.
     VeloxSchemaUnsupportedType
     /// Unresolved type identifier in Velox Phase-A single-unit schema lowering.
@@ -202,6 +204,7 @@ export ParseErrorKind.Message(self): str {
         .InvalidForInOfHead { "Invalid left-hand side in for-in/for-of loop" }
         .IllegalLineTerminator { "Illegal newline after token" }
         .TsRuntimeForm { "TypeScript enum, namespace, parameter property, import or export assignment, or JSX: not supported yet" }
+        .UnsupportedDecorator { "Decorators are not supported" }
         .VeloxSchemaUnsupportedType { "Unsupported TypeScript type construct in Velox schema lowering" }
         .VeloxSchemaUnresolvedType { "Unresolved TypeScript type in Velox schema lowering" }
         .VeloxSchemaInvalidUnion { "Union type has no unique string-literal discriminator in Velox schema lowering" }

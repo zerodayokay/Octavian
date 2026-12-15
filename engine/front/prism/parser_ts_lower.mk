@@ -109,35 +109,12 @@ Parser.TsSingleDeclNode(mut self, is_const: bool, name_atom: u32, init_node: u32
     ))
 }
 
-// --- Decorators erasure (`@dec`, `@a.b(x)`, `@(expr)`) ---
+// --- Decorators refusal (`@dec`, `@a.b(x)`, `@(expr)`) ---
+// Decorators are refused with a clear compile diagnostic instead of silently erased.
 
 Parser.TsSkipDecorators(mut self): ParseResultError!void {
-    for self.cur.kind == TokenKind.At {
-        _ = try self.Advance(LexGoal.Div) // '@'
-        if self.cur.kind == TokenKind.LParen {
-            try self.TsSkipBalanced()
-        } else if self.cur.kind == TokenKind.Ident || self.cur.kind.IsKeyword() {
-            _ = try self.Advance(LexGoal.Div)
-        } else {
-            fail ParseError(kind: ParseErrorKind.UnexpectedToken, pos: self.cur.start, phase: ErrorPhase.Syntax)
-        }
-        for {
-            if self.cur.kind == TokenKind.Dot {
-                _ = try self.Advance(LexGoal.Div)
-                if self.cur.kind != TokenKind.Ident && !self.cur.kind.IsKeyword() {
-                    fail ParseError(kind: ParseErrorKind.UnexpectedToken, pos: self.cur.start, phase: ErrorPhase.Syntax)
-                }
-                _ = try self.Advance(LexGoal.Div)
-            } else if self.cur.kind == TokenKind.Lt && self.TsTryTypeArgsInExpr() {
-                continue
-            } else if self.cur.kind == TokenKind.LParen && !self.cur.HasNewlineBefore() {
-                try self.TsSkipBalanced()
-            } else if self.cur.kind == TokenKind.LBracket && !self.cur.HasNewlineBefore() {
-                try self.TsSkipBalanced()
-            } else {
-                break
-            }
-        }
+    if self.cur.kind == TokenKind.At {
+        fail ParseError(kind: ParseErrorKind.UnsupportedDecorator, pos: self.cur.start, phase: ErrorPhase.Syntax)
     }
 }
 

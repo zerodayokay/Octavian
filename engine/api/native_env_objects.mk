@@ -748,3 +748,18 @@ export NativeTempStore(env: mut NativeEnv, t: &runtime.Temps, slot: u64, v: word
 export NativeTempLoad(env: &NativeEnv, t: &runtime.Temps, slot: u64): word.Value {
     return t.Load(&*env.vs, slot)
 }
+
+/// Walks active JS stack frames below native frame `fp` and returns the host-assigned
+/// `mod_id` of the nearest caller belonging to a host ES module (`mod_id != 0`), or `0`
+/// when called from classic script/eval or with no host module frame on the stack.
+export NativeCallerModuleIdInEnv(env: mut NativeEnv, fp: u64): u32 {
+    var frames: [runtime.MaxStackFrames]runtime.FramePc = [runtime.FramePc(fn_index: 0, pc: 0); runtime.MaxStackFrames]
+    n := runtime.WalkStackBelow(&*env, fp, word.Undefined, none, mut frames)
+    for i in 0..n {
+        mid := runtime.LookupHostModuleIdForFn(env, frames[i].fn_index)
+        if mid != 0 {
+            return mid
+        }
+    }
+    return 0
+}

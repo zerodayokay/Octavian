@@ -142,7 +142,13 @@ export GlobalObject.SetPrototype(
     if !self.extensible && new_proto != self.host_proto {
         return false
     }
-    self.obj_shape = try ss.GetOrCreateRootShape(agent, GlobalRootKey(new_proto, self.realm_subspace, self.owner))
+    shape_owner: u32 = if word.IsObject(new_proto) {
+        if ag := agent { ag.Id() } else { self.owner }
+    } else {
+        self.owner
+    }
+    shape_agent: ?&shape.AgentShapes = if shape_owner != 0 { agent } else { none }
+    self.obj_shape = try ss.GetOrCreateRootShape(shape_agent, GlobalRootKey(new_proto, self.realm_subspace, shape_owner))
     self.host_proto = new_proto
     return true
 }

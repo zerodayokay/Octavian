@@ -3,7 +3,7 @@
 
 pinned_on: 2026-11-24
 llvm_version: 21.1.8
-llvm_bin_dir: C:\Users\k3nig\AppData\Local\Programs\LLVM\bin
+llvm_bin_dir: C:\Program Files\LLVM\bin
 target: x86_64-pc-windows-msvc
 
 llvm-objdump: LLVM version 21.1.8 (Optimized build)

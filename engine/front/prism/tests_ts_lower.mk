@@ -116,7 +116,7 @@ test "TypeScript namespace: IIFE lowering, dotted names, exports, merging, erase
     Assert(ParseTs(a, "module 'ext' { export const z: number; } let ok = 1;").IsSome())
 }
 
-test "TypeScript parameter properties and decorators: base/derived injection, validation, erasure" (sys: &System) {
+test "TypeScript parameter properties and decorators: base/derived injection, validation, refusal" (sys: &System) {
     a := sys.arena
     // Base constructor injects `this.x = x; this.y = y;` at start of body.
     b := ParseTs(a, "class Point { constructor(public x: number, private readonly y: number = 0) { log(x); } }").Must()
@@ -144,13 +144,31 @@ test "TypeScript parameter properties and decorators: base/derived injection, va
     Assert(ParseTs(a, "class C { constructor(public { x }: any) {} }").IsNone())
     Assert(ParseTs(a, "class C { constructor(abstract x: number) {} }").IsNone())
 
-    // Decorators erase cleanly on classes, exported classes, class elements, and parameters.
-    dec := ParseTsModule(a, "@sealed @ns.tag(1) export class Svc { @prop x = 1; @log() m(@inject('k') a: number, @tag ...r: any[]) { return a; } }").Must()
-    Assert(dec.bodies[0].exports.Len() == 1)
-    // Decorator `@` before computed member on next line does not swallow `[k]`.
-    Assert(ParseTs(a, "class D { @dec\n[k]() {} }").IsSome())
-    // Export default decorated class.
-    Assert(ParseTsModule(a, "export default @dec class DefaultSvc {}").IsSome())
+    // Decorators are refused with UnsupportedDecorator instead of silently erased.
+    Assert(ParseTsModule(a, "@sealed export class Svc {}").IsNone())
+    Assert(ParseTs(a, "class C { @prop x = 1; }").IsNone())
+    Assert(ParseTs(a, "class C { @log() m() {} }").IsNone())
+    Assert(ParseTs(a, "class C { m(@inject('k') a: number) { return a; } }").IsNone())
+    Assert(ParseTs(a, "class D { @dec\n[k]() {} }").IsNone())
+    Assert(ParseTsModule(a, "export default @dec class DefaultSvc {}").IsNone())
+    dec_src := Source.FromStr(a, "dec.ts", "@dec class X {}", SourceKind.TypeScript, ParseGoal.ScriptGoal).Must()
+    var dec_err_ok := false
+    match ParseSource(a, dec_src, ParseOptions.Default()) {
+        ok(u) {
+            if ce := u.canonical_error {
+                dec_err_ok = ce.kind == ParseErrorKind.UnsupportedDecorator
+            }
+        }
+        err(e) {
+            match e {
+                ParseError(kind, pos: _, phase: _) {
+                    dec_err_ok = kind == ParseErrorKind.UnsupportedDecorator
+                }
+                _ {}
+            }
+        }
+    }
+    Assert(dec_err_ok)
 }
 
 test "TypeScript import = and export = lowering in scripts and modules" (sys: &System) {
