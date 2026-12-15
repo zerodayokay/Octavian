@@ -1,9 +1,10 @@
-# Signed Mk 0.13.2 bundles for x86-64 Windows and Linux.
-release: 0.13.2
-commit: dd366dddfaf1ce684e610a93e37f6ff106c6b503
-version: mk 0.13.2 commit dd366dddfaf1
-build: 0d15def34b354175
-build_linux: cc1282b5e0eeb8cb
-path: .toolchain/mk-dd366ddd-0d15def3/bin/mk.exe
+# Signed Mk 0.13.3 bundles for x86-64 Windows, x86-64 Linux, and aarch64 macOS.
+release: 0.13.3
+commit: 71112e7724eab13f06d63f8b284c9c8c380a7460
+version: mk 0.13.3 commit 71112e7724ea
+build: f539ced4feb3f6c0
+build_linux: 69612541d13b18e1
+build_macos: eabac54569a6b722
+path: .toolchain/mk-71112e77-f539ced4/bin/mk.exe
 go: go1.27.4 windows/amd64
 llvm: 21.1.8

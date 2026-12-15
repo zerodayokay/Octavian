@@ -93,7 +93,7 @@ struct ExportsAcc {
 
 // NormalizeModDir maps oct_platform's target directories `windows`/`linux` to `native`.
 NormalizeModDir(member: str, mod_dir: str): str from mod_dir {
-    if member == "oct_platform" && (mod_dir == "windows" || mod_dir == "linux") {
+    if member == "oct_platform" && (mod_dir == "windows" || mod_dir == "linux" || mod_dir == "macos") {
         return "native"
     }
     return mod_dir

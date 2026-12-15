@@ -4,6 +4,7 @@
 
 oct_platform.windows 14
 oct_platform.linux 8
+oct_platform.macos 7
 oct_platform.cpu 2
 oct_platform.vm 13
 oct_platform.fault 5

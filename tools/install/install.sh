@@ -102,12 +102,17 @@ Linux)
 	x86_64 | amd64) host=x86_64-linux ;;
 	esac
 	;;
+Darwin)
+	case "$arch" in
+	arm64 | aarch64) host=aarch64-macos ;;
+	esac
+	;;
 esac
 if [ -z "$host" ]; then
 	case "$os" in
 	MINGW* | MSYS* | CYGWIN*) die "on Windows, install with PowerShell: irm https://github.com/zerodayokay/Octavian/releases/latest/download/install.ps1 | iex" ;;
 	esac
-	die "releases carry no pre-built binary for $os $arch yet (currently x86_64 Linux and x86_64 Windows); build from source with the Mk release pinned in MK_VERSION"
+	die "releases carry no pre-built binary for $os $arch yet (currently x86_64 Linux, aarch64 macOS, and x86_64 Windows); build from source with the Mk release pinned in MK_VERSION"
 fi
 
 file_url() {

@@ -24,7 +24,7 @@ Bin = tuple[str, str, str] | tuple[str, str, str, str]
 # Each link is (name, kind, target, path). It follows the columns oct_lint parses by position.
 MEMBERS: list[tuple[str, str, str, list[str], list[str], list[tuple[str, str]], list[str], list[Bin], list[tuple[str, str, str, str]]]] = [
     ("engine/base", "oct_base", "0 base", [], [], [], [], [], []),
-    ("engine/platform", "oct_platform", "1 platform", ["oct_base"], ["windows", "linux", "cpu", "vm", "fault", "mpsc"], [], [], [], [("kernelbase.dll", "dynamic", "x86_64-windows", "windows/kernelbase.def"), ("advapi32.dll", "dynamic", "x86_64-windows", "windows/advapi32.def")]),
+    ("engine/platform", "oct_platform", "1 platform", ["oct_base"], ["windows", "linux", "macos", "cpu", "vm", "fault", "mpsc"], [], [], [], [("kernelbase.dll", "dynamic", "x86_64-windows", "windows/kernelbase.def"), ("advapi32.dll", "dynamic", "x86_64-windows", "windows/advapi32.def")]),
     ("engine/heap", "oct_heap", "2 heap", ["oct_base", "oct_platform"], ["cage", "trusted", "stack", "shared_mem"], [], [], [], []),
     ("engine/object", "oct_object", "3 objects", ["oct_base", "oct_platform", "oct_heap"], [], [], [], [], []),
     ("engine/front", "oct_front", "4 front end", ["oct_base", "oct_heap", "oct_object"], [], [], [], [], []),
@@ -340,6 +340,7 @@ def fmt_member_pkg(
         lines.append("    targets: [")
         lines.append('        pkg.Select(os: "windows", modules: [pkg.Module(name: "native", dir: "windows")]),')
         lines.append('        pkg.Select(os: "linux", modules: [pkg.Module(name: "native", dir: "linux")]),')
+        lines.append('        pkg.Select(os: "macos", modules: [pkg.Module(name: "native", dir: "macos")]),')
         lines.append("    ],")
     if unsafe_mods:
         items = ", ".join(f'"{u}"' for u in unsafe_mods)
@@ -472,7 +473,7 @@ def main() -> None:
         src = build_stub_source(mname, mod_dir, imps, is_exe)
 
         if mname == "oct_platform" and mod_dir == "native":
-            for tdir in ("windows", "linux"):
+            for tdir in ("windows", "linux", "macos"):
                 if write_stub(mdir / tdir / "native.mk", src):
                     stubs_written += 1
         elif mod_dir == ".":

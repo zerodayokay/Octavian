@@ -647,7 +647,7 @@ FindMember(layout: &WorkspaceLayout, name: str): int {
 
 // FindModuleOrder returns the order index of mod_dir in member, or -1.
 FindModuleOrder(layout: &WorkspaceLayout, member: str, mod_dir: str): int {
-    norm := if member == "oct_platform" && (mod_dir == "windows" || mod_dir == "linux") { "native" } else { mod_dir }
+    norm := if member == "oct_platform" && (mod_dir == "windows" || mod_dir == "linux" || mod_dir == "macos") { "native" } else { mod_dir }
     for m in layout.modules.Items() {
         if m.member == member && m.mod_dir == norm {
             return m.order

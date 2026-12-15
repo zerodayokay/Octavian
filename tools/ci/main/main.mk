@@ -12,10 +12,17 @@ struct PinInfo {
     commit: str
     build: str
     build_linux: str
+    build_macos: str
 }
 
 PinInfo.NativeBuild(&self): str from self {
-    return if Target.os == Os.Linux { self.build_linux } else { self.build }
+    return if Target.os == Os.Linux {
+        self.build_linux
+    } else if Target.os == Os.Macos && self.build_macos.Len() > 0 {
+        self.build_macos
+    } else {
+        self.build
+    }
 }
 
 // CLI options for `oct_ci stamp`.
@@ -153,11 +160,12 @@ HasPrefix(s: str, prefix: str): bool {
     return true
 }
 
-// ParseMkVersion strictly extracts and validates commit (40 hex) and both build IDs (16 hex) from MK_VERSION.
+// ParseMkVersion strictly extracts and validates commit (40 hex) and build IDs (16 hex) from MK_VERSION.
 ParseMkVersion(text: str): StampError!PinInfo from text {
     var commit := ""
     var build := ""
     var build_linux := ""
+    var build_macos := ""
     var has_commit := false
     var has_build := false
 
@@ -213,6 +221,10 @@ ParseMkVersion(text: str): StampError!PinInfo from text {
             if build_linux.Len() != 0 { fail DuplicateBuild }
             if val.Len() != 16 || !IsHex(val) { fail InvalidBuild }
             build_linux = val
+        } else if key == "build_macos" {
+            if build_macos.Len() != 0 { fail DuplicateBuild }
+            if val.Len() != 16 || !IsHex(val) { fail InvalidBuild }
+            build_macos = val
         }
     }
 
@@ -222,11 +234,17 @@ ParseMkVersion(text: str): StampError!PinInfo from text {
     if !has_build || build_linux.Len() == 0 {
         fail MissingBuild
     }
-    return PinInfo(commit: commit, build: build, build_linux: build_linux)
+    return PinInfo(commit: commit, build: build, build_linux: build_linux, build_macos: build_macos)
 }
 
-// RenderVersionMk renders cmd/octavian/version/version.mk for both supported host toolchains.
+// RenderVersionMk renders cmd/octavian/version/version.mk for supported host toolchains.
 RenderVersionMk(a: &Arena, pin: PinInfo): OutOfMemory!str from a {
+    if pin.build_macos.Len() > 0 {
+        return try a.Fmt(
+            "// Stamped from MK_VERSION by oct_ci stamp. Do not edit by hand.\n\n/// Pinned Mk compiler commit hash from MK_VERSION.\nexport const MkCommit: str = \"{commit}\"\n\n/// Pinned Mk executable IDs for native Windows, Linux, and macOS builds.\nexport const MkBuild: str = if Target.os == Os.Linux {{ \"{linux}\" }} else if Target.os == Os.Macos {{ \"{macos}\" }} else {{ \"{windows}\" }}\n",
+            (commit: pin.commit, windows: pin.build, linux: pin.build_linux, macos: pin.build_macos),
+        )
+    }
     return try a.Fmt(
         "// Stamped from MK_VERSION by oct_ci stamp. Do not edit by hand.\n\n/// Pinned Mk compiler commit hash from MK_VERSION.\nexport const MkCommit: str = \"{commit}\"\n\n/// Pinned Mk executable IDs for native Windows and Linux builds.\nexport const MkBuild: str = if Target.os == Os.Linux {{ \"{linux}\" }} else {{ \"{windows}\" }}\n",
         (commit: pin.commit, windows: pin.build, linux: pin.build_linux),

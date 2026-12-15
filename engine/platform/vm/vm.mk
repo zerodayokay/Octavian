@@ -4,6 +4,7 @@
 
 import oct_base.bits
 import native
+import std.raw
 import stdvm = std.vm
 
 /// An offset, length, or size is misaligned or violates alignment constraints.
@@ -218,17 +219,36 @@ StdRegionOp(r: ?&stdvm.Region, owned: ?stdvm.Region, action: StdRegionAction, of
         reg := r else {
             return some(Unsupported)
         }
+        ps := Cast[u64](stdvm.PageSize())
+        mask := ps -% 1
         match action {
             .Commit {
-                reg.Commit(Trunc[int](offset), Trunc[int](len)) else err {
+                lo := offset & (0xFFFF_FFFF_FFFF_FFFF ^ mask)
+                hi := (offset +% len +% mask) & (0xFFFF_FFFF_FFFF_FFFF ^ mask)
+                reg.Commit(Trunc[int](lo), Trunc[int](hi -% lo)) else err {
                     return some(MapStdVmError(err))
                 }
             }
             .Decommit {
-                reg.Decommit(Trunc[int](offset), Trunc[int](len))
+                lo := (offset +% mask) & (0xFFFF_FFFF_FFFF_FFFF ^ mask)
+                hi := (offset +% len) & (0xFFFF_FFFF_FFFF_FFFF ^ mask)
+                if offset < lo || hi < offset +% len {
+                    head_end := if lo < offset +% len { lo } else { offset +% len }
+                    if offset < head_end {
+                        raw.Fill(raw.FromAddr[u8](reg.Base() + Trunc[uint](offset)), 0, Trunc[int](head_end -% offset))
+                    }
+                    if hi >= head_end && hi < offset +% len {
+                        raw.Fill(raw.FromAddr[u8](reg.Base() + Trunc[uint](hi)), 0, Trunc[int](offset +% len -% hi))
+                    }
+                }
+                if lo < hi {
+                    reg.Decommit(Trunc[int](lo), Trunc[int](hi -% lo))
+                }
             }
             .Protect {
-                reg.Protect(Trunc[int](offset), Trunc[int](len), StdVmProt(p)) else err {
+                lo := offset & (0xFFFF_FFFF_FFFF_FFFF ^ mask)
+                hi := (offset +% len +% mask) & (0xFFFF_FFFF_FFFF_FFFF ^ mask)
+                reg.Protect(Trunc[int](lo), Trunc[int](hi -% lo), StdVmProt(p)) else err {
                     return some(MapStdVmError(err))
                 }
             }
@@ -363,7 +383,7 @@ export linear view struct ReservationTable {
 // `QueryPage`, `LiveCount`) reads only immutable `self.slots.Items()`, while all mutating methods
 // (`Reserve`, `Release`, `ReleaseCluster`, `Close`) take `mut self` or `self` and are statically excluded
 // by Mk's borrow checker while `&ReservationTable` is shared. Underneath, `std.vm.Region` is `Send + Share`
-// (`V:\Mk\std\vm\vm.mk:47,162-183,233-297`) with atomic page-state bitmap RMWs requiring disjoint-range
+// (`std/vm/vm.mk:47,162-183,233-297`) with atomic page-state bitmap RMWs requiring disjoint-range
 // synchronization (`ChunkWindowAllocator` gives disjoint chunks per spawned agent, and `TrustedPool`
 // serializes shared slab commits under its spinlock).
 unsafe impl Share for ReservationTable {}

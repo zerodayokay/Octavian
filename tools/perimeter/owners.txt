@@ -12,6 +12,7 @@ engine/base/num                          heap
 engine/platform                          perimeter
 engine/platform/windows                  perimeter
 engine/platform/linux                    perimeter
+engine/platform/macos                    perimeter
 engine/platform/cpu                      perimeter
 engine/platform/vm                       perimeter
 engine/platform/fault                    perimeter

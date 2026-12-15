@@ -79,6 +79,8 @@ test "stamp writes valid version.mk with LF endings and no marker line" (sys: &S
         "commit: 65289dd6c5ffbd8b467fa9df2a0d012e41df0ae0\nbuild: 096311d5391f2b08\n",
         "commit: 65289dd6c5ffbd8b467fa9df2a0d012e41df0ae0\nbuild: 096311d5391f2b08\nbuild_linux: none\n",
         "commit: 65289dd6c5ffbd8b467fa9df2a0d012e41df0ae0\nbuild: 096311d5391f2b08\nbuild_linux: 0123456789abcdef\nbuild_linux: 0123456789abcdef\n",
+        "commit: 65289dd6c5ffbd8b467fa9df2a0d012e41df0ae0\nbuild: 096311d5391f2b08\nbuild_linux: 0123456789abcdef\nbuild_macos: none\n",
+        "commit: 65289dd6c5ffbd8b467fa9df2a0d012e41df0ae0\nbuild: 096311d5391f2b08\nbuild_linux: 0123456789abcdef\nbuild_macos: fedcba9876543210\nbuild_macos: fedcba9876543210\n",
     ] {
         fs.WriteAll(sys.io, pin_path, bad.AsBytes()).Must()
         _ = StampFile(sys.arena, sys.io, pin_path, out_path) else {
@@ -87,6 +89,16 @@ test "stamp writes valid version.mk with LF endings and no marker line" (sys: &S
         }
         Assert(false)
     }
+
+    // Valid macOS stamp renders all three OS build IDs cleanly.
+    mac_pin := sys.arena.Fmt("{dir}/MK_VERSION_MAC", (dir: scratch)).Must()
+    mac_out := sys.arena.Fmt("{dir}/version_mac.mk", (dir: scratch)).Must()
+    mac_sample := "commit: 65289dd6c5ffbd8b467fa9df2a0d012e41df0ae0\nbuild: 096311d5391f2b08\nbuild_linux: 0123456789abcdef\nbuild_macos: fedcba9876543210\n"
+    fs.WriteAll(sys.io, mac_pin, mac_sample.AsBytes()).Must()
+    pin_mac := StampFile(sys.arena, sys.io, mac_pin, mac_out).Must()
+    Assert(pin_mac.build_macos == "fedcba9876543210")
+    got_mac := fs.ReadText(sys.arena, sys.io, mac_out).Must()
+    Assert(ContainsSubstr(got_mac, "if Target.os == Os.Linux { \"0123456789abcdef\" } else if Target.os == Os.Macos { \"fedcba9876543210\" } else { \"096311d5391f2b08\" }"))
 }
 
 test "stamp refuses malformed MK_VERSION inputs" (sys: &System) {

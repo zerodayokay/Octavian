@@ -320,7 +320,7 @@ test "route-handler workload tiers into live Helios on Windows x64 and Linux x64
     }
     c := &st.ctx
     sys.Print("TierStats ({os}): helios_fns={hf} helios_entries={he} glint_fns={gf} glint_entries={ge}\n", (
-        os: if Target.os == Os.Windows { "windows-x64" } else { "linux-x64" },
+        os: if Target.os == Os.Windows { "windows-x64" } else if Target.os == Os.Macos { "macos-arm64" } else { "linux-x64" },
         hf: c.helios_fns,
         he: c.helios_entries,
         gf: c.glint_fns,
@@ -340,7 +340,9 @@ test "route-handler workload tiers into live Helios on Windows x64 and Linux x64
     )) else {}
     Assert(st.entered && st.census_blocks == 0)
     Assert(c.checks > 0 && c.failed == 0)
-    Assert(c.helios_fns > 0 && c.helios_entries > 0)
-    Assert(c.osr_entries > 0 && c.rx_jit_runs > 0)
+    if Target.arch == Arch.X64 {
+        Assert(c.helios_fns > 0 && c.helios_entries > 0)
+        Assert(c.osr_entries > 0 && c.rx_jit_runs > 0)
+    }
     Assert(c.exit_calls > 0 && c.stress_gcs > 0 && c.heap_verify == 0)
 }

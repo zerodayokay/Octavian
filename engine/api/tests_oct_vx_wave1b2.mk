@@ -283,7 +283,9 @@ BodyWave1b2D2BrandSlot(w: mut Inside, p_ref: mut &O13Probe) {
         return
     }
     slow0 := w.BrandSlotSlowCalls()
-    p.Check(ts0.helios_entries > 0)
+    if Target.arch == Arch.X64 {
+        p.Check(ts0.helios_entries > 0)
+    }
 
     v_steady := W1b2EvalOk(w, "d2_steady.js", """
         var sum = 0;
@@ -302,10 +304,12 @@ BodyWave1b2D2BrandSlot(w: mut Inside, p_ref: mut &O13Probe) {
     slow1 := w.BrandSlotSlowCalls()
     // Each hotBrandStep: sum_{i=1..64} (i + 5) = 2080 + 320 = 2400; 100 * 2400 = 240000.
     p.Check(v_steady == word.BoxInt32(240000))
-    p.Check(ts1.helios_entries > ts0.helios_entries)
-    p.Check(ts1.exit_calls == ts0.exit_calls)
-    // ZERO slow host getter/setter calls during steady-state O2 execution!
-    p.Check(slow1 == slow0)
+    if Target.arch == Arch.X64 {
+        p.Check(ts1.helios_entries > ts0.helios_entries)
+        p.Check(ts1.exit_calls == ts0.exit_calls)
+        // ZERO slow host getter/setter calls during steady-state O2 execution!
+        p.Check(slow1 == slow0)
+    }
 
     // Deopt soundness 1: subclass instance accepted, unrelated class & plain object inheriting W1b2Base.prototype throw TypeError.
     v_sub := W1b2EvalOk(w, "d2_sub.js", "hotBrandStep(sInst);") else {
@@ -565,7 +569,9 @@ BodyWave1b2D3HostFast(w: mut Inside, p_ref: mut &O13Probe) {
         return
     }
     hf0 := w.HostFastCalls()
-    p.Check(ts0.helios_fns > 0)
+    if Target.arch == Arch.X64 {
+        p.Check(ts0.helios_fns > 0)
+    }
 
     v_res := W1b2EvalOk(w, "d3_run.js", """
         var r1 = hotDirect(500);
@@ -585,9 +591,11 @@ BodyWave1b2D3HostFast(w: mut Inside, p_ref: mut &O13Probe) {
     hf1 := w.HostFastCalls()
     // r1=1500, r2=2500, r3=2500, r4=1600 -> total 8100; direct zero-VmStack host_fast_calls >= 1500!
     p.Check(v_res == word.BoxInt32(8100))
-    p.Check(ts1.helios_entries > ts0.helios_entries)
-    p.Check(ts1.exit_calls == ts0.exit_calls)
-    p.Check(hf1 -% hf0 >= 1500)
+    if Target.arch == Arch.X64 {
+        p.Check(ts1.helios_entries > ts0.helios_entries)
+        p.Check(ts1.exit_calls == ts0.exit_calls)
+        p.Check(hf1 -% hf0 >= 1500)
+    }
 
     // Coercion deopt soundness: object with valueOf() deopts CheckTag(Number) cleanly and invokes valueOf().
     v_coerce := W1b2EvalOk(w, "d3_coerce.js", "hotAddOne({ valueOf: function() { return 40; } }, 2);") else {
@@ -698,7 +706,9 @@ BodyWave1b2D4CreateClosure(w: mut Inside, p_ref: mut &O13Probe) {
         p.Check(false)
         return
     }
-    p.Check(ts0.helios_fns > 0)
+    if Target.arch == Arch.X64 {
+        p.Check(ts0.helios_fns > 0)
+    }
 
     // Exercise closure creation + captured cell mutations + nested ParentCapture closures under moving-GC stress!
     saved_stress := w.env.s.agent_cx.stress
@@ -727,7 +737,9 @@ BodyWave1b2D4CreateClosure(w: mut Inside, p_ref: mut &O13Probe) {
     }
     // sum_{i=0..79} (3*i + 55) = 3*(79*80/2) + 80*55 = 9480 + 4400 = 13880.
     p.Check(v_res == word.BoxInt32(13880))
-    p.Check(ts1.helios_entries > ts0.helios_entries)
+    if Target.arch == Arch.X64 {
+        p.Check(ts1.helios_entries > ts0.helios_entries)
+    }
 
     hv := w.VerifyHeap() else { 1 }
     p.Check(hv == 0)
@@ -833,7 +845,9 @@ BodyWave1b2D5UnsharedTypedArray(w: mut Inside, p_ref: mut &O13Probe) {
         p.Check(false)
         return
     }
-    p.Check(ts0.helios_fns > 0)
+    if Target.arch == Arch.X64 {
+        p.Check(ts0.helios_fns > 0)
+    }
 
     // Verify RayIcCache.keyed captured monomorphic unshared ArrayBuffer shape feedback!
     var found_ab_site := false
@@ -871,8 +885,10 @@ BodyWave1b2D5UnsharedTypedArray(w: mut Inside, p_ref: mut &O13Probe) {
         p.Check(false)
         return
     }
-    p.Check(ts1.helios_entries > ts0.helios_entries)
-    p.Check(ts1.exit_calls == ts0.exit_calls)
+    if Target.arch == Arch.X64 {
+        p.Check(ts1.helios_entries > ts0.helios_entries)
+        p.Check(ts1.exit_calls == ts0.exit_calls)
+    }
 
     // Detachment deopt soundness: detach abI32 via `abI32.transfer()` and verify O2-compiled functions deopt cleanly!
     v_detach := W1b2EvalOk(w, "d5_detach.js", """

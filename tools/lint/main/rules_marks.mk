@@ -338,7 +338,7 @@ IsIoAllowed(a: &Arena, io_allowed: []str, member: str, mod_dir: str, item: str):
     if ListHas(io_allowed, key) {
         return true
     }
-    if member == "oct_platform" && (mod_dir == "windows" || mod_dir == "linux") {
+    if member == "oct_platform" && (mod_dir == "windows" || mod_dir == "linux" || mod_dir == "macos") {
         nkey := try a.Fmt("oct_platform.native.{i}", (i: item))
         if ListHas(io_allowed, nkey) {
             return true

@@ -347,7 +347,7 @@ CheckLayoutSourceFile(
     if !IsEngineOrShell(sf.member) {
         return
     }
-    is_native := sf.member == "oct_platform" && (sf.mod_dir == "windows" || sf.mod_dir == "linux" || sf.mod_dir == "native")
+    is_native := sf.member == "oct_platform" && (sf.mod_dir == "windows" || sf.mod_dir == "linux" || sf.mod_dir == "macos" || sf.mod_dir == "native")
     is_export_extern_mod := (sf.member == "oct_capi" && sf.mod_dir == "capi") || (sf.member == "oct_jit" && sf.mod_dir == "rt") || (sf.member == "oct_shell" && sf.mod_dir == "hook")
     is_asm_owner := is_native || (sf.member == "oct_heap" && sf.mod_dir == "shared_mem") || (sf.member == "oct_jit" && sf.mod_dir == "rt")
 

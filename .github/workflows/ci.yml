@@ -1,9 +1,9 @@
 # Why: pull requests and pushes to main need fast, trustworthy verification of
 # formatting, cross-target type-checking, unsafe-perimeter and lint invariants,
 # C11 ABI parity, virtual cage isolation, fuzz corpus replay, protocol
-# simulation, and end-to-end JS/TS execution on both Windows and Linux.
+# simulation, and end-to-end JS/TS execution on Windows, Linux, and macOS.
 #
-# What: three parallel jobs on GitHub-hosted runners:
+# What: four parallel jobs on GitHub-hosted runners:
 #   - check-fmt (ubuntu-24.04): `mk fmt --check`, `mk check --all-targets`,
 #     `oct_perimeter`, `oct_lint`,
 #     `oct_helios_rules --check`, and `tools/workspace/layout.py` drift check.
@@ -13,6 +13,9 @@
 #   - test-linux (ubuntu-24.04): `mk check --all-targets`, core engine and
 #     shell `mk test`, `oct_perimeter`, `oct_fuzzdrive replay`, and the full
 #     smoke suite.
+#   - test-macos (macos-15): `mk check --all-targets`, core engine and shell
+#     `mk test` (including Darwin VM/pthread tests on 16 KiB Apple Silicon pages),
+#     `oct_perimeter`, `oct_fuzzdrive replay`, and the smoke suite.
 #
 # How: runs with a read-only token and no secrets, installing the signed, pinned
 # Mk release bundle (which carries its own LLVM 21 and first-party kits) via
@@ -448,3 +451,97 @@ jobs:
 
       - name: Run forced Helios smoke suite
         run: python3 -I -X utf8 tests/smoke/run.py ./octavian --config=helios-o2-forced --timeout=90
+
+  test-macos:
+    name: Build & test (macos-15)
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Prepare workspace temp and cache directories
+        run: |
+          mkdir -p "$RUNNER_TEMP/tmp" "$RUNNER_TEMP/mkcache"
+          {
+            echo "TMP=$RUNNER_TEMP/tmp"
+            echo "TEMP=$RUNNER_TEMP/tmp"
+            echo "TMPDIR=$RUNNER_TEMP/tmp"
+            echo "MK_CACHE=$RUNNER_TEMP/mkcache"
+          } >> "$GITHUB_ENV"
+
+      - name: Cache Mk build cache
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ${{ runner.temp }}/mkcache
+          key: mk-cache-test-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('MK_VERSION', 'pkg.mk', '**/pkg.mk') }}
+          restore-keys: |
+            mk-cache-test-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Install Mk toolchain
+        run: |
+          root="$RUNNER_TEMP/mk"
+          version=$(awk '$1 == "release:" {print $2}' MK_VERSION | tr -d '\r')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          curl -fsSL --retry 3 "$MK_RELEASES_URL/download/v$version/install.sh" -o "$RUNNER_TEMP/install.sh"
+          sh "$RUNNER_TEMP/install.sh" --version "$version" --root "$root" --no-modify-path
+          echo "$root/current/bin" >> "$GITHUB_PATH"
+          if [ -d "$root/current/kits" ]; then
+            echo "MK_KITS=$root/current/kits" >> "$GITHUB_ENV"
+          fi
+          if [ -d "$root/current/llvm/bin" ]; then
+            echo "MK_LLVM=$root/current/llvm/bin" >> "$GITHUB_ENV"
+          fi
+          pin_rel=$(sed -n 's/^path:[[:space:]]*//p' MK_VERSION | head -n 1 | tr -d '\r')
+          if [ -n "$pin_rel" ]; then
+            mkdir -p "$(dirname "$pin_rel")"
+            ln -sf "$root/current/bin/mk" "$pin_rel"
+            ln -sf "$root/current/bin/mk" "${pin_rel%.exe}"
+          fi
+          "$root/current/bin/mk" version | tee "$RUNNER_TEMP/mk-version.txt"
+          grep -Fx "$(sed -n 's/^version: //p' MK_VERSION | tr -d '\r')" "$RUNNER_TEMP/mk-version.txt"
+          build=$(awk '$1 == "build_macos:" {print $2}' MK_VERSION | tr -d '\r')
+          [[ "$build" =~ ^[a-f0-9]{16}$ ]]
+          grep -F "mk build $build (" "$RUNNER_TEMP/mk-version.txt"
+
+      - name: Cross-target type check
+        run: mk check -j 4 --all-targets ./...
+
+      - name: Build CLI, perimeter, and fuzz driver
+        run: |
+          for pkg in ./cmd/octavian ./tools/perimeter ./tools/fuzz; do
+            mk build -j 4 "$pkg"
+          done
+
+      - name: Run core engine and shell unit tests
+        run: |
+          for pkg in \
+            ./engine/base \
+            ./engine/platform \
+            ./engine/heap \
+            ./engine/object \
+            ./engine/front \
+            ./engine/exec \
+            ./engine/jit \
+            ./engine/api \
+            ./engine/inspector \
+            ./cmd/octavian
+          do
+            mk test -j 4 --test-jobs 1 --timeout 180s "$pkg"
+          done
+
+      - name: Check RegExp latency on the release profile
+        run: mk test -j 4 --test-jobs 1 --release --strict --run "regex_step_limit aborts" ./engine/api
+
+      - name: Unsafe perimeter and fuzz corpus replay
+        run: |
+          ./oct_perimeter
+          ./oct_fuzzdrive check
+          ./oct_fuzzdrive replay
+
+      - name: Run smoke suite
+        run: python3 -I -X utf8 tests/smoke/run.py ./octavian --timeout=90
+
+      - name: Run checked Ray smoke suite
+        run: python3 -I -X utf8 tests/smoke/run.py ./octavian_check --config=ray --timeout=90

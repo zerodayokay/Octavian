@@ -2,6 +2,15 @@
 
 All notable user-facing changes to Octavian are documented here.
 
+## 0.5.1-prealpha.7
+
+Source builds now use Mk `0.13.3` (`71112e7724eab13f06d63f8b284c9c8c380a7460`). This pre-alpha adds native macOS Apple Silicon (`aarch64-macos`) platform support and release packaging.
+
+### macOS Apple Silicon (`aarch64-macos`)
+
+- **Darwin virtual memory, clock, and thread backend (`engine/platform/macos`).** Adds a full macOS platform module (`mmap`/`mprotect`/`munmap`, 16 KiB Apple Silicon page-aligned `StdRegionOp`, `CLOCK_UPTIME_RAW`, `pthread_create`/`pthread_join`, crash-map file handles, and fault-safe stderr/exit) registered under `oct_perimeter` (`7` `unsafe` blocks), while gating x86 CPUID/XCR0 probes on `Target.arch == Arch.X64`.
+- **Three-platform toolchain stamping and macOS CI/CD.** `MK_VERSION` and `oct_ci stamp` now carry `build_macos:`, CI builds and tests on `macos-15`, and releases ship ad-hoc signed `octavian-<version>-aarch64-macos.tar.gz` archives installed automatically by `install.sh`.
+
 ## 0.5.1-prealpha.6
 
 Source builds now use Mk `0.13.2` (`dd366dddfaf1ce684e610a93e37f6ff106c6b503`). This pre-alpha fixes snapshot-restored string and prototype GC bookkeeping under concurrent load, refuses unsupported `@decorator` syntax explicitly, lets user-defined TypeScript types shadow built-in schema refinements, and adds host embedding helpers for caller module attribution and dedicated watchdog supervision.

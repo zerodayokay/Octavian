@@ -128,6 +128,9 @@ Decode(ids: Ids): FeatureSet {
 
 // One `cpuid` of leaf and subleaf: (eax, ebx, ecx, edx).
 Cpuid(leaf: u32, sub: u32): (a: u32, b: u32, c: u32, d: u32) {
+    if Target.arch != Arch.X64 {
+        return (a: 0, b: 0, c: 0, d: 0)
+    }
     var a := leaf
     var b: u32 = 0
     var c := sub
@@ -141,6 +144,9 @@ Cpuid(leaf: u32, sub: u32): (a: u32, b: u32, c: u32, d: u32) {
 // XCR0 by `xgetbv` with ECX = 0. Only ReadIds calls it, after it has seen CPUID.1:ECX.OSXSAVE set, which is the
 // condition under which `xgetbv` does not raise #UD (Intel SDM vol. 2 XGETBV).
 Xcr0(): u64 {
+    if Target.arch != Arch.X64 {
+        return 0
+    }
     var lo: u32 = 0
     var hi: u32 = 0
     unsafe "invariant: CPUID.1:ECX.OSXSAVE is set, so xgetbv with ecx 0 reads XCR0 into edx:eax without #UD and touches nothing else; established by: ReadIds, the only caller, checks OSXSAVE first" {
@@ -162,8 +168,10 @@ ReadIds(): Ids {
     return Ids(max_leaf: l0.a, leaf1_ecx: l1, leaf7_ebx: l7, max_ext: e0.a, ext1_ecx: e1, xcr0: xcr)
 }
 
-/// The feature set of the processor this runs on (12-jit.md 3.4): `Decode(ReadIds())`. No precondition; `cpuid`
-/// exists on every x86-64 processor. Not for a hot path (ReadIds).
+/// The feature set of the processor this runs on (12-jit.md 3.4): `Decode(ReadIds())` on x86-64, Baseline elsewhere.
 export Read(): FeatureSet {
+    if Target.arch != Arch.X64 {
+        return FeatureSet.Baseline
+    }
     return Decode(ReadIds())
 }
